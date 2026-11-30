@@ -12,8 +12,23 @@ from cloudpathlib import AnyPath, S3Path
 from moto import mock_aws
 
 from libera_utils.aws import s3_utilities
-from libera_utils.constants import DataProductIdentifier
+from libera_utils.constants import DataLevel, DataProductIdentifier
 from libera_utils.io import filenaming
+
+# One sample file per external ancillary product, under the name ``put`` receives: the provider's name, or the SDC's
+# name for ERA5 and the zips of IGBP and the land/ocean mask.
+EXTERNAL_PRODUCT_SAMPLES = {
+    "CERES-NOAA20-CLDPIX": "CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2020041015.nc",
+    "CERES-NOAA20-SSF": "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_101103.2023010100.nc",
+    "VIIRS-NOAA20-AOD": "AERDB_D3_VIIRS_NOAA20.A2026270.021.2026274001051.nc",
+    "VIIRS-NOAA20-CLOUD-PROPERTIES": "CLDPROP_D3_VIIRS_NOAA20.A2026147.011.2026151000710.nc",
+    "VIIRS-NOAA20-BRDF": "VJ143C1.A2026153.002.2026161161054.h5",
+    "NSIDC-ICE-SNOW": "NISE_AMSR2_20260610.HDFEOS",
+    "NSIDC-LAND-OCEAN-MASK": "NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip",
+    "MODIS-IGBP": "MODIS-IGBP_061_2024_R20261020T120000000000.zip",
+    "ERA5-SINGLE-LEVEL": "ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250102T000000_R20251028T120000000000.nc",
+    "ERA5-PRESSURE-LEVEL": "ECMWF_ERA5-PRESSURE-LEVEL_ERA5_20250101T000000_20250102T000000_R20251028T120000000000.nc",
+}
 
 
 class TestManualIngestPut:
@@ -88,23 +103,10 @@ class TestManualIngestPut:
             (["LIBERA_SDC_1040_ccsds_2025_318_12_00_00"], 1),
             # Version-partitioned data product
             (["LIBERA_AUX_ADM-CAM_V3-14-159_R20270102T112233000000.nc"], 1),
-            # External ancillary products, under their upstream names (ERA5 under the SDC's scheme), and the
-            # zips of IGBP and the land/ocean mask
-            (
-                [
-                    "CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2020041015.nc",
-                    "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_101103.2023010100.nc",
-                    "AERDB_D3_VIIRS_NOAA20.A2026270.021.2026274001051.nc",
-                    "CLDPROP_D3_VIIRS_NOAA20.A2026147.011.2026151000710.nc",
-                    "VJ143C1.A2026153.002.2026161161054.h5",
-                    "NISE_AMSR2_20260610.HDFEOS",
-                    "NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip",
-                    "MODIS-IGBP_061_2024_R20261020T120000000000.zip",
-                    "ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250102T000000_R20251028T120000000000.nc",
-                    "ECMWF_ERA5-PRESSURE-LEVEL_ERA5_20250101T000000_20250102T000000_R20251028T120000000000.nc",
-                ],
-                2,
-            ),
+            # Every external ancillary product sample in one batch
+            pytest.param(list(EXTERNAL_PRODUCT_SAMPLES.values()), 2, id="external-batch"),
+            # Each external ancillary product sample on its own, in one event
+            *(pytest.param([name], 1, id=case_id) for case_id, name in EXTERNAL_PRODUCT_SAMPLES.items()),
         ],
     )
     def test_manual_ingest_stages_files_and_emits_event(
@@ -165,6 +167,15 @@ class TestManualIngestPut:
             for name in file_names
         ]
         assert sorted(emitted_files, key=itemgetter("name")) == sorted(expected_files, key=itemgetter("name"))
+
+    def test_external_product_samples_cover_every_ancillary_product(self):
+        """Every ancillary product has a sample file in EXTERNAL_PRODUCT_SAMPLES."""
+        sampled = {
+            filenaming.AbstractValidFilename.from_file_path(name).data_product_id
+            for name in EXTERNAL_PRODUCT_SAMPLES.values()
+        }
+
+        assert sampled == {product for product in DataProductIdentifier if product.data_level is DataLevel.ANC}
 
     def test_large_batch_is_split_across_multiple_events(
         self, tmp_path, make_ingest_dropbox_bucket, make_sdc_event_bus, make_event_capturing_session
