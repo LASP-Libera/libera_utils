@@ -99,8 +99,7 @@ variables:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
-      # 1 = liquid, 2 = ice, NaN = unknown/unavailable. Mapped from FMATCH's CLDPIX_Cloud_Particle_Phase; a NaN
-      # leaves the footprint unmatched for any TRMM scene that bounds Cloud_Phase.
+      # 1 = liquid, 2 = ice, NaN = no cloudy pixel or unavailable, from FMATCH's CLDPIX_Cloud_Particle_Phase.
       long_name: Dominant cloud phase (1 = liquid, 2 = ice)
   Cloud_Optical_Depth:
     dtype: float32

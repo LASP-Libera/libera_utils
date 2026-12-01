@@ -265,19 +265,19 @@ class CLDPIXCloudPhase(enum.IntEnum):
     """CLDPIX cloud particle phase codes.
 
     FMATCH's ``CLDPIX_Cloud_Particle_Phase`` is the PSF-weighted mode of the CER_CLDPIX ``Cloud_Particle_Phase``
-    code. The CER_CLDPIX_NOAA20-VIIRS files declare the codes in that variable's own CF ``flag_values`` and
-    ``flag_meanings`` (as in the test granule
+    code over the footprint's cloudy pixels. The CER_CLDPIX_NOAA20-VIIRS files declare the codes in that variable's
+    own CF ``flag_values`` and ``flag_meanings`` (as in the test granule
     ``tests/test_data/footprint_matching/CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2020041015_subset.nc``):
 
     - 1 ``water_cloud``
     - 2 ``ice_cloud``
     - 3 ``no_cloud_retrieval``
     - 4 ``clear``
-    - 5 ``bad_data``, which the CLDPIX reader drops
+    - 5 ``bad_data``
 
-    Only the two codes that carry a cloud phase are named here. Codes 3 and 4 carry none (no retrieval, or no
-    cloud), so :func:`map_cldpix_phase_to_trmm` maps them to NaN and those footprints stay unmatched for
-    phase-gated scenes.
+    Only the two codes that carry a cloud phase are named here, and only they vote in FMATCH's mode, so a mostly
+    clear footprint with some cloud gets that cloud's phase. A footprint with no cloudy pixel gets fill, which
+    :func:`map_cldpix_phase_to_trmm` maps to NaN, leaving it unmatched for phase-gated scenes.
 
     Attributes
     ----------
@@ -296,11 +296,11 @@ def map_cldpix_phase_to_trmm(cldpix_phase: NDArray) -> NDArray[np.floating]:
 
     The TRMM scene classifier bins ``Cloud_Phase`` as 1 (liquid) or 2 (ice) -- see the ``Cloud_Phase_Min/_Max``
     columns of ``TRMM.csv``. FMATCH's ``CLDPIX_Cloud_Particle_Phase`` instead carries the CER_CLDPIX
-    ``Cloud_Particle_Phase`` integer code, of which the CLDPIX reader keeps 1-4 (it drops 5, which the file labels
-    ``bad_data``). This is a code remap: each CLDPIX code is looked up and collapsed onto {1, 2}.
+    ``Cloud_Particle_Phase`` integer code: the PSF-weighted mode over the footprint's cloudy pixels (codes 1 and 2),
+    or fill when it has none. This is a code remap: each CLDPIX code is looked up and collapsed onto {1, 2}.
 
-    Any code that is not a liquid/ice value (fill/NaN, or CLDPIX codes 3 ``no_cloud_retrieval`` and 4 ``clear``;
-    see :class:`CLDPIXCloudPhase`) is mapped to ``NaN``. A ``NaN`` classification value leaves the footprint unmatched
+    Any code that is not a liquid/ice value (fill/NaN, or any other CLDPIX code; see :class:`CLDPIXCloudPhase`) is
+    mapped to ``NaN``. A ``NaN`` classification value leaves the footprint unmatched
     (scene ID 0) for any scene that bounds ``Cloud_Phase`` -- exactly the desired behavior when the phase is unknown.
 
     Parameters

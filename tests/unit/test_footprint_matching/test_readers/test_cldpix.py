@@ -12,8 +12,11 @@ import netCDF4
 import numpy as np
 import pytest
 
-from libera_utils.footprint_matching.readers.cldpix import CLDPIXReader, _bad_data_flags
+from libera_utils.footprint_matching.aggregation import aggregate_sample_variables
+from libera_utils.footprint_matching.readers.cldpix import CLDPIXReader, _bad_data_flags, _flags_with_meanings
 from libera_utils.footprint_matching.types import BoundingBox
+from libera_utils.footprint_matching.weighting import WeightField
+from libera_utils.scene_identification.scene_id import map_cldpix_phase_to_trmm
 from tests.plugins.footprint_matching_fixtures import SWATH_FIXTURE_TIME
 from tests.unit.test_footprint_matching.test_readers.grid_helpers import raw_and_usable, served_at
 
@@ -156,30 +159,97 @@ class TestCLDPIXReaderSamples:
         else:
             assert served.size == 0
 
-    @pytest.mark.parametrize(
-        ("var", "out_name", "bad_code", "kept_code"),
-        [("Cloud_Particle_Phase", "Cloud_Particle_Phase", 5, 4), ("CERES_Cloud_Mask", "Cloud_Mask", 3, 2)],
-    )
-    def test_bad_data_codes_do_not_vote(self, var, out_name, bad_code, kept_code, cldpix_file_factory):
-        """``CLDPIXReader`` drops the categorical codes the file's ``flag_meanings`` label bad data.
+    def test_bad_data_mask_codes_do_not_vote(self, cldpix_file_factory):
+        """``CLDPIXReader`` drops the cloud-mask code the file's ``flag_meanings`` label bad data.
 
-        Phase 5 (``bad_data``) and mask 3 (``Bad_data``) carry no retrieval; served as categories, a footprint of mostly
-        bad pixels would publish "bad data" as its mode. Mask 2 (``TBD``) is not labelled bad data and is kept.
+        Mask 3 (``Bad_data``) carries no retrieval; served as a category, a footprint of mostly bad pixels would
+        publish "bad data" as its mode. Mask 2 (``TBD``) is not labelled bad data and is kept. The phase keeps only
+        its cloudy codes, which ``test_phase_votes_only_cloudy_codes`` tests.
 
-        Parametrized over phase and mask; sets four pixels to the bad-data code and four to another code, and asserts
-        the bad-data code is never served while the other is served on its four pixels.
+        Sets four pixels to mask 3 and four to mask 2, and asserts 3 is never served while 2 is served on its four
+        pixels.
         """
-        import netCDF4
-
         path = cldpix_file_factory()
         with netCDF4.Dataset(str(path), "r+") as ds:
             codes = np.full((3, 4), 1, dtype=np.int8)
-            codes[0, :] = bad_code
-            codes[1, :] = kept_code
-            ds.variables[var][:] = codes
-        served = _finite(_values(CLDPIXReader([path])), out_name)
-        assert not np.any(served == bad_code)
-        assert np.count_nonzero(served == kept_code) == 4
+            codes[0, :] = 3
+            codes[1, :] = 2
+            ds.variables["CERES_Cloud_Mask"][:] = codes
+        served = _finite(_values(CLDPIXReader([path])), "Cloud_Mask")
+        assert not np.any(served == 3)
+        assert np.count_nonzero(served == 2) == 4
+
+    def test_phase_votes_only_cloudy_codes(self, cldpix_file_factory):
+        """``CLDPIXReader`` serves a particle phase only for ``water_cloud`` and ``ice_cloud`` pixels.
+
+        Clear and no-retrieval pixels carry no cloud phase; served as categories they would outvote the cloud in a
+        mostly clear footprint, which then gets no TRMM scene. The cloud mask still serves every pixel, so the pixels
+        still count towards coverage.
+
+        Writes phase codes 1-5 across the 3 x 4 pixels and asserts only codes 1 and 2 are served, on their own
+        pixels, while the mask and the sample count still cover all 12.
+        """
+        path = cldpix_file_factory()
+        with netCDF4.Dataset(str(path), "r+") as ds:
+            ds.variables["Cloud_Particle_Phase"][:] = np.array(
+                [[1, 1, 2, 3], [4, 4, 4, 4], [5, 3, 2, 1]], dtype=np.int8
+            )
+        samples = CLDPIXReader([path]).samples_in(_BBOX, _T)
+        phase = _finite(samples.values, "Cloud_Particle_Phase")
+        assert sorted(phase.tolist()) == [1.0, 1.0, 1.0, 2.0, 2.0]
+        assert _finite(samples.values, "Cloud_Mask").size == 12
+        assert samples.n_samples == 12
+
+    def test_phase_without_a_cloudy_meaning_raises(self, cldpix_file_factory):
+        """``CLDPIXReader`` raises ``ValueError`` when the phase's ``flag_meanings`` name no ``ice_cloud`` code.
+
+        The reader keeps the phase codes the file labels ``water_cloud`` and ``ice_cloud``; a product version that
+        renamed one would otherwise serve that phase as fill everywhere, with no error.
+
+        Renames ``ice_cloud`` in the fixture's phase ``flag_meanings`` and asserts the read raises naming it.
+        """
+        path = cldpix_file_factory()
+        with netCDF4.Dataset(str(path), "r+") as ds:
+            ds.variables["Cloud_Particle_Phase"].flag_meanings = "water_cloud ice no_cloud_retrieval clear bad_data"
+        with pytest.raises(ValueError, match="Cloud_Particle_Phase labels no flag value ice_cloud"):
+            CLDPIXReader([path]).samples_in(_BBOX, _T)
+
+
+class TestCLDPIXPhaseAggregation:
+    """The footprint's phase is the PSF-weighted mode over its cloudy pixels, through the reader and aggregation."""
+
+    @staticmethod
+    def _aggregate(path) -> dict[str, float]:
+        samples = CLDPIXReader([path]).samples_in(_BBOX, _T)
+        n = samples.n_samples
+        field = WeightField(weights=np.ones(n), total_energy=float(n), max_radius_km=100.0, coverage=1.0)
+        return aggregate_sample_variables(CLDPIXReader, samples, field)
+
+    def test_mostly_clear_partly_cloudy_footprint_gets_its_cloud_phase(self, cldpix_file_factory):
+        """A footprint of 3 water-cloud and 9 clear pixels gets phase 1, which SCENE-ID maps to liquid.
+
+        With clear pixels voting, the mode was 4 (``clear``), which SCENE-ID maps to NaN, so a partly cloudy
+        footprint got no TRMM scene.
+        """
+        path = cldpix_file_factory()
+        with netCDF4.Dataset(str(path), "r+") as ds:
+            codes = np.full((3, 4), 4, dtype=np.int8)
+            codes[0, :3] = 1
+            ds.variables["Cloud_Particle_Phase"][:] = codes
+        phase = self._aggregate(path)["Cloud_Particle_Phase"]
+        assert phase == 1.0
+        assert map_cldpix_phase_to_trmm(np.array([phase]))[0] == 1.0
+
+    def test_footprint_with_no_cloudy_pixel_has_no_phase(self, cldpix_file_factory):
+        """A footprint of only clear and no-retrieval pixels gets no phase, and still gets its cloud mask."""
+        path = cldpix_file_factory()
+        with netCDF4.Dataset(str(path), "r+") as ds:
+            codes = np.full((3, 4), 4, dtype=np.int8)
+            codes[0, :] = 3
+            ds.variables["Cloud_Particle_Phase"][:] = codes
+        aggregated = self._aggregate(path)
+        assert np.isnan(aggregated["Cloud_Particle_Phase"])
+        assert np.isfinite(aggregated["Cloud_Mask"])
 
 
 class TestCLDPIXReaderTimeMatching:
@@ -464,6 +534,44 @@ class TestBadDataFlags:
         try:
             with pytest.raises(ValueError, match=match):
                 _bad_data_flags(var, source="test")
+        finally:
+            ds.close()
+
+
+class TestFlagsWithMeanings:
+    @staticmethod
+    def _variable(tmp_path, flag_meanings):
+        ds = netCDF4.Dataset(str(tmp_path / "flags.nc"), "w")
+        ds.createDimension("n", 2)
+        var = ds.createVariable("phase", np.int8, ("n",))
+        var.flag_values = np.array([1, 2, 3, 4, 5], dtype=np.int8)
+        var.flag_meanings = flag_meanings
+        return ds, var
+
+    @pytest.mark.parametrize(
+        "flag_meanings",
+        [
+            "water_cloud ice_cloud no_cloud_retrieval clear bad_data",
+            "Water_Cloud ICE_CLOUD no_cloud_retrieval clear bad",
+        ],
+    )
+    def test_returns_the_values_with_the_meanings(self, tmp_path, flag_meanings):
+        """``_flags_with_meanings`` returns the flag values labelled with the requested meanings, any case."""
+        ds, var = self._variable(tmp_path, flag_meanings)
+        try:
+            assert _flags_with_meanings(var, ("water_cloud", "ice_cloud"), source="test") == (1, 2)
+        finally:
+            ds.close()
+
+    def test_missing_meaning_raises(self, tmp_path):
+        """``_flags_with_meanings`` raises ``ValueError`` naming a requested meaning the field does not label.
+
+        Returning only the codes it found would quietly drop every pixel of the missing class.
+        """
+        ds, var = self._variable(tmp_path, "water_cloud ice no_cloud_retrieval clear bad_data")
+        try:
+            with pytest.raises(ValueError, match="labels no flag value ice_cloud"):
+                _flags_with_meanings(var, ("water_cloud", "ice_cloud"), source="test")
         finally:
             ds.close()
 

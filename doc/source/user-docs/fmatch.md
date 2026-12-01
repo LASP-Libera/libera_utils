@@ -214,6 +214,10 @@ Each variable a product definition declares is filled one of three ways:
 - **Fill**: a footprint with no usable sample for a variable gets `NaN`, or `-1` for an integer category
   (`product.FMATCH_INTEGER_FILL_VALUE`).
 
+`CLDPIX_Cloud_Particle_Phase` is the mode over the footprint's cloudy pixels only (CER_CLDPIX `water_cloud` and
+`ice_cloud`), so clear or no-retrieval pixels cannot outvote a cloud; a footprint with no cloudy pixel gets `-1`, and
+`CLDPIX_Cloud_Mask` still records its clear pixels.
+
 Coverage is the fraction of the PSF's energy backed by usable samples, the lowest across the active sources.
 Following the CERES coverage rule (Footprint Matching design doc, sections 2.4.2.7 and 2.8.1.1.3;
 `aggregation.ACCEPT_COVERAGE_THRESHOLD` and `aggregation.PARTIAL_COVERAGE_THRESHOLD`), a footprint is kept and

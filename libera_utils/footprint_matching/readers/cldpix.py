@@ -42,7 +42,10 @@ Variable set
 The CLDPIX cloud properties: three continuous cloud properties (optical depth, top
 height and particle radius), of which the optical depth also carries its standard
 deviation, and two mode-aggregated categories (particle phase and cloud mask). All are
-carried by FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME, the products CLDPIX feeds.
+carried by FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME, the products CLDPIX feeds. The
+particle phase is the mode over the footprint's cloudy pixels only (``water_cloud`` and
+``ice_cloud``), so clear and no-retrieval pixels cannot outvote a cloud; the cloud mask
+still records them.
 
 Surface-type variables (``IGBP_Ecosystem``, ``Snow_Map_Value``, ``Ice_Map_Value``)
 are intentionally NOT extracted here. The pipeline uses the dedicated
@@ -97,6 +100,50 @@ _NORTH_POLE_COLATITUDE: float = 90.0
 # CERES_Cloud_Mask 3 ``Bad_data`` in the files' own ``flag_meanings``.
 _BAD_DATA_FLAG_MEANING: str = "bad_data"
 
+# The ``flag_meanings`` entries, compared case-insensitively, of the Cloud_Particle_Phase
+# codes that carry a cloud phase. CER_CLDPIX labels Cloud_Particle_Phase 1 ``water_cloud``,
+# 2 ``ice_cloud``, 3 ``no_cloud_retrieval``, 4 ``clear`` and 5 ``bad_data`` in the files'
+# own ``flag_meanings``; only the first two describe a cloud.
+_CLOUDY_PHASE_FLAG_MEANINGS: tuple[str, ...] = ("water_cloud", "ice_cloud")
+
+
+def _flag_table(variable: netCDF4.Variable, *, source: str) -> list[tuple[int, str]]:
+    """Return a categorical field's ``(flag value, lower-case meaning)`` pairs from its own attributes.
+
+    Parameters
+    ----------
+    variable : netCDF4.Variable
+        The categorical field being read.
+    source : str
+        Name used in the error message (reader key and file).
+
+    Returns
+    -------
+    list[tuple[int, str]]
+        Each flag value with its ``flag_meanings`` entry, lower-cased, in file order.
+
+    Raises
+    ------
+    ValueError
+        If the field has no ``flag_values`` or ``flag_meanings`` attribute, or the two
+        do not list the same number of entries.
+    """
+    attrs = variable.ncattrs()
+    if "flag_values" not in attrs or "flag_meanings" not in attrs:
+        raise ValueError(
+            f"{source}: {variable.name} has no flag_values / flag_meanings attributes. The reader takes the codes "
+            "to drop as bad data from them; stage the granule as distributed, which carries both on every "
+            "categorical field."
+        )
+    values = np.ravel(variable.getncattr("flag_values"))
+    meanings = str(variable.getncattr("flag_meanings")).split()
+    if values.size != len(meanings):
+        raise ValueError(
+            f"{source}: {variable.name} lists {values.size} flag_values but {len(meanings)} flag_meanings. "
+            "Stage the granule as distributed, or update the reader for this product version."
+        )
+    return [(int(v), m.lower()) for v, m in zip(values, meanings, strict=True)]
+
 
 def _bad_data_flags(variable: netCDF4.Variable, *, source: str) -> tuple[int, ...]:
     """Return the flag values a categorical field's own ``flag_meanings`` label as bad data.
@@ -123,21 +170,42 @@ def _bad_data_flags(variable: netCDF4.Variable, *, source: str) -> tuple[int, ..
         If the field has no ``flag_values`` or ``flag_meanings`` attribute, or the two
         do not list the same number of entries.
     """
-    attrs = variable.ncattrs()
-    if "flag_values" not in attrs or "flag_meanings" not in attrs:
+    return tuple(value for value, meaning in _flag_table(variable, source=source) if meaning == _BAD_DATA_FLAG_MEANING)
+
+
+def _flags_with_meanings(variable: netCDF4.Variable, meanings: tuple[str, ...], *, source: str) -> tuple[int, ...]:
+    """Return the flag values a categorical field's own ``flag_meanings`` give the named meanings.
+
+    Parameters
+    ----------
+    variable : netCDF4.Variable
+        The categorical field being read.
+    meanings : tuple[str, ...]
+        The ``flag_meanings`` entries to look up, compared case-insensitively.
+    source : str
+        Name used in the error message (reader key and file).
+
+    Returns
+    -------
+    tuple[int, ...]
+        The flag values labelled with one of ``meanings``, in file order.
+
+    Raises
+    ------
+    ValueError
+        If the field has no ``flag_values`` or ``flag_meanings`` attribute, the two do not
+        list the same number of entries, or a requested meaning is not among them.
+    """
+    table = _flag_table(variable, source=source)
+    wanted = {meaning.lower() for meaning in meanings}
+    missing = sorted(wanted - {meaning for _, meaning in table})
+    if missing:
         raise ValueError(
-            f"{source}: {variable.name} has no flag_values / flag_meanings attributes. The reader takes the codes "
-            "to drop as bad data from them; stage the granule as distributed, which carries both on every "
-            "categorical field."
-        )
-    values = np.ravel(variable.getncattr("flag_values"))
-    meanings = str(variable.getncattr("flag_meanings")).split()
-    if values.size != len(meanings):
-        raise ValueError(
-            f"{source}: {variable.name} lists {values.size} flag_values but {len(meanings)} flag_meanings. "
+            f"{source}: {variable.name} labels no flag value {', '.join(missing)} in its flag_meanings "
+            f"({' '.join(meaning for _, meaning in table)}), so the reader cannot tell which codes to keep. "
             "Stage the granule as distributed, or update the reader for this product version."
         )
-    return tuple(int(v) for v, m in zip(values, meanings, strict=True) if m.lower() == _BAD_DATA_FLAG_MEANING)
+    return tuple(value for value, meaning in table if meaning in wanted)
 
 
 def _cldpix_variable(ds: netCDF4.Dataset, name: str, *, source: str) -> netCDF4.Variable:
@@ -177,7 +245,8 @@ class _CLDPIXField(NamedTuple):
     Each field's fill value and valid range are read from the file's own
     ``_FillValue`` and ``valid_range`` attributes. A categorical field's flag values
     that its ``flag_meanings`` label ``bad_data`` are dropped too, so they do not vote
-    in the mode.
+    in the mode; a field that sets ``kept_flag_meanings`` keeps only the codes with those
+    meanings.
 
     Attributes
     ----------
@@ -191,6 +260,9 @@ class _CLDPIXField(NamedTuple):
         Category count for categorical variables; ``None`` for continuous.
     standard_deviation : bool
         Whether the product also carries the field's ``_Standard_Deviation`` companion.
+    kept_flag_meanings : tuple[str, ...] or None
+        For a categorical field, the ``flag_meanings`` entries whose codes vote in the
+        mode; every other code is ``NaN``. ``None`` keeps every code but bad data.
     """
 
     out_name: str
@@ -198,6 +270,7 @@ class _CLDPIXField(NamedTuple):
     aggregation: str
     n_categories: int | None
     standard_deviation: bool = False
+    kept_flag_meanings: tuple[str, ...] | None = None
 
 
 _CLDPIX_FIELDS: tuple[_CLDPIXField, ...] = (
@@ -210,7 +283,13 @@ _CLDPIX_FIELDS: tuple[_CLDPIXField, ...] = (
     # (Cld_Radius_0124, Cld_Radius_0160) at specific wavelengths.
     _CLDPIXField("Cloud_Particle_Radius", "Cld_Radius", "weighted_mean", None),
     # --- categorical (mode-aggregated) ---
-    _CLDPIXField("Cloud_Particle_Phase", "Cloud_Particle_Phase", "weighted_mode", 5),
+    _CLDPIXField(
+        "Cloud_Particle_Phase",
+        "Cloud_Particle_Phase",
+        "weighted_mode",
+        5,
+        kept_flag_meanings=_CLOUDY_PHASE_FLAG_MEANINGS,
+    ),
     _CLDPIXField("Cloud_Mask", "CERES_Cloud_Mask", "weighted_mode", 4),
 )
 
@@ -302,7 +381,8 @@ class CLDPIXReader(PassReader):
             ``lats``/``lons`` are ``(n_pixels,)`` in ordinary WGS84 degrees (latitude
             converted from the file's colatitude, longitude normalized to -180..180),
             ``values`` is ``(n_var, n_pixels)`` float32 with fill / out-of-range
-            entries, and categorical codes the file labels ``bad_data``, as NaN,
+            entries, categorical codes the file labels ``bad_data``, and particle
+            phase codes other than ``water_cloud`` and ``ice_cloud``, as NaN,
             ``times`` is each pixel's observation time,
             ``datetime64[ns]`` (NaT where the file holds fill), and ``spacing_km`` the
             pixel spacing measured on this granule.
@@ -316,8 +396,9 @@ class CLDPIXReader(PassReader):
             time variable is not one value per scanline (or per pixel), if
             ``Latitude`` does not declare the colatitude ``valid_range`` of [0, 180],
             if a field read (geolocation and ``Observation_Time`` included) has no
-            ``_FillValue`` or ``valid_range`` attribute, or if a categorical field has
-            no ``flag_values`` / ``flag_meanings`` pair.
+            ``_FillValue`` or ``valid_range`` attribute, if a categorical field has
+            no ``flag_values`` / ``flag_meanings`` pair, or if ``Cloud_Particle_Phase``
+            labels no code ``water_cloud`` or ``ice_cloud``.
         """
         with netCDF4.Dataset(str(path), "r") as ds:
             # Mask with apply_fill_and_valid_range rather than netCDF4's automatic
@@ -387,7 +468,9 @@ class CLDPIXReader(PassReader):
                     fill_value=field_fill_value(var, source=source),
                     valid_range=field_valid_range(var, source=source),
                 ).ravel()
-                if f.n_categories is not None:
+                if f.kept_flag_meanings is not None:
+                    row[~np.isin(row, _flags_with_meanings(var, f.kept_flag_meanings, source=source))] = np.nan
+                elif f.n_categories is not None:
                     row[np.isin(row, _bad_data_flags(var, source=source))] = np.nan
                 values[i] = row
 
