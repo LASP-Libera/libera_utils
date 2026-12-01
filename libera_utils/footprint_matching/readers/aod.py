@@ -116,6 +116,9 @@ class VIIRSAODReader(StaticReader):
     ADDITIONAL_PRODUCT_VARIABLES : tuple[VariableSpec, ...]
         Three ranked aerosol-type outputs (primary/secondary/tertiary), derived
         during PSF aggregation like IGBP's ranked scenes.
+    GRANULE_DATE_WINDOW : np.timedelta64
+        0 days: the reader reads the one daily composite of the input's day, so only a
+        granule overlapping the input's footprint times is accepted.
 
     Parameters
     ----------
@@ -131,6 +134,7 @@ class VIIRSAODReader(StaticReader):
     INSTRUMENT: str = "NOAA20"
     RESOLUTION_KM: float = 111.0
     TIME_MATCH: TimeMatch = TimeMatch.DAILY
+    GRANULE_DATE_WINDOW: np.timedelta64 | None = np.timedelta64(0, "D")
     VARIABLES: tuple[VariableSpec, ...] = (
         VariableSpec(
             name="Optical_Depth_550",

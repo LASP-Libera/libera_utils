@@ -154,9 +154,10 @@ raises when it is handed more.
 Before a product is written, the runner checks each granule's date against the Libera input's footprint times: a
 granule whose own time span, read from its metadata (`AncillaryReader.granule_span`), does not overlap the footprint
 times widened by its reader's `GRANULE_DATE_WINDOW` raises `FmatchInputError`, naming the granule, its reader and
-the range it had to overlap. The window is one day either side for every reader, so a granule from the input's
-previous or next day is accepted (LIBSDC-942). IGBP has none, since MCD12Q1 is an annual map whose newest year
-is applied to later dates.
+the range it had to overlap. The NISE and VIIRS AOD readers read one daily granule, so their window is zero and only
+the granule of the input's own day is accepted. Every remaining reader except IGBP has a window of one day either
+side, so a granule from the input's previous or next day is accepted. IGBP has none, since MCD12Q1 is an annual map whose
+newest year is applied to later dates.
 
 ### Version archives
 

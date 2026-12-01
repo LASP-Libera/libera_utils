@@ -232,6 +232,9 @@ class NISEReader(StaticReader):
         Two fractional-coverage variables, both continuous float32 with
         ``weighted_mean`` aggregation and range 0.0–1.0:
         ``"Sea_Ice_Concentration"`` and ``"Snow_Free_Land"``.
+    GRANULE_DATE_WINDOW : np.timedelta64
+        0 days: the reader reads the one daily granule of the input's day, so only a
+        granule overlapping the input's footprint times is accepted.
     _HEMISPHERES : tuple[_HemisphereGrid, ...]
         The EASE-Grids read from every granule, in order: the Northern (EPSG:3408) and
         Southern (EPSG:3409) 721 x 721 25 km grids.
@@ -249,6 +252,7 @@ class NISEReader(StaticReader):
     INSTRUMENT: str = "AMSR2"
     RESOLUTION_KM: float = 25.0
     TIME_MATCH: TimeMatch = TimeMatch.DAILY
+    GRANULE_DATE_WINDOW: np.timedelta64 | None = np.timedelta64(0, "D")
     # One VariableSpec per Extent code group, in canonical ``_VARIABLE_ORDER``.
     # Both are continuous fractional layers (float32, weighted_mean): the PSF
     # engine averages them to get the fraction of each footprint occupied by the

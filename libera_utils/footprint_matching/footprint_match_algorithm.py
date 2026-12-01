@@ -910,8 +910,8 @@ def check_ancillary_granule_dates(source_file_paths: dict[str, list[Path]], foot
         raise FmatchInputError(
             f"{len(outside)} ancillary granule(s) are dated outside their reader's window around the Libera input's "
             f"footprint times, {_format_utc(t_min)} to {_format_utc(t_max)}, so their values would be applied to the "
-            f"wrong day:\n{listing}\nList in the input manifest's files granules that overlap the range given for "
-            "each reader, from the input's own, previous or next day, instead of these."
+            f"wrong day:\n{listing}\nList in the input manifest's files, instead of these, granules that overlap the "
+            "range given for each reader."
         )
 
 

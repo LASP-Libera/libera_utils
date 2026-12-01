@@ -8,8 +8,9 @@ by, so every reader opens a file in its distributed format. The manifest, every 
 or in mocked S3; the runner copies S3 ancillary granules to local disk for the readers.
 
 The shortened granules come from different days and regions, so most of a product's external columns are fill. No one
-input lies within a day of them all, so each reader's ``GRANULE_DATE_WINDOW`` is widened to let the run reach the
-product; nothing else in the runner is patched. ``TestCheckAncillaryGranuleDates`` tests the window on these granules.
+input date lies within every reader's window of its granule, so each reader's ``GRANULE_DATE_WINDOW`` is widened to let
+the run reach the product; nothing else in the runner is patched. ``TestCheckAncillaryGranuleDates`` tests the window on
+these granules.
 These tests check that a run gets from manifest to product, not the aggregated values, which the product tests check.
 """
 

@@ -92,10 +92,9 @@ POINT_INDEX_BIN_DEG: float = 1.0
 _KM_PER_DEG: float = 111.0
 _N_LAT_BINS: int = int(round(180.0 / POINT_INDEX_BIN_DEG))
 _N_LON_BINS: int = int(round(360.0 / POINT_INDEX_BIN_DEG))
-# How far either side of a Libera input's footprint time range an ancillary granule's span may lie
-# (``AncillaryReader.GRANULE_DATE_WINDOW``). One day either side accepts a granule from the input's
-# previous or next day, which LIBSDC-942 plans to list in FMATCH input manifests beside the same day's,
-# and rejects one dated farther away.
+# How far either side of a Libera input's footprint time range an ancillary granule's span may lie, unless a reader
+# sets its own ``AncillaryReader.GRANULE_DATE_WINDOW``. One day either side accepts a granule from the input's
+# previous or next day and rejects one dated farther away.
 DEFAULT_GRANULE_DATE_WINDOW: np.timedelta64 = np.timedelta64(1, "D")
 
 
@@ -320,9 +319,11 @@ class AncillaryReader(abc.ABC):
     GRANULE_DATE_WINDOW : np.timedelta64 or None
         How far outside a Libera input's footprint time range a staged granule's span
         (:meth:`granule_span`) may lie before the FMATCH runner rejects the granule.
-        Defaults to ``DEFAULT_GRANULE_DATE_WINDOW`` (1 day). ``None`` exempts the
-        reader from the check, for a source applied to dates outside its own span (IGBP's
-        annual land-cover map); a reader with a window must implement :meth:`granule_span`.
+        Defaults to ``DEFAULT_GRANULE_DATE_WINDOW`` (1 day); a reader that reads the one
+        granule of the input's day sets 0 days, so only that day's granule is accepted.
+        ``None`` exempts the reader from the check, for a source applied to dates outside its
+        own span (IGBP's annual land-cover map); a reader with a window must implement
+        :meth:`granule_span`.
 
     Parameters
     ----------

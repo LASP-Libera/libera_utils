@@ -605,8 +605,8 @@ _WINDOWED_READERS = [
 class TestCheckAncillaryGranuleDates:
     """A granule dated more than its reader's window from the input's footprint times is rejected before aggregation.
 
-    The real NISE granule covers 2026-06-10 (00:00 to 00:00 the next day), so footprints on 2026-06-11 see it as the
-    previous day's granule and footprints on 2026-06-12 as two days old.
+    The real NISE granule covers 2026-06-10 (00:00 to 00:00 the next day), and the NISE reader, which reads one
+    granule per day, accepts only a granule overlapping the footprint times.
     """
 
     @pytest.fixture
@@ -624,14 +624,18 @@ class TestCheckAncillaryGranuleDates:
         start, end = ReaderRegistry.get(reader_key).granule_span(path)
         check_ancillary_granule_dates({reader_key: [path]}, np.array([start + (end - start) // 2]))
 
-    @pytest.mark.parametrize("date", ["2026-06-09", "2026-06-10", "2026-06-11"])
-    def test_same_and_adjacent_day_granules_pass(self, nise, date):
-        """The NISE granule of 2026-06-10 is accepted for footprints on the day before, the day itself and the day
-        after, which the one-day window accepts."""
-        check_ancillary_granule_dates(nise, self._day(date))
+    @pytest.mark.parametrize("reader_key", ["NISE", "VIIRS_AOD"])
+    def test_single_daily_granule_readers_accept_only_their_own_day(self, reader_key):
+        """The readers that read one daily granule have a zero window."""
+        assert ReaderRegistry.get(reader_key).GRANULE_DATE_WINDOW == np.timedelta64(0, "D")
 
-    @pytest.mark.parametrize("date", ["2026-06-08", "2026-06-12"])
-    def test_granule_two_days_away_raises(self, nise, fmatch_real_ancillary_granules, date):
+    def test_same_day_granule_passes(self, nise):
+        """The NISE granule of 2026-06-10 is accepted for footprints on 2026-06-10."""
+        check_ancillary_granule_dates(nise, self._day("2026-06-10"))
+
+    @pytest.mark.parametrize("date", ["2026-06-08", "2026-06-09", "2026-06-11", "2026-06-12"])
+    def test_granule_of_another_day_raises(self, nise, fmatch_real_ancillary_granules, date):
+        """The NISE granule of 2026-06-10 is rejected for footprints on an adjacent day or farther away."""
         with pytest.raises(FmatchInputError, match="outside their reader's window") as excinfo:
             check_ancillary_granule_dates(nise, self._day(date))
         message = str(excinfo.value)
@@ -670,12 +674,13 @@ class TestCheckAncillaryGranuleDates:
 
         # The NISE granule (2026-06-10) covers the footprints; CERES_SSF (2023-01-01) and VIIRS_AOD (2026-09-27) do not.
         with pytest.raises(FmatchInputError, match="^2 ancillary granule") as excinfo:
-            check_ancillary_granule_dates(granules, self._day("2026-06-11"))
+            check_ancillary_granule_dates(granules, self._day("2026-06-10"))
         message = str(excinfo.value)
         assert f"CERES_SSF: {fmatch_real_ancillary_granules['CERES_SSF'].name}" in message
         assert f"VIIRS_AOD: {fmatch_real_ancillary_granules['VIIRS_AOD'].name}" in message
+        assert "(window 0 hours either side)" in message
         assert "NISE:" not in message
-        assert "List in the input manifest's files granules" in message
+        assert "List in the input manifest's files, instead of these, granules that overlap" in message
 
     @pytest.mark.parametrize("date", ["2010-01-01", "2026-06-11", "2040-12-31"])
     def test_igbp_granule_of_any_year_passes(self, fmatch_real_ancillary_granules, date):
@@ -698,14 +703,14 @@ class TestCheckAncillaryGranuleDates:
     def test_no_valid_footprint_time_checks_nothing(self, nise, footprint_time):
         """With no valid footprint time there is nothing to date a granule against, so no granule is rejected.
 
-        The same granule is rejected once a footprint time two days from it is present.
+        The same granule is rejected once a footprint time on another day is present.
         """
         check_ancillary_granule_dates(nise, footprint_time)
         with pytest.raises(FmatchInputError, match="outside their reader's window"):
             check_ancillary_granule_dates(nise, np.concatenate([footprint_time, self._day("2026-06-12")]))
 
     def test_nat_footprint_times_are_ignored(self, nise):
-        times = np.concatenate([self._day("2026-06-11"), np.array(["NaT"], dtype="datetime64[ns]")])
+        times = np.concatenate([self._day("2026-06-10"), np.array(["NaT"], dtype="datetime64[ns]")])
         check_ancillary_granule_dates(nise, times)
 
         with pytest.raises(FmatchInputError, match="NISE"):

@@ -24,6 +24,7 @@ uses them yet, so this is a minor release that existing `5.x` dependency specifi
 
 - Every `AncillaryReader` sets `PRODUCT_ID`, the `DataLevel.ANC` product it reads; a reader without one raises `TypeError` when defined. (#92)
 - `AncillaryReader.granule_span(path)` is public (was `PassReader._granule_span`), and `GRANULE_DATE_WINDOW` is a class attribute, one day by default and `None` for IGBP. A reader with a window and no `granule_span` raises `TypeError` when defined. (#92)
+- The NISE and VIIRS AOD readers, which read one daily granule, set `GRANULE_DATE_WINDOW` to 0 days, so FMATCH accepts only the granule of the input's own day for them and raises `FmatchInputError` for one of an adjacent day. (#92)
 - A reader variable carries a `_Standard_Deviation` companion only when its `VariableSpec` sets the new `standard_deviation` flag (default `False`), not for every `weighted_mean` or `weighted_log_mean` variable; setting it on any other aggregation raises `ValueError`. (#92)
 - `FMATCH_WORKERS` defaults to `"auto"`, sizing the aggregation pool from the available CPUs and memory (`FMATCH_WORKER_MEMORY_BYTES`). (#92)
 - The footprint reader `FLASHFluxReader` (module `readers.flashflux`) is `CERESSSFReader` (module `readers.ceres_ssf`), registry key `CERES_SSF` (was `FLASHFlux`), since the granules it reads are CERES SSF (`CER_SSF_NOAA20-FM6-VIIRS_...`). The FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME `FLASHFlux_*` variables are `CERES_SSF_*`. (#92)
