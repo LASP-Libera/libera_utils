@@ -46,9 +46,9 @@ class TestSceneIdRunnerEndToEnd:
         """An FMATCH input runs end-to-end into a conformant SCENE-ID product under product names, with real matches.
 
         Asserts the output manifest registers one product with the variant's Libera filename and carries the input
-        manifest's ULID, the dropbox holds only that product and the manifest, the product carries every variable its
-        definition declares, every footprint matches a scene of each type the variant runs, and the product carries
-        its FMATCH input's geolocation (and, on the camera timescale, its identifiers) unchanged.
+        manifest's ULID, the dropbox holds only that product and the manifest, the product carries exactly the variables
+        and coordinates its definition declares, every footprint matches a scene of each type the variant runs, and the
+        product carries its FMATCH input's geolocation (and, on the camera timescale, its identifiers) unchanged.
         """
         runner_config = RUNNER_CONFIGS[step]
 
@@ -89,8 +89,8 @@ class TestSceneIdRunnerEndToEnd:
             assert product.attrs["algorithm_version"] == version()
             assert runner_config.time_variable in product.coords
 
-            # Every declared variable is written.
-            assert set(definition.variables) <= set(product.variables)
+            # Exactly the declared variables and coordinates are written: no reader intermediate leaks into the product.
+            assert set(product.variables) == set(definition.variables) | set(definition.coordinates)
 
             # The fixture gives every footprint valid classification inputs, so every footprint matches a scene of each
             # type the variant runs (scene ID 0 is unmatched).

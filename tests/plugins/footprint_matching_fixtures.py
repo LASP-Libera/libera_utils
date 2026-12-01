@@ -106,7 +106,7 @@ A reader rejects a staged path that is not an existing file at construction; thi
 not a granule of any source, so a test that reads it fails.
 """
 
-# The day of the synthetic L1B input (``write_l1b_radiometer_file``), which every shortened real granule covers except
+# The day of the synthetic L1B input (``l1b_radiometer_file_factory``), which every shortened real granule covers except
 # CLDPIX: no CLDPIX granule of that day is available, so ``stage_fmatch_ancillary_granules`` dates the 2020-04-10 cut
 # onto it with ``write_cldpix_on_day``.
 L1B_DAY = np.datetime64("2026-06-11", "D")
@@ -1293,10 +1293,11 @@ def fmatch_single_worker(monkeypatch):
     monkeypatch.setenv("FMATCH_WORKERS", "1")
 
 
-def write_l1b_radiometer_file(directory: Path, n_footprints: int = 8, *, n_invalid: int = 0) -> Path:
-    """Write a synthetic L1B RAD-4CH NetCDF file (input to the radiometer-timescale FMATCH runners).
+@pytest.fixture
+def l1b_radiometer_file_factory(tmp_path: Path) -> Callable[..., Path]:
+    """Factory writing synthetic L1B RAD-4CH NetCDF files (input to the radiometer-timescale FMATCH runners).
 
-    The file contains exactly the variables that
+    Each file contains exactly the variables that
     :func:`libera_utils.footprint_matching.footprint_match_algorithm.load_l1b_radiometer_inputs` reads: the CF-encoded
     ``radiometer_time`` coordinate, the geolocation and Sun-surface-sensor viewing angles that FMATCH passes
     through verbatim, and the scan-reference geometry (subsatellite point, satellite radius and cone-angle rate) that
@@ -1306,92 +1307,78 @@ def write_l1b_radiometer_file(directory: Path, n_footprints: int = 8, *, n_inval
     The file is written under a proper Libera ``L1B RAD-4CH`` filename so that the manifest-driven runners select it
     by product with :func:`libera_utils.footprint_matching.footprint_match_algorithm.manifest_files_by_product_id`.
 
-    Parameters
-    ----------
-    directory : pathlib.Path
-        Directory to write the file into.
+    The returned writer takes:
+
     n_footprints : int, optional
         Total number of footprints written. Defaults to 8.
     n_invalid : int, optional
-        How many leading footprints to fill with NaN geolocation, mimicking the real files' off-Earth samples. Those
-        rows are expected to be dropped by the reader, so ``n_footprints - n_invalid`` records should survive.
-        Defaults to 0.
+        Keyword-only. How many leading footprints to fill with NaN geolocation, mimicking the real files' off-Earth
+        samples. Those rows are expected to be dropped by the reader, so ``n_footprints - n_invalid`` records should
+        survive. Defaults to 0.
+    directory : pathlib.Path, optional
+        Keyword-only. Directory to write the file into. Defaults to the test's ``tmp_path``.
 
-    Returns
-    -------
-    pathlib.Path
-        Path of the written file.
-    """
-    base_time = L1B_DAY.astype("datetime64[ns]")
-    cadence = np.timedelta64(10_000_000, "ns")  # 100 Hz
-    times = base_time + np.arange(n_footprints, dtype="int64") * cadence
-
-    # Spread the footprints over a plausible range for each quantity so tests can tell the columns apart. The
-    # angles stay inside the product definition's valid ranges (SZA [0,180], VZA [0,90], RAA [0,360]). The
-    # subsatellite point sits a few degrees off the footprint boresight so the ray-traced box has a real scan
-    # azimuth to orient by.
-    ranges = {
-        "Latitude": (-60.0, 60.0),
-        "Longitude": (-170.0, 170.0),
-        # Surface height of the boresight point above the WGS84 ellipsoid, meters.
-        "Altitude": (0.0, 4000.0),
-        "Solar_Zenith_Surface": (10.0, 80.0),
-        "Viewing_Zenith_Surface": (0.0, 45.0),
-        "Relative_Azimuth_Surface": (0.0, 350.0),
-        "Subsatellite_Latitude": (-58.0, 62.0),
-        "Subsatellite_Longitude": (-168.0, 172.0),
-        # Spacecraft distance from Earth's center for an ~835 km orbit over these latitudes.
-        "Radius_of_Satellite_from_Center_of_Earth": (7205.0, 7215.0),
-    }
-    data_vars = {}
-    # The pass-through columns are float32 to match the product; the scan-reference geometry is float64.
-    for name in L1B_PASSTHROUGH_VARIABLES:
-        low, high = ranges[name]
-        values = np.linspace(low, high, n_footprints, dtype=np.float32)
-        if n_invalid:
-            # NaN is how the real L1B marks samples whose boresight misses the Earth.
-            values[:n_invalid] = np.nan
-        data_vars[name] = ((L1B_TIME_VARIABLE,), values)
-    for name in L1B_SCAN_REFERENCE_VARIABLES:
-        low, high = ranges[name]
-        values = np.linspace(low, high, n_footprints, dtype=np.float64)
-        if n_invalid:
-            values[:n_invalid] = np.nan
-        data_vars[name] = ((L1B_TIME_VARIABLE,), values)
-    # Cone-angle rate sweeps through zero so both scanning and (near-)stationary samples are represented.
-    cone_rate = np.linspace(-60.0, 60.0, n_footprints, dtype=np.float64)
-    data_vars[L1B_CONE_ANGLE_RATE_VARIABLE] = ((L1B_TIME_VARIABLE,), cone_rate)
-
-    dataset = xr.Dataset(data_vars, coords={L1B_TIME_VARIABLE: times})
-    # Match the real product's CF time encoding so xarray decodes it back to datetime64[ns] on read.
-    dataset[L1B_TIME_VARIABLE].encoding = {
-        "units": "nanoseconds since 1958-01-01",
-        "calendar": "standard",
-        "dtype": "int64",
-    }
-
-    filename = LiberaDataProductFilename.from_filename_parts(
-        product_name=DataProductIdentifier.l1b_rad,
-        version="V1-0-0",
-        utc_start=dt64_to_utc_datetime(times[0]),
-        utc_end=dt64_to_utc_datetime(times[-1]),
-    ).path.name
-    out_path = Path(directory) / filename
-    dataset.to_netcdf(out_path)
-    return out_path
-
-
-@pytest.fixture
-def l1b_radiometer_file_factory(tmp_path: Path) -> Callable[..., Path]:
-    """Factory writing synthetic L1B RAD-4CH NetCDF files with :func:`write_l1b_radiometer_file`.
-
-    The returned writer takes ``n_footprints`` and the keyword-only ``n_invalid`` as
-    :func:`write_l1b_radiometer_file` does, and a keyword-only ``directory`` that defaults to the test's
-    ``tmp_path``; it returns the path of the written file.
+    and returns the path of the written file.
     """
 
     def _write(n_footprints: int = 8, *, n_invalid: int = 0, directory: Path | None = None) -> Path:
-        return write_l1b_radiometer_file(Path(directory or tmp_path), n_footprints, n_invalid=n_invalid)
+        base_time = L1B_DAY.astype("datetime64[ns]")
+        cadence = np.timedelta64(10_000_000, "ns")  # 100 Hz
+        times = base_time + np.arange(n_footprints, dtype="int64") * cadence
+
+        # Spread the footprints over a plausible range for each quantity so tests can tell the columns apart. The
+        # angles stay inside the product definition's valid ranges (SZA [0,180], VZA [0,90], RAA [0,360]). The
+        # subsatellite point sits a few degrees off the footprint boresight so the ray-traced box has a real scan
+        # azimuth to orient by.
+        ranges = {
+            "Latitude": (-60.0, 60.0),
+            "Longitude": (-170.0, 170.0),
+            # Surface height of the boresight point above the WGS84 ellipsoid, meters.
+            "Altitude": (0.0, 4000.0),
+            "Solar_Zenith_Surface": (10.0, 80.0),
+            "Viewing_Zenith_Surface": (0.0, 45.0),
+            "Relative_Azimuth_Surface": (0.0, 350.0),
+            "Subsatellite_Latitude": (-58.0, 62.0),
+            "Subsatellite_Longitude": (-168.0, 172.0),
+            # Spacecraft distance from Earth's center for an ~835 km orbit over these latitudes.
+            "Radius_of_Satellite_from_Center_of_Earth": (7205.0, 7215.0),
+        }
+        data_vars = {}
+        # The pass-through columns are float32 to match the product; the scan-reference geometry is float64.
+        for name in L1B_PASSTHROUGH_VARIABLES:
+            low, high = ranges[name]
+            values = np.linspace(low, high, n_footprints, dtype=np.float32)
+            if n_invalid:
+                # NaN is how the real L1B marks samples whose boresight misses the Earth.
+                values[:n_invalid] = np.nan
+            data_vars[name] = ((L1B_TIME_VARIABLE,), values)
+        for name in L1B_SCAN_REFERENCE_VARIABLES:
+            low, high = ranges[name]
+            values = np.linspace(low, high, n_footprints, dtype=np.float64)
+            if n_invalid:
+                values[:n_invalid] = np.nan
+            data_vars[name] = ((L1B_TIME_VARIABLE,), values)
+        # Cone-angle rate sweeps through zero so both scanning and (near-)stationary samples are represented.
+        cone_rate = np.linspace(-60.0, 60.0, n_footprints, dtype=np.float64)
+        data_vars[L1B_CONE_ANGLE_RATE_VARIABLE] = ((L1B_TIME_VARIABLE,), cone_rate)
+
+        dataset = xr.Dataset(data_vars, coords={L1B_TIME_VARIABLE: times})
+        # Match the real product's CF time encoding so xarray decodes it back to datetime64[ns] on read.
+        dataset[L1B_TIME_VARIABLE].encoding = {
+            "units": "nanoseconds since 1958-01-01",
+            "calendar": "standard",
+            "dtype": "int64",
+        }
+
+        filename = LiberaDataProductFilename.from_filename_parts(
+            product_name=DataProductIdentifier.l1b_rad,
+            version="V1-0-0",
+            utc_start=dt64_to_utc_datetime(times[0]),
+            utc_end=dt64_to_utc_datetime(times[-1]),
+        ).path.name
+        out_path = Path(directory or tmp_path) / filename
+        dataset.to_netcdf(out_path)
+        return out_path
 
     return _write
 
@@ -1590,14 +1577,20 @@ def cf_cam_camtime_file_factory(
     return _write
 
 
-def write_fmatch_product_file(upstream_file: Path, mode: OperationalMode, directory: Path) -> Path:
-    """Write a conformant FMATCH product NetCDF file (input to the SCENE-ID runners) through FMATCH's own code.
+@pytest.fixture
+def fmatch_product_file_factory(
+    tmp_path: Path,
+    l1b_radiometer_file_factory: Callable[..., Path],
+    cf_cam_camtime_file_factory: Callable[..., Path],
+) -> Callable[..., Path]:
+    """Factory writing a conformant FMATCH product (input to the SCENE-ID runners) through FMATCH's own code.
 
-    Reads ``upstream_file`` with the mode's FMATCH runner config, assembles the product with
-    :func:`~libera_utils.footprint_matching.product.assemble_fmatch_dataset` (``allow_placeholders=True``, so no
-    ancillary data is needed), sets the classification inputs SCENE-ID reads to valid values, and writes it with
-    :func:`~libera_utils.io.netcdf.write_libera_data_product` under the product definition, so the file has FMATCH's
-    exact layout and product variable names:
+    Each product is read from an upstream input the writer writes first: an L1B RAD-4CH file, or a CF-CAM-CAMTIME
+    file for the camera-timescale modes, under ``directory / "upstream"``. The writer reads it with the mode's FMATCH
+    runner config, assembles the product with :func:`~libera_utils.footprint_matching.product.assemble_fmatch_dataset`
+    (``allow_placeholders=True``, so no ancillary data is needed), sets the classification inputs SCENE-ID reads to
+    valid values, and writes it with :func:`~libera_utils.io.netcdf.write_libera_data_product` under the product
+    definition, so the file has FMATCH's exact layout and product variable names:
 
     * ``IGBP_Surface_Type`` cycles through the IGBP codes 1..17;
     * for the IMAGER modes, ``CERES_SSF_Clear_Coverage`` spans 0..100 percent, ``CLDPIX_Cloud_Particle_Phase``
@@ -1606,85 +1599,10 @@ def write_fmatch_product_file(upstream_file: Path, mode: OperationalMode, direct
     * for ``CAM``, ``Cloud_Fraction_Camera`` spans 0..100 percent (the camera-timescale CAM mode takes the
       CF-CAM-CAMTIME file's own cloud fraction).
 
-    Parameters
-    ----------
-    upstream_file : pathlib.Path
-        The mode's FMATCH input: an L1B RAD-4CH file for a radiometer-timescale mode, a CF-CAM-CAMTIME file for a
-        camera-timescale mode.
-    mode : OperationalMode
-        The FMATCH operational mode to write.
-    directory : pathlib.Path
-        Directory to write the product into.
-
-    Returns
-    -------
-    pathlib.Path
-        Path of the written FMATCH product.
-    """
-    from libera_utils.footprint_matching.footprint_match_algorithm import (  # noqa: PLC0415
-        RUNNER_CONFIGS,
-        run_footprint_matching,
-    )
-    from libera_utils.footprint_matching.product import (  # noqa: PLC0415
-        assemble_fmatch_dataset,
-        fmatch_time_variable,
-        load_fmatch_definition,
-    )
-    from libera_utils.io.netcdf import write_libera_data_product  # noqa: PLC0415
-
-    runner_config = next(config for config in RUNNER_CONFIGS.values() if config.mode is mode)
-    inputs, cloud_fraction_camera = run_footprint_matching(upstream_file, runner_config)
-    definition = load_fmatch_definition(mode)
-    dataset = assemble_fmatch_dataset(
-        mode,
-        inputs,
-        definition=definition,
-        algorithm_version="1.0.0",
-        input_files=upstream_file.name,
-        cloud_fraction_camera=cloud_fraction_camera,
-        allow_placeholders=True,
-    )
-
-    def _set(name: str, values: np.ndarray) -> None:
-        column = dataset[name]
-        column.values[...] = np.reshape(values, column.shape)
-
-    n_cells = dataset["IGBP_Surface_Type"].size
-    _set("IGBP_Surface_Type", np.arange(n_cells) % 17 + 1)
-    if mode is OperationalMode.CAM:
-        _set("Cloud_Fraction_Camera", np.linspace(0.0, 100.0, n_cells))
-    if mode in (OperationalMode.IMAGER, OperationalMode.IMAGER_CAMTIME):
-        _set("CERES_SSF_Clear_Coverage", np.linspace(0.0, 100.0, n_cells))
-        _set("CLDPIX_Cloud_Particle_Phase", np.arange(n_cells) % 2 + 1)
-        # A distinct constant per source, so a reader that reads the wrong source variable is caught.
-        _set("ERA5_Surface_Wind_U10", np.full(n_cells, 3.0))
-        _set("ERA5_Surface_Wind_V10", np.full(n_cells, 4.0))
-        _set("CLDPIX_Cloud_Optical_Depth", np.full(n_cells, 7.0))
-
-    written = write_libera_data_product(
-        data_product_definition=definition,
-        data=dataset,
-        output_path=Path(directory),
-        time_variable=fmatch_time_variable(mode),
-        strict=True,
-    )
-    return Path(str(written.path))
-
-
-@pytest.fixture
-def fmatch_product_file_factory(
-    tmp_path: Path,
-    l1b_radiometer_file_factory: Callable[..., Path],
-    cf_cam_camtime_file_factory: Callable[..., Path],
-) -> Callable[..., Path]:
-    """Factory writing a FMATCH product, and the upstream input it is read from, with :func:`write_fmatch_product_file`.
-
     The returned writer takes the FMATCH ``mode`` (an ``OperationalMode``, default ``CAM``), ``n_footprints`` (the
     radiometer-timescale footprint count, or the camera-timescale image count, each image segmented into two
     pseudo-footprints so no grid cell is padded; default 8) and a keyword-only ``directory`` (defaults to the test's
-    ``tmp_path``). It writes the mode's upstream input (an L1B RAD-4CH file, or a CF-CAM-CAMTIME file for the
-    camera-timescale modes) under ``directory / "upstream"`` and the product in ``directory``, and returns the path of
-    the written product.
+    ``tmp_path``), and returns the path of the product, written in ``directory``.
     """
 
     def _write(
@@ -1699,6 +1617,54 @@ def fmatch_product_file_factory(
             )
         else:
             upstream_file = l1b_radiometer_file_factory(n_footprints, directory=upstream)
-        return write_fmatch_product_file(upstream_file, mode, directory)
+
+        from libera_utils.footprint_matching.footprint_match_algorithm import (  # noqa: PLC0415
+            RUNNER_CONFIGS,
+            run_footprint_matching,
+        )
+        from libera_utils.footprint_matching.product import (  # noqa: PLC0415
+            assemble_fmatch_dataset,
+            fmatch_time_variable,
+            load_fmatch_definition,
+        )
+        from libera_utils.io.netcdf import write_libera_data_product  # noqa: PLC0415
+
+        runner_config = next(config for config in RUNNER_CONFIGS.values() if config.mode is mode)
+        inputs, cloud_fraction_camera = run_footprint_matching(upstream_file, runner_config)
+        definition = load_fmatch_definition(mode)
+        dataset = assemble_fmatch_dataset(
+            mode,
+            inputs,
+            definition=definition,
+            algorithm_version="1.0.0",
+            input_files=upstream_file.name,
+            cloud_fraction_camera=cloud_fraction_camera,
+            allow_placeholders=True,
+        )
+
+        def _set(name: str, values: np.ndarray) -> None:
+            column = dataset[name]
+            column.values[...] = np.reshape(values, column.shape)
+
+        n_cells = dataset["IGBP_Surface_Type"].size
+        _set("IGBP_Surface_Type", np.arange(n_cells) % 17 + 1)
+        if mode is OperationalMode.CAM:
+            _set("Cloud_Fraction_Camera", np.linspace(0.0, 100.0, n_cells))
+        if mode in (OperationalMode.IMAGER, OperationalMode.IMAGER_CAMTIME):
+            _set("CERES_SSF_Clear_Coverage", np.linspace(0.0, 100.0, n_cells))
+            _set("CLDPIX_Cloud_Particle_Phase", np.arange(n_cells) % 2 + 1)
+            # A distinct constant per source, so a reader that reads the wrong source variable is caught.
+            _set("ERA5_Surface_Wind_U10", np.full(n_cells, 3.0))
+            _set("ERA5_Surface_Wind_V10", np.full(n_cells, 4.0))
+            _set("CLDPIX_Cloud_Optical_Depth", np.full(n_cells, 7.0))
+
+        written = write_libera_data_product(
+            data_product_definition=definition,
+            data=dataset,
+            output_path=directory,
+            time_variable=fmatch_time_variable(mode),
+            strict=True,
+        )
+        return Path(str(written.path))
 
     return _write

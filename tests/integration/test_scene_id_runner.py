@@ -2,8 +2,8 @@
 
 These exercise the manifest/dropbox plumbing in
 ``libera_utils.scene_identification.scene_id_algorithm`` and its concrete runner configs, including the actual product
-write (which is not covered by the algorithm-level tests in ``test_scene_id.py``). The happy-path test in particular
-is the guard that the SCENE-ID product definitions can be written under ``strict=True`` conformance.
+write (which is not covered by the algorithm-level tests in ``test_scene_id.py``). The write tests write under
+``strict=True`` conformance, as ``tests/integration/test_scene_id.py``'s end-to-end run does for every variant.
 """
 
 import netCDF4
@@ -13,7 +13,6 @@ import xarray as xr
 
 from libera_utils.constants import ProcessingStepIdentifier
 from libera_utils.footprint_matching.product import FMATCH_INTEGER_FILL_VALUE, OperationalMode
-from libera_utils.io.product_definition import LiberaDataProductDefinition
 from libera_utils.scene_identification import FootprintData
 from libera_utils.scene_identification.scene_definitions import SCENE_ID_INTEGER_FILL_VALUE
 from libera_utils.scene_identification.scene_id import (
@@ -29,7 +28,6 @@ from libera_utils.scene_identification.scene_id_algorithm import (
     create_and_write_data_product,
     run_scene_identification,
 )
-from libera_utils.version import version
 
 pytestmark = pytest.mark.integration
 
@@ -38,11 +36,6 @@ CAM = ProcessingStepIdentifier.aux_scene_id_cam
 CAM_CAMTIME = ProcessingStepIdentifier.aux_scene_id_cam_camtime
 IMAGER = ProcessingStepIdentifier.aux_scene_id_imager
 IMAGER_CAMTIME = ProcessingStepIdentifier.aux_scene_id_imager_camtime
-
-# Product-definition paths for the variants exercised below, read straight from the runner registry.
-PRODUCT_DEFINITION_PATH = RUNNER_CONFIGS[CAM].product_definition_path
-IMAGER_PRODUCT_DEFINITION_PATH = RUNNER_CONFIGS[IMAGER].product_definition_path
-IMAGER_CAMTIME_PRODUCT_DEFINITION_PATH = RUNNER_CONFIGS[IMAGER_CAMTIME].product_definition_path
 
 
 # Thin per-variant helpers bind the generic runner functions to a registry config so the test bodies below stay
@@ -62,11 +55,6 @@ def run_scene_identification_imager_camtime(path):
     return run_scene_identification(path, RUNNER_CONFIGS[IMAGER_CAMTIME])
 
 
-def create_and_write_data_product_cam(footprint_data, input_file_name, output_path):
-    """Write a SCENE-ID-CAM product."""
-    return create_and_write_data_product(footprint_data, input_file_name, output_path, RUNNER_CONFIGS[CAM])
-
-
 def create_and_write_data_product_cam_camtime(footprint_data, input_file_name, output_path):
     """Write a SCENE-ID-CAM-CAMTIME product."""
     return create_and_write_data_product(footprint_data, input_file_name, output_path, RUNNER_CONFIGS[CAM_CAMTIME])
@@ -80,39 +68,6 @@ def create_and_write_data_product_imager(footprint_data, input_file_name, output
 def create_and_write_data_product_imager_camtime(footprint_data, input_file_name, output_path):
     """Write a SCENE-ID-IMAGER-CAMTIME product."""
     return create_and_write_data_product(footprint_data, input_file_name, output_path, RUNNER_CONFIGS[IMAGER_CAMTIME])
-
-
-class TestSceneIdCamWrite:
-    """The CAM runner must produce a conformant SCENE-ID-CAM product with only declared variables."""
-
-    def test_write_data_product_is_conformant(self, fmatch_product_file_factory, tmp_path):
-        """A full run + write succeeds under strict conformance and re-opens."""
-        input_path = fmatch_product_file_factory(OperationalMode.CAM)
-        footprint_data = run_scene_identification_cam(input_path)
-
-        # create_and_write_data_product_cam writes with strict=True; if the product definition and dataset are not
-        # conformant this raises. Reaching the assertions below is itself the strict-conformance guarantee.
-        output_file = create_and_write_data_product_cam(footprint_data, input_path.name, tmp_path)
-
-        assert output_file.path.exists()
-        reopened = xr.open_dataset(output_file.path)
-        # Provenance attributes set by the runner survive the round trip.
-        assert reopened.attrs["InputGranules"] == input_path.name
-        assert reopened.attrs["algorithm_version"] == version()
-
-    def test_written_product_has_no_undeclared_variables(self, fmatch_product_file_factory, tmp_path):
-        """Reader-sourced FMATCH inputs the classifier does not emit must not leak into the written product."""
-        input_path = fmatch_product_file_factory(OperationalMode.CAM)
-        footprint_data = run_scene_identification_cam(input_path)
-        output_file = create_and_write_data_product_cam(footprint_data, input_path.name, tmp_path)
-
-        definition = LiberaDataProductDefinition.from_yaml(PRODUCT_DEFINITION_PATH)
-        declared = set(definition.coordinates) | set(definition.variables)
-
-        # Read without CF mask/scale so integer variables are not upcast and encoding is preserved as written.
-        reopened = xr.open_dataset(output_file.path, mask_and_scale=False)
-        undeclared = [name for name in reopened.variables if name not in declared]
-        assert undeclared == []
 
 
 class TestToTimeProduct:
@@ -511,18 +466,6 @@ class TestSceneIdImagerWrite:
         for scene_id in ("Scene_ID_ERBE", "Scene_ID_Unfiltering", "Scene_ID_TRMM"):
             assert scene_id in reopened.variables
 
-    def test_written_product_has_no_undeclared_variables(self, fmatch_product_file_factory, tmp_path):
-        """Reader intermediates (clear_area, surface_wind_u/v) must not leak into the written product."""
-        input_path = fmatch_product_file_factory(OperationalMode.IMAGER)
-        footprint_data = run_scene_identification_imager(input_path)
-        output_file = create_and_write_data_product_imager(footprint_data, input_path.name, tmp_path)
-
-        definition = LiberaDataProductDefinition.from_yaml(IMAGER_PRODUCT_DEFINITION_PATH)
-        declared = set(definition.coordinates) | set(definition.variables)
-        reopened = xr.open_dataset(output_file.path, mask_and_scale=False)
-        undeclared = [name for name in reopened.variables if name not in declared]
-        assert undeclared == []
-
 
 class TestSceneIdImagerCamtimeWrite:
     """The IMAGER-CAMTIME runner writes a conformant product: the full TRMM classification on the 2-D grid plus the
@@ -562,18 +505,6 @@ class TestSceneIdImagerCamtimeWrite:
         ):
             assert name in reopened.variables
             assert reopened[name].dims == ("CAMERA_TIME", "PSEUDOFOOTPRINT")
-
-    def test_written_product_has_no_undeclared_variables(self, fmatch_product_file_factory, tmp_path):
-        """Reader intermediates (clear_area, surface_wind_u/v) and FMATCH-only vars must not leak into the product."""
-        input_path = fmatch_product_file_factory(OperationalMode.IMAGER_CAMTIME, n_footprints=6)
-        footprint_data = run_scene_identification_imager_camtime(input_path)
-        output_file = create_and_write_data_product_imager_camtime(footprint_data, input_path.name, tmp_path)
-
-        definition = LiberaDataProductDefinition.from_yaml(IMAGER_CAMTIME_PRODUCT_DEFINITION_PATH)
-        declared = set(definition.coordinates) | set(definition.variables)
-        reopened = xr.open_dataset(output_file.path, mask_and_scale=False)
-        undeclared = [name for name in reopened.variables if name not in declared]
-        assert undeclared == []
 
 
 def _with_missing_igbp(fmatch_path, tmp_path, cell):
