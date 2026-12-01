@@ -134,6 +134,26 @@ class TestCameraTimescaleInputs:
         with pytest.raises(FmatchInputError, match="Cloud_Fraction"):
             _load_camtime_footprints(cf_file, with_cloud_fraction=True)
 
+    @pytest.mark.parametrize("units", [None, "1", "%"])
+    def test_cam_camtime_loader_rejects_a_cloud_fraction_not_in_percent(self, cf_cam_camtime_file_factory, units):
+        """A CF-CAM-CAMTIME ``Cloud_Fraction`` stating no unit, or one other than percent, raises.
+
+        FMATCH-CAM-CAMTIME writes the values unchanged as the percent ``Cloud_Fraction_Camera``, so a fraction would
+        be published as a cloud fraction 100 times too small.
+        """
+        cf_file = cf_cam_camtime_file_factory(cloud_fraction_units=units)
+
+        with pytest.raises(FmatchInputError, match=rf"states units {units!r} for Cloud_Fraction"):
+            _load_camtime_footprints(cf_file, with_cloud_fraction=True)
+
+    def test_imager_camtime_loader_does_not_check_the_cloud_fraction_units(self, cf_cam_camtime_file_factory):
+        cf_file = cf_cam_camtime_file_factory(n_images=1, cloud_fraction_units=None)
+
+        footprints, cloud_fraction = _load_camtime_footprints(cf_file, with_cloud_fraction=False)
+
+        assert len(footprints) == 9
+        assert cloud_fraction is None
+
     @pytest.mark.parametrize("step", list(RUNNER_CONFIGS))
     def test_only_cam_camtime_reads_the_camtime_cloud_fraction(self, step):
         assert RUNNER_CONFIGS[step].reads_camtime_cloud_fraction is (step is CAM_CAMTIME)
@@ -536,7 +556,7 @@ class TestRunAlgorithm:
         with xr.open_dataset(input_file) as l1b:
             times = l1b["radiometer_time"].values
         # CF-CAM covers only some footprints, listed out of time order, and writes one as fill.
-        cf_cam_file = cf_cam_file_factory(times[[5, 1, 2]], np.array([50.0, 10.0, np.nan]))
+        cf_cam_file = cf_cam_file_factory(times[[5, 1, 2]], np.array([0.5, 0.25, np.nan]))
         manifest_path = ancillary_manifest(CAM, input_file, cf_cam_file)
 
         output_manifest = Manifest.from_file(run_algorithm(manifest_path))
@@ -544,7 +564,7 @@ class TestRunAlgorithm:
         with xr.open_dataset(Path(str(output_manifest.files[0]))) as written:
             cloud_fraction = written["Cloud_Fraction_Camera"].values
         expected = np.full(8, np.nan, dtype=np.float32)
-        expected[[1, 5]] = [10.0, 50.0]
+        expected[[1, 5]] = [25.0, 50.0]
         np.testing.assert_array_equal(cloud_fraction, expected)
 
     @pytest.mark.usefixtures("fake_aggregation", "dropbox")
@@ -555,7 +575,7 @@ class TestRunAlgorithm:
         with xr.open_dataset(input_file) as l1b:
             times = l1b["radiometer_time"].values
         # CF-CAM has a value at the first footprint, which the L1B read drops for its non-finite geolocation.
-        cf_cam_file = cf_cam_file_factory(times[[0, 3]], np.array([70.0, 30.0]))
+        cf_cam_file = cf_cam_file_factory(times[[0, 3]], np.array([0.75, 0.25]))
         manifest_path = ancillary_manifest(CAM, input_file, cf_cam_file)
 
         output_manifest = Manifest.from_file(run_algorithm(manifest_path))
@@ -563,7 +583,7 @@ class TestRunAlgorithm:
         with xr.open_dataset(Path(str(output_manifest.files[0]))) as written:
             cloud_fraction = written["Cloud_Fraction_Camera"].values
         expected = np.full(6, np.nan, dtype=np.float32)
-        expected[1] = 30.0
+        expected[1] = 25.0
         np.testing.assert_array_equal(cloud_fraction, expected)
 
     @pytest.mark.usefixtures("fake_aggregation", "dropbox")
@@ -789,14 +809,14 @@ class TestLiberaInputsFromS3:
 
     def test_cf_cam_input_reads_from_s3(self, cf_cam_file_factory, create_mock_bucket, write_file_to_s3):
         times = np.datetime64("2026-06-11T00:00:00", "ns") + np.arange(3) * np.timedelta64(10, "ms")
-        cf_cam_file = cf_cam_file_factory(times, np.array([0.0, 10.0, 20.0]))
+        cf_cam_file = cf_cam_file_factory(times, np.array([0.0, 0.25, 0.5]))
         bucket = create_mock_bucket()
         s3_cf_cam = write_file_to_s3(cf_cam_file, S3Path(f"s3://{bucket.name}/cf/{cf_cam_file.name}"))
 
         cloud_fraction = load_cf_cam_cloud_fraction([s3_cf_cam])
 
         np.testing.assert_array_equal(cloud_fraction.radiometer_time, times)
-        np.testing.assert_array_equal(cloud_fraction.cloud_fraction, [0.0, 10.0, 20.0])
+        np.testing.assert_array_equal(cloud_fraction.cloud_fraction, [0.0, 25.0, 50.0])
 
 
 class TestLoadCfCamCloudFraction:
@@ -823,7 +843,7 @@ class TestLoadCfCamCloudFraction:
         np.testing.assert_array_equal(values, np.array([0.0, 25.0, 50.0, 75.0, 100.0, np.nan], dtype=np.float32))
         assert values.dtype == np.float32
 
-    @pytest.mark.parametrize("units", [None, "fraction", "%"])
+    @pytest.mark.parametrize("units", [None, "percent", "fraction", "%"])
     def test_missing_or_unknown_units_raise(self, cf_cam_file_factory, units):
         cf_cam_file = cf_cam_file_factory(self.TIMES, units=units)
 
@@ -833,14 +853,14 @@ class TestLoadCfCamCloudFraction:
     def test_files_are_combined_in_time_order_with_fill_as_nan(self, tmp_path, cf_cam_file_factory):
         (tmp_path / "a").mkdir()
         (tmp_path / "b").mkdir()
-        late = cf_cam_file_factory(self.TIMES[3:], np.array([30.0, np.nan, 50.0]), directory=tmp_path / "a")
-        early = cf_cam_file_factory(self.TIMES[:3], np.array([0.0, 10.0, 20.0]), directory=tmp_path / "b")
+        late = cf_cam_file_factory(self.TIMES[3:], np.array([0.375, np.nan, 0.625]), directory=tmp_path / "a")
+        early = cf_cam_file_factory(self.TIMES[:3], np.array([0.0, 0.125, 0.25]), directory=tmp_path / "b")
 
         cloud_fraction = load_cf_cam_cloud_fraction([late, early])
 
         np.testing.assert_array_equal(cloud_fraction.radiometer_time, self.TIMES)
         np.testing.assert_array_equal(
-            cloud_fraction.cloud_fraction, np.array([0.0, 10.0, 20.0, 30.0, np.nan, 50.0], dtype=np.float32)
+            cloud_fraction.cloud_fraction, np.array([0.0, 12.5, 25.0, 37.5, np.nan, 62.5], dtype=np.float32)
         )
         assert cloud_fraction.file_names == (late.name, early.name)
 

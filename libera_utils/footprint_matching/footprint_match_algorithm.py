@@ -81,12 +81,15 @@ L1B_GRANULE_TIME_KEY: str = "granule_radiometer_time"
 # Fraction algorithm writes it.
 CF_CAM_CLOUD_FRACTION_VARIABLE: str = "cam_cloud_fraction"
 
-# Percent per unit of the CF-CAM cloud fraction, keyed by the ``units`` attribute the variable states. FMATCH-CAM
-# writes Cloud_Fraction_Camera in percent; the Camera Cloud Fraction algorithm writes a fraction, units "1".
-CF_CAM_CLOUD_FRACTION_PERCENT_PER_UNIT: dict[str, float] = {"1": 100.0, "percent": 1.0}
+# The ``units`` the CF-CAM cloud fraction must state: a fraction, as the Camera Cloud Fraction algorithm writes it.
+# FMATCH-CAM converts it to the percent Cloud_Fraction_Camera is written in.
+CF_CAM_CLOUD_FRACTION_UNITS: str = "1"
 
-# Name of the per-pseudo-footprint cloud fraction, in percent, in CF-CAM-CAMTIME.
+# Name of the per-pseudo-footprint cloud fraction in CF-CAM-CAMTIME.
 CF_CAM_CAMTIME_CLOUD_FRACTION_VARIABLE: str = "Cloud_Fraction"
+
+# The ``units`` the CF-CAM-CAMTIME cloud fraction must state: percent, which FMATCH-CAM-CAMTIME writes unchanged.
+CF_CAM_CAMTIME_CLOUD_FRACTION_UNITS: str = "percent"
 
 # CF-CAM carries the L1B RAD-4CH time coordinate under its L1B name, and its rows are matched to the L1B footprints
 # by exact equality on it.
@@ -252,7 +255,7 @@ def _load_camtime_footprints(
     ------
     FmatchInputError
         If the file lacks a variable needed to read the pseudo-footprints, or ``with_cloud_fraction`` is true and the
-        file has no ``Cloud_Fraction`` variable.
+        file has no ``Cloud_Fraction`` variable or its ``Cloud_Fraction`` does not state ``units`` ``"percent"``.
     """
     with smart_open(input_path) as handle, xr.open_dataset(handle, engine="h5netcdf") as cf_dataset:
         footprints = pseudofootprints_from_camtime_dataset(cf_dataset)
@@ -263,6 +266,14 @@ def _load_camtime_footprints(
                 f"CF-CAM-CAMTIME input {AnyPath(input_path).name} has no {CF_CAM_CAMTIME_CLOUD_FRACTION_VARIABLE} "
                 "variable, which FMATCH-CAM-CAMTIME writes as cloud_fraction_camera. Regenerate the input with the "
                 f"Camera Cloud Fraction algorithm so it carries {CF_CAM_CAMTIME_CLOUD_FRACTION_VARIABLE}."
+            )
+        units = cf_dataset[CF_CAM_CAMTIME_CLOUD_FRACTION_VARIABLE].attrs.get("units")
+        if units != CF_CAM_CAMTIME_CLOUD_FRACTION_UNITS:
+            raise FmatchInputError(
+                f"CF-CAM-CAMTIME input {AnyPath(input_path).name} states units {units!r} for "
+                f"{CF_CAM_CAMTIME_CLOUD_FRACTION_VARIABLE}, but FMATCH-CAM-CAMTIME writes it unchanged as the percent "
+                "Cloud_Fraction_Camera. Regenerate the input with the Camera Cloud Fraction algorithm so the "
+                f"variable's units attribute is {CF_CAM_CAMTIME_CLOUD_FRACTION_UNITS!r}."
             )
         # Boolean-mask indexing returns row-major order, matching the reconstruction order.
         mask = camtime_real_cell_mask(cf_dataset)
@@ -412,8 +423,10 @@ def run_algorithm(
         If a file in the manifest has a name that does not parse as a data product filename; if the manifest lists
         no file of the runner's input product; if a FMATCH-CAM manifest lists no CF-CAM input; if it lists no granule
         of the product of a reader the mode uses; if a version archive is not its reader's only granule or does not
-        hold one release of its product's files; if an ancillary granule is dated outside its reader's window; or if a
-        CF-CAM or CF-CAM-CAMTIME input lacks a variable FMATCH reads from it.
+        hold one release of its product's files; if an ancillary granule is dated outside its reader's window; if a
+        CF-CAM or CF-CAM-CAMTIME input lacks a variable FMATCH reads from it; or if a CF-CAM input's
+        ``cam_cloud_fraction`` does not state ``units`` ``"1"``, or a CF-CAM-CAMTIME input's ``Cloud_Fraction`` does
+        not state ``"percent"``.
     ValueError
         If no FMATCH processing step is named; if ``PROCESSING_PATH`` is not set; if an L1B input has no usable
         footprints; or if an ancillary granule's metadata does not give its time span.
@@ -502,8 +515,8 @@ def load_cf_cam_cloud_fraction(cf_cam_file_paths: list[str] | list[Path]) -> Rad
 
     The files are read once and their rows combined, so a run with several L1B inputs matches each against the same
     values (see :meth:`RadiometerCloudFraction.values_for`). The cloud fraction is read from ``cam_cloud_fraction``
-    and converted to percent from the unit its ``units`` attribute states, a fraction (``"1"``) or ``"percent"``; its
-    ``_FillValue`` reads as ``NaN``.
+    and converted from the fraction its ``units`` attribute must state (``"1"``) to percent; its ``_FillValue`` reads
+    as ``NaN``.
 
     Parameters
     ----------
@@ -519,8 +532,8 @@ def load_cf_cam_cloud_fraction(cf_cam_file_paths: list[str] | list[Path]) -> Rad
     ------
     FmatchInputError
         If ``cf_cam_file_paths`` is empty, since FMATCH-CAM writes the CF-CAM cloud fraction and cannot run without
-        it, if a file lacks ``cam_cloud_fraction`` or ``radiometer_time``, or if its ``cam_cloud_fraction`` states
-        no ``units`` or one that is neither ``"1"`` nor ``"percent"``.
+        it, if a file lacks ``cam_cloud_fraction`` or ``radiometer_time``, or if its ``cam_cloud_fraction`` does not
+        state ``units`` ``"1"``.
     CloudFractionTimeMismatchError
         If two CF-CAM rows share a radiometer time, which leaves the footprint's cloud fraction ambiguous.
     """
@@ -543,17 +556,16 @@ def load_cf_cam_cloud_fraction(cf_cam_file_paths: list[str] | list[Path]) -> Rad
                     f"carries {CF_CAM_TIME_VARIABLE} and {CF_CAM_CLOUD_FRACTION_VARIABLE}."
                 )
             units = cf_dataset[CF_CAM_CLOUD_FRACTION_VARIABLE].attrs.get("units")
-            if units not in CF_CAM_CLOUD_FRACTION_PERCENT_PER_UNIT:
+            if units != CF_CAM_CLOUD_FRACTION_UNITS:
                 raise FmatchInputError(
                     f"CF-CAM input {AnyPath(path).name} states units {units!r} for {CF_CAM_CLOUD_FRACTION_VARIABLE}, "
                     "so FMATCH-CAM cannot convert it to the percent Cloud_Fraction_Camera is written in. Regenerate "
-                    "the input with the Camera Cloud Fraction algorithm so the variable's units attribute is one of "
-                    f"{sorted(CF_CAM_CLOUD_FRACTION_PERCENT_PER_UNIT)}."
+                    "the input with the Camera Cloud Fraction algorithm so the variable's units attribute is "
+                    f"{CF_CAM_CLOUD_FRACTION_UNITS!r}, a fraction."
                 )
-            percent_per_unit = np.float32(CF_CAM_CLOUD_FRACTION_PERCENT_PER_UNIT[units])
             times.append(np.asarray(cf_dataset[CF_CAM_TIME_VARIABLE].values, dtype="datetime64[ns]"))
             values.append(
-                np.asarray(cf_dataset[CF_CAM_CLOUD_FRACTION_VARIABLE].values, dtype=np.float32) * percent_per_unit
+                np.asarray(cf_dataset[CF_CAM_CLOUD_FRACTION_VARIABLE].values, dtype=np.float32) * np.float32(100.0)
             )
 
     all_times = np.concatenate(times)
@@ -826,7 +838,7 @@ def run_footprint_matching(
         If a radiometer-timescale L1B file has no usable footprints (raised by :func:`load_l1b_radiometer_inputs`).
     FmatchInputError
         If a camera-timescale input lacks a variable needed to read the pseudo-footprints, or a FMATCH-CAM-CAMTIME
-        input has no ``Cloud_Fraction``.
+        input has no ``Cloud_Fraction`` or one that does not state ``units`` ``"percent"``.
     """
     if config.is_camera_timescale:
         footprints, cloud_fraction_camera = _load_camtime_footprints(
@@ -953,7 +965,9 @@ def create_and_write_data_product(
     ------
     FmatchInputError
         If a camera-timescale input lacks a variable needed to read the pseudo-footprints, a CF-CAM-CAMTIME input
-        has no ``Cloud_Fraction``, or an ancillary granule is dated outside its reader's window.
+        has no ``Cloud_Fraction`` or one that does not state ``units`` ``"percent"``, a CF-CAM input's
+        ``cam_cloud_fraction`` does not state ``units`` ``"1"``, or an ancillary granule is dated outside its
+        reader's window.
     CloudFractionTimeMismatchError
         If the CF-CAM rows do not line up with the L1B footprints (see
         :meth:`RadiometerCloudFraction.values_for`).

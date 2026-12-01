@@ -138,7 +138,9 @@ def test_radiometer_timescale_run_writes_product_and_output_manifest(
         if config.cloud_fraction_product_id is not None:
             expected = np.full(product.sizes[config.time_variable], np.nan, dtype=np.float32)
             expected[::2] = np.linspace(0.0, 100.0, expected[::2].size)
-            np.testing.assert_allclose(product["Cloud_Fraction_Camera"].values, expected)
+            # CF-CAM holds float32 fractions, so the converted percent differs from the float64 linspace in float32's
+            # last place.
+            np.testing.assert_allclose(product["Cloud_Fraction_Camera"].values, expected, rtol=1e-6)
 
 
 @pytest.mark.parametrize("step", CAMERA_TIMESCALE_STEPS)

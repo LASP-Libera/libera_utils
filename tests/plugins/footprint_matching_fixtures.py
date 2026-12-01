@@ -1409,14 +1409,14 @@ def cf_cam_file_factory(tmp_path: Path) -> Callable[..., Path]:
     radiometer_time : numpy.ndarray
         ``datetime64[ns]`` radiometer times of the CF-CAM rows, usually a subset of an L1B file's times.
     cloud_fraction : numpy.ndarray, optional
-        Cloud fraction in ``units``, one per row; ``NaN`` is written as fill. Defaults to evenly spaced values in
-        ``[0, 100]``.
+        Cloud fraction in ``units``, one per row; ``NaN`` is written as fill. Defaults to evenly spaced fractions in
+        ``[0, 1]``.
     cloud_fraction_variable : str, optional
         Keyword-only. Name the cloud fraction is written under, so a test can write a file that lacks
         ``cam_cloud_fraction``. Defaults to ``"cam_cloud_fraction"``.
     units : str or None, optional
-        Keyword-only. The variable's ``units`` attribute; ``None`` writes none. Defaults to ``"percent"``, so the
-        values FMATCH reads are the values given, where the real product writes a fraction (``"1"``).
+        Keyword-only. The variable's ``units`` attribute; ``None`` writes none. Defaults to ``"1"``, a fraction, as
+        the real product writes it.
     directory : pathlib.Path, optional
         Keyword-only. Directory to write the file into. Defaults to the test's ``tmp_path``.
 
@@ -1428,12 +1428,12 @@ def cf_cam_file_factory(tmp_path: Path) -> Callable[..., Path]:
         cloud_fraction: np.ndarray | None = None,
         *,
         cloud_fraction_variable: str = "cam_cloud_fraction",
-        units: str | None = "percent",
+        units: str | None = "1",
         directory: Path | None = None,
     ) -> Path:
         radiometer_time = np.asarray(radiometer_time, dtype="datetime64[ns]")
         if cloud_fraction is None:
-            cloud_fraction = np.linspace(0.0, 100.0, radiometer_time.size)
+            cloud_fraction = np.linspace(0.0, 1.0, radiometer_time.size)
         dataset = xr.Dataset(
             {cloud_fraction_variable: (("RADIOMETER_TIME",), np.asarray(cloud_fraction, dtype=np.float32))},
             coords={"radiometer_time": (("RADIOMETER_TIME",), radiometer_time)},
@@ -1478,6 +1478,9 @@ def cf_cam_camtime_dataset_factory() -> Callable[..., xr.Dataset]:
         when an image is segmented into fewer subsections than the widest one. Defaults to 0.
     with_cloud_fraction : bool, optional
         Keyword-only. Whether to include the ``Cloud_Fraction`` variable (percent). Defaults to True.
+    cloud_fraction_units : str or None, optional
+        Keyword-only. The ``units`` attribute written on ``Cloud_Fraction``; ``None`` writes none. Defaults to
+        ``"percent"``, the unit FMATCH-CAM-CAMTIME requires.
 
     and returns the dataset, with ``n_images * n_pixels_x * n_pixels_y - n_padded`` real footprint cells.
     """
@@ -1489,6 +1492,7 @@ def cf_cam_camtime_dataset_factory() -> Callable[..., xr.Dataset]:
         *,
         n_padded: int = 0,
         with_cloud_fraction: bool = True,
+        cloud_fraction_units: str | None = "percent",
     ) -> xr.Dataset:
         n_cells = n_pixels_x * n_pixels_y
         shape = (n_images, n_cells)
@@ -1550,6 +1554,8 @@ def cf_cam_camtime_dataset_factory() -> Callable[..., xr.Dataset]:
             "calendar": "standard",
             "dtype": "int64",
         }
+        if with_cloud_fraction and cloud_fraction_units is not None:
+            dataset["Cloud_Fraction"].attrs["units"] = cloud_fraction_units
         return dataset
 
     return _build
