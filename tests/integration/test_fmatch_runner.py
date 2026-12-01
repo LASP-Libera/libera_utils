@@ -268,24 +268,33 @@ class TestRunnerConfiguration:
 class TestRunnerOutputThroughSceneId:
     """An FMATCH runner's product reads into SCENE-ID and writes a SCENE-ID product under product names.
 
-    This checks that the names FMATCH writes line up with the names SCENE-ID reads and writes, not classification:
-    the fake readers supply none of SCENE-ID's classification inputs (IGBP, CERES SSF clear coverage, CLDPIX, ERA5
-    winds). SCENE-ID refuses a granule with no surface type, so the test writes a valid IGBP code into the product
-    before SCENE-ID reads it. ``tests/integration/test_scene_id.py`` covers real classification from an FMATCH product
-    with valid inputs.
+    This checks that the names FMATCH writes line up with the names SCENE-ID reads and writes. The fake readers supply
+    none of SCENE-ID's classification inputs (IGBP, CERES SSF clear coverage, CLDPIX, ERA5 winds), and SCENE-ID refuses
+    a granule with no surface type or, for SCENE-ID-IMAGER, no clear coverage, so the test writes valid values of the
+    inputs FMATCH's runner did not into the product before SCENE-ID reads it, and then every footprint classifies.
+    ``tests/integration/test_scene_id.py`` covers classification from an FMATCH product with varied inputs.
     """
 
+    # The classification inputs written into each product before SCENE-ID reads it; FMATCH-CAM's cloud fraction comes
+    # from the staged CF-CAM input.
+    _SCENE_ID_INPUTS = {
+        CAM: {"IGBP_Surface_Type": 10},
+        IMAGER: {
+            "IGBP_Surface_Type": 10,
+            "CERES_SSF_Clear_Coverage": 40.0,
+            "CLDPIX_Cloud_Particle_Phase": 1,
+            "CLDPIX_Cloud_Optical_Depth": 7.0,
+            "ERA5_Surface_Wind_U10": 3.0,
+            "ERA5_Surface_Wind_V10": 4.0,
+        },
+    }
+
     @pytest.mark.parametrize(
-        ("step", "scene_id_step", "classifies"),
-        [
-            # FMATCH-CAM reads the staged CF-CAM cloud fraction, so with the IGBP code every footprint classifies.
-            (CAM, ProcessingStepIdentifier.aux_scene_id_cam, True),
-            # The fakes supply no CERES SSF clear coverage, so FMATCH-IMAGER's cloud fraction is fill: none classifies.
-            (IMAGER, ProcessingStepIdentifier.aux_scene_id_imager, False),
-        ],
+        ("step", "scene_id_step"),
+        [(CAM, ProcessingStepIdentifier.aux_scene_id_cam), (IMAGER, ProcessingStepIdentifier.aux_scene_id_imager)],
     )
     def test_runner_product_writes_a_scene_id_product(
-        self, step, scene_id_step, classifies, tmp_path, stage_cam_inputs, l1b_radiometer_file_factory, run_cli
+        self, step, scene_id_step, tmp_path, stage_cam_inputs, l1b_radiometer_file_factory, run_cli
     ):
         inputs = tmp_path / "inputs"
         inputs.mkdir()
@@ -296,7 +305,8 @@ class TestRunnerOutputThroughSceneId:
         )
         fmatch_product_path = Manifest.from_file(run_cli(step, inputs, tmp_path / "ancillary", *input_files)).files[0]
         with netCDF4.Dataset(fmatch_product_path, "a") as fmatch_product:
-            fmatch_product["IGBP_Surface_Type"][:] = 10
+            for name, value in self._SCENE_ID_INPUTS[step].items():
+                fmatch_product[name][:] = value
 
         scene_id_config = SCENE_ID_RUNNER_CONFIGS[scene_id_step]
         footprint_data = run_scene_identification(fmatch_product_path, scene_id_config)
@@ -309,4 +319,4 @@ class TestRunnerOutputThroughSceneId:
             assert set(definition.variables) <= set(product.variables)
             for scene_definition in standard_scene_definitions(scene_id_config.scene_types):
                 scene_ids = product[f"Scene_ID_{scene_definition.type}"].values
-                assert ((scene_ids > 0) if classifies else (scene_ids == 0)).all(), scene_definition.type
+                assert (scene_ids > 0).all(), scene_definition.type

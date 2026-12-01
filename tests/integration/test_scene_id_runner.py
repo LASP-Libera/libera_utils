@@ -302,41 +302,60 @@ class TestFmatchReaders:
             footprint_data._data["IGBP_Surface_Type"].values, local_data["IGBP_Surface_Type"].values
         )
 
-    @pytest.mark.parametrize(
-        ("reader", "mode"),
-        [
-            pytest.param("from_fmatch_cam", OperationalMode.CAM, id="cam"),
-            pytest.param("from_fmatch_cam_camtime", OperationalMode.CAM_CAMTIME, id="cam-camtime"),
-        ],
-    )
-    def test_cam_reader_rejects_an_all_fill_cloud_fraction(self, fmatch_product_file_factory, reader, mode):
-        """A CAM product with no finite camera cloud fraction raises, naming the file and the CF-CAM input."""
+    # Each reader, its FMATCH product, the variable its cloud fraction comes from and the input FMATCH read it from.
+    _CLOUD_FRACTION_SOURCES = [
+        pytest.param("from_fmatch_cam", OperationalMode.CAM, "Cloud_Fraction_Camera", "CF-CAM", id="cam"),
+        pytest.param(
+            "from_fmatch_cam_camtime",
+            OperationalMode.CAM_CAMTIME,
+            "Cloud_Fraction_Camera",
+            "CF-CAM-CAMTIME",
+            id="cam-camtime",
+        ),
+        pytest.param(
+            "from_fmatch_imager", OperationalMode.IMAGER, "CERES_SSF_Clear_Coverage", "CERES SSF", id="imager"
+        ),
+        pytest.param(
+            "from_fmatch_imager_camtime",
+            OperationalMode.IMAGER_CAMTIME,
+            "CERES_SSF_Clear_Coverage",
+            "CERES SSF",
+            id="imager-camtime",
+        ),
+    ]
+
+    @pytest.mark.parametrize(("reader", "mode", "variable", "source"), _CLOUD_FRACTION_SOURCES)
+    def test_reader_rejects_an_all_fill_cloud_fraction(
+        self, fmatch_product_file_factory, reader, mode, variable, source
+    ):
+        """A product with no finite cloud-fraction source raises, naming the file, the variable and its input.
+
+        Every scene each SCENE-ID product classifies bounds cloud fraction, so such a product would be written with
+        every scene ID 0.
+        """
         input_path = fmatch_product_file_factory(mode, n_footprints=4)
         with netCDF4.Dataset(input_path, "a") as dataset:
-            dataset["Cloud_Fraction_Camera"][:] = np.nan
+            dataset[variable][:] = np.nan
 
-        with pytest.raises(ValueError, match="CF-CAM input held no finite cloud fraction") as raised:
+        with pytest.raises(ValueError, match=f"the {source} input held no finite {variable}") as raised:
             getattr(FootprintData, reader)(input_path)
         assert str(input_path) in str(raised.value)
 
-    @pytest.mark.parametrize(
-        ("reader", "mode"),
-        [
-            pytest.param("from_fmatch_cam", OperationalMode.CAM, id="cam"),
-            pytest.param("from_fmatch_cam_camtime", OperationalMode.CAM_CAMTIME, id="cam-camtime"),
-        ],
-    )
-    def test_cam_reader_rejects_a_cloud_fraction_outside_percent(self, fmatch_product_file_factory, reader, mode):
-        """A finite camera cloud fraction above 100 percent raises, naming the file and the count."""
+    @pytest.mark.parametrize(("reader", "mode", "variable", "source"), _CLOUD_FRACTION_SOURCES)
+    def test_reader_rejects_a_cloud_fraction_source_outside_percent(
+        self, fmatch_product_file_factory, reader, mode, variable, source
+    ):
+        """A finite cloud-fraction source above 100 percent raises, naming the file, the count and the input."""
         input_path = fmatch_product_file_factory(mode, n_footprints=4)
         with netCDF4.Dataset(input_path, "a") as dataset:
-            values = dataset["Cloud_Fraction_Camera"][:]
+            values = dataset[variable][:]
             values.flat[0] = 150.0
-            dataset["Cloud_Fraction_Camera"][:] = values
+            dataset[variable][:] = values
 
-        with pytest.raises(ValueError, match=r"1 Cloud_Fraction_Camera value\(s\) lie outside \[0, 100\]") as raised:
+        with pytest.raises(ValueError, match=rf"1 {variable} value\(s\) lie outside \[0, 100\]") as raised:
             getattr(FootprintData, reader)(input_path)
         assert str(input_path) in str(raised.value)
+        assert f"check the {source} input" in str(raised.value)
 
 
 def _assert_imager_sources(dataset: xr.Dataset) -> None:

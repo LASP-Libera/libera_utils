@@ -627,37 +627,52 @@ _FMATCH_IMAGER_COLUMN_MAP: dict[FootprintVariables, _FmatchColumn] = {
 }
 
 
-def _check_camera_cloud_fraction(footprint_data: xr.Dataset, fmatch_path: str | pathlib.Path | S3Path) -> None:
-    """Check that an FMATCH-CAM product's camera cloud fraction can classify its footprints.
+def _check_cloud_fraction(
+    footprint_data: xr.Dataset,
+    fmatch_path: str | pathlib.Path | S3Path,
+    *,
+    column: FootprintVariables,
+    source_variable: str,
+    source_input: str,
+) -> None:
+    """Check that the percent column an FMATCH reader takes its cloud fraction from can classify the footprints.
 
-    ``Cloud_Fraction_Camera`` is in percent, [0, 100], as ``fmatch_cam.yml`` declares (``units: percent``) and as the
-    scene-definition bins expect. Every scene SCENE-ID-CAM classifies bounds cloud fraction, so a product with no
-    finite cloud fraction would classify no footprint.
+    The column is ``Cloud_Fraction_Camera`` in the CAM products and ``CERES_SSF_Clear_Coverage`` in the IMAGER
+    products, both in percent, [0, 100], as their FMATCH product definitions declare (``units: percent``). Every
+    scene each SCENE-ID product classifies bounds cloud fraction, so a product with no finite value would classify
+    no footprint.
 
     Parameters
     ----------
     footprint_data : xarray.Dataset
-        The footprint data a CAM reader extracted, holding the ``Cloud_Fraction`` column.
+        The footprint data a reader extracted, holding ``column``.
     fmatch_path : str | pathlib.Path | cloudpathlib.S3Path
         The FMATCH product the data was read from, named in the error.
+    column : FootprintVariables
+        The extracted column to check.
+    source_variable : str
+        The FMATCH product variable ``column`` was read from, named in the error.
+    source_input : str
+        The input FMATCH read that variable from (``CF-CAM``, ``CF-CAM-CAMTIME`` or ``CERES SSF``), named in the
+        error.
 
     Raises
     ------
     ValueError
-        If a finite cloud fraction lies outside [0, 100], or no footprint has a finite cloud fraction.
+        If a finite value lies outside [0, 100], or no footprint has a finite value.
     """
-    cloud_fraction = footprint_data[FootprintVariables.CLOUD_FRACTION].to_numpy()
-    finite = np.isfinite(cloud_fraction)
-    out_of_range = np.count_nonzero(finite & ((cloud_fraction < 0) | (cloud_fraction > 100)))
+    values = footprint_data[column].to_numpy()
+    finite = np.isfinite(values)
+    out_of_range = np.count_nonzero(finite & ((values < 0) | (values > 100)))
     if out_of_range:
         raise ValueError(
-            f"{fmatch_path}: {out_of_range} Cloud_Fraction_Camera value(s) lie outside [0, 100] percent; check the "
-            "CF-CAM product FMATCH read for this granule."
+            f"{fmatch_path}: {out_of_range} {source_variable} value(s) lie outside [0, 100] percent; check the "
+            f"{source_input} input FMATCH read for this granule."
         )
     if not finite.any():
         raise ValueError(
-            f"{fmatch_path}: the CF-CAM input held no finite cloud fraction for this granule's footprints, so every "
-            "scene ID would be 0; check the CF-CAM product FMATCH read for this granule."
+            f"{fmatch_path}: the {source_input} input held no finite {source_variable} for this granule's footprints, "
+            f"so every scene ID would be 0; check the {source_input} input FMATCH read for this granule."
         )
 
 
@@ -725,7 +740,13 @@ class FootprintData:
             expected_product=DataProductIdentifier.aux_fmatch_cam,
             passthrough_variables=_FMATCH_GEOLOCATION_PASSTHROUGH_VARIABLES,
         )
-        _check_camera_cloud_fraction(extracted_data, fmatch_path)
+        _check_cloud_fraction(
+            extracted_data,
+            fmatch_path,
+            column=FootprintVariables.CLOUD_FRACTION,
+            source_variable="Cloud_Fraction_Camera",
+            source_input="CF-CAM",
+        )
         return cls(extracted_data)
 
     @classmethod
@@ -766,7 +787,13 @@ class FootprintData:
             passthrough_variables=_FMATCH_CAMTIME_PASSTHROUGH_VARIABLES,
             expected_product=DataProductIdentifier.aux_fmatch_cam_camtime,
         )
-        _check_camera_cloud_fraction(extracted_data, fmatch_path)
+        _check_cloud_fraction(
+            extracted_data,
+            fmatch_path,
+            column=FootprintVariables.CLOUD_FRACTION,
+            source_variable="Cloud_Fraction_Camera",
+            source_input="CF-CAM-CAMTIME",
+        )
         return cls(extracted_data)
 
     @classmethod
@@ -795,7 +822,8 @@ class FootprintData:
             If ``fmatch_path`` does not exist.
         ValueError
             If the file lacks a variable this reader reads, for example a FMATCH-CAM file, which has no
-            CERES SSF or CLDPIX variables; or if no footprint has an ``IGBP_Surface_Type`` (every value is fill).
+            CERES SSF or CLDPIX variables; if no footprint has an ``IGBP_Surface_Type`` (every value is fill); or if a
+            finite ``CERES_SSF_Clear_Coverage`` lies outside [0, 100] percent or no footprint has a finite one.
         """
         extracted_data = cls._extract_data_from_fmatch(
             fmatch_path,
@@ -803,6 +831,13 @@ class FootprintData:
             column_map=_FMATCH_IMAGER_COLUMN_MAP,
             expected_product=DataProductIdentifier.aux_fmatch_imager,
             passthrough_variables=_FMATCH_GEOLOCATION_PASSTHROUGH_VARIABLES,
+        )
+        _check_cloud_fraction(
+            extracted_data,
+            fmatch_path,
+            column=FootprintVariables.CLEAR_AREA,
+            source_variable="CERES_SSF_Clear_Coverage",
+            source_input="CERES SSF",
         )
         return cls(extracted_data)
 
@@ -841,7 +876,8 @@ class FootprintData:
             If ``fmatch_path`` does not exist.
         ValueError
             If the file lacks a variable this reader reads, for example a FMATCH-CAM-CAMTIME file, which has no
-            CERES SSF or CLDPIX variables; or if no footprint has an ``IGBP_Surface_Type`` (every value is fill).
+            CERES SSF or CLDPIX variables; if no footprint has an ``IGBP_Surface_Type`` (every value is fill); or if
+            a finite ``CERES_SSF_Clear_Coverage`` lies outside [0, 100] percent or no footprint has a finite one.
         """
         extracted_data = cls._extract_data_from_fmatch(
             fmatch_path,
@@ -849,6 +885,13 @@ class FootprintData:
             column_map=_FMATCH_IMAGER_COLUMN_MAP,
             passthrough_variables=_FMATCH_CAMTIME_PASSTHROUGH_VARIABLES,
             expected_product=DataProductIdentifier.aux_fmatch_imager_camtime,
+        )
+        _check_cloud_fraction(
+            extracted_data,
+            fmatch_path,
+            column=FootprintVariables.CLEAR_AREA,
+            source_variable="CERES_SSF_Clear_Coverage",
+            source_input="CERES SSF",
         )
         return cls(extracted_data)
 
@@ -1046,7 +1089,7 @@ class FootprintData:
         Parameters
         ----------
         result_fields : list of str
-            List of field names to calculate (e.g., 'Cloud_Fraction', 'Cloud_Optical_Depth')
+            List of field names to calculate (e.g., 'Cloud_Fraction', 'Surface_Wind')
 
         Raises
         ------
