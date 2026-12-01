@@ -182,8 +182,9 @@ cone-angle rate) that orients each footprint's PSF. FMATCH writes no row for a f
 any of those, other than the cone-angle rate; L1B writes them as fill where the boresight misses the Earth. A file
 with no usable footprint raises `ValueError`.
 
-FMATCH-CAM also needs CF-CAM, whose `Cloud_Fraction` (percent) it writes as `Cloud_Fraction_Camera`. CF-CAM carries
-the L1B `radiometer_time` values unchanged, and its rows are matched to the footprints by exact time:
+FMATCH-CAM also writes CF-CAM's `Cloud_Fraction` (percent) as `Cloud_Fraction_Camera`. FMATCH writes L1B's
+`radiometer_time`; it uses CF-CAM's `radiometer_time` only to find each footprint's row, which must equal the
+footprint's L1B time exactly:
 
 - a footprint with no CF-CAM row gets fill, since the camera sees only part of the radiometer track;
 - a CF-CAM row outside the L1B granule's time span belongs to another granule and is ignored;
