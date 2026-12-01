@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.29.0] - 2026-12-01
+
+_Note:_ The changes below to `libera_utils.footprint_matching` are not breaking: no operational processing step
+uses them yet, so this is a minor release that existing `5.x` dependency specifications accept.
+
+### Added
+
+- `libera_utils.footprint_matching.footprint_match_algorithm`, one runner for the four FMATCH products, run as `libera-utils fmatch <manifest>` from the `libera-utils-fmatch` Docker target. The manifest's `configuration["processing_step_id"]` or `--processing_step_id` picks the product. (#92)
+  - It reads L1B RAD-4CH, or CF-CAM-CAMTIME for the camera-timescale products, and FMATCH-CAM also reads CF-CAM `Cloud_Fraction` (percent), matched to the footprints by exact `radiometer_time`. Every input, the ancillary granules included, is picked out of the manifest's `files` by the product its name parses to, and each reader is given the granules of its `PRODUCT_ID`; a file whose name does not parse as a Libera or ancillary product raises `FmatchInputError`. A version archive (`AncillaryVersionArchiveFilename`), such as IGBP's, is unpacked to its product's files once per run.
+  - It raises `FmatchInputError` for a missing or unusable input, including an ancillary granule dated more than its reader's `GRANULE_DATE_WINDOW` from the footprints or a version archive that is not the reader's only granule, holds a file in its product's form whose fields do not parse, or does not hold one release of its product's files, and `CloudFractionTimeMismatchError` when CF-CAM rows do not line up with the L1B times.
+  - The camera-timescale products raise `ValueError` at aggregation until CF-CAM-CAMTIME carries the camera ephemeris (LIBSDC-943).
+- The FMATCH user guide, `doc/source/user-docs/fmatch.md`. (#92)
+
+### Changed
+
+- Every `AncillaryReader` sets `PRODUCT_ID`, the `DataLevel.ANC` product it reads; a reader without one raises `TypeError` when defined. (#92)
+- `AncillaryReader.granule_span(path)` is public (was `PassReader._granule_span`), and `GRANULE_DATE_WINDOW` is a class attribute, one day by default and `None` for IGBP. A reader with a window and no `granule_span` raises `TypeError` when defined. (#92)
+- `FMATCH_WORKERS` defaults to `"auto"`, sizing the aggregation pool from the available CPUs and memory (`FMATCH_WORKER_MEMORY_BYTES`). (#92)
+- The footprint reader `FLASHFluxReader` (module `readers.flashflux`) is `CeresSsfReader` (module `readers.ceres_ssf`), registry key `CERES_SSF` (was `FLASHFlux`), since the granules it reads are CERES SSF (`CER_SSF_NOAA20-FM6-VIIRS_...`). The FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME `FLASHFlux_*` variables are `CERES_SSF_*`. (#92)
+- `CeresSsfReader` reads the CERES SSF Edition1C layout: cloud-layer fields from `Cloudy_Footprint_Area`, TOA insolation and `Surface_Albedo` (`broadband_surface_albedo`) from `TOA_and_Surface_Fluxes`, and the lower/upper layer and multilayer coverages from the `Conditions` and `MultiCld` entries. It raises `ValueError` on a granule in another layout, such as the Edition 5 development (`alpha4`) layout it read before. (#92)
+
+### Removed
+
+- The FMATCH variables with no source in CERES SSF Edition1C, each with its `_Standard_Deviation` companion: `Aerosol_Optical_Depth` from FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME, and `Match_AOT` and `Aerosol_Type_Percentage_Type0`–`Type6` from FMATCH-IMAGER. (#92)
+- The footprint-matching demonstration notebooks, `notebooks/01_geometry_psf.ipynb` through `09_runners.ipynb`. (#92)
+
 ## [5.28.0] - 2026-11-19
 
 ### Added
@@ -108,12 +134,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `libera_utils.obsids.get_trimmed_obsid_spec(trimmed_product)` and `get_combiner_step(trimmed_product)`, which go from a TRIMMED product to the ObsID that owns it and to its combiner step, raising `KeyError` for any other product, and `is_calibration_event_product(product)`, which says whether a ProductID is a calibration ObsID's TRIMMED or CAL product.
 - Add `libera_utils.obsids.COMBINER_INPUTS` and `get_combiner_inputs(trimmed_product)`, loaded from `data/cal_combiner_inputs.csv`, which list the L1A products each combiner consumes besides its TRIMMED product, keyed by that TRIMMED product.
 - Importing `libera_utils.obsids` (and so `libera_utils`) raises `ValueError` when two ObsIDs claim one TRIMMED product, or when no `ProcessingStepIdentifier` produces a registered CAL product.
-- `libera_utils.footprint_matching.footprint_match_algorithm`, the manifest-driven runner for the four FMATCH products, run by the `libera-utils fmatch <manifest>` command and the `libera-utils-fmatch` Docker target (#92).
-  - The input manifest's `configuration["processing_step_id"]`, one of the four `aux-fmatch-*` `ProcessingStepIdentifier` values, or the `--processing_step_id` option selects the product (`RUNNER_CONFIGS`, `resolve_runner_config`). The run raises `ProcessingStepIdMismatchError` when both are given and differ, and `ValueError` when neither is.
-  - The manifest's `configuration["ancillary_inputs"]` maps each active reader key to its ancillary granules, each also listed in `files` (`ancillary_inputs_from_manifest`); a malformed or incomplete mapping raises `AncillaryManifestError`. Without it, the run reads a tree with one directory per reader key under `FMATCH_ANCILLARY_PATH`, and raises when the variable is unset or a reader's directory is missing or empty. Ancillary granules in S3 are copied to local disk for the readers.
-  - The radiometer-timescale runners read L1B RAD-4CH. Both camera-timescale runners, FMATCH-CAM-CAMTIME and FMATCH-IMAGER-CAMTIME, read their pseudo-footprints from the CF-CAM-CAMTIME product written by the Camera Cloud Fraction algorithm, and raise `MissingCamtimeVariablesError` when it lacks a variable they need (`CAMTIME_PSEUDOFOOTPRINT_VARIABLES`). Until CF-CAM-CAMTIME carries the camera ephemeris, both camera-timescale runners raise `ValueError` when they aggregate.
-  - FMATCH-CAM requires a CF-CAM input: it reads every CF-CAM file in the manifest once and writes each L1B footprint's CF-CAM `Cloud_Fraction` (percent) as `Cloud_Fraction_Camera`, matched by exact `radiometer_time`, with fill for footprints CF-CAM does not cover. Both Camera Cloud Fraction products carry the cloud fraction as `Cloud_Fraction` (`CF_CAM_CLOUD_FRACTION_VARIABLE`). A runner raises `MissingCloudFractionInputError` when a FMATCH-CAM manifest lists no CF-CAM product or a CF-CAM or CF-CAM-CAMTIME input lacks `Cloud_Fraction`, and `CloudFractionTimeMismatchError` when two CF-CAM rows share a time, a CF-CAM value inside an L1B granule's time span matches none of its footprints, or none of the granule's footprints match a CF-CAM row; both subclass `ValueError`.
-- The FMATCH user guide (`doc/source/user-docs/fmatch.md`): the products, the input manifest, the environment, ancillary inputs, the product's columns and how to extend FMATCH.
 
 ### Changed
 
@@ -122,7 +142,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING:** `nom_hk_trim.write_trimmed_nom_hk_products` writes only the runs whose first packet is on the UTC day of `source_product_filename`, which must name a `NOM-HK-DECODED` product (`ValueError` otherwise), each run whole, so a run that crosses midnight is written by the day it started. A run lasting past the day window (`day_window.DAY_BUFFER` past the day) is not written: the function writes the day's other runs, then raises `nom_hk_trim.TrimmedRunTooLongError`, a `ValueError` naming it and carrying the written files in `written`. It no longer warns when an ObsID recurs within the data. (#115)
 - `nom_hk_trim.write_trimmed_nom_hk_products` logs one line per TRIMMED file saying whether its start and end are at a `SRC_SEQ_CTR` gap and how many packets are missing inside it, at WARNING when any is and at INFO otherwise; the file itself carries no record of its gaps. (#115)
 - **BREAKING:** `data/trim_family_inputs.csv` is renamed `data/cal_combiner_inputs.csv` and keyed by TRIMMED product, one row per calibration ObsID.
-- `FMATCH_WORKERS` defaults to `"auto"`, which sizes the aggregation pool from the CPUs and memory available to the process, using the per-product `FMATCH_WORKER_MEMORY_BYTES` configuration key. A positive integer still sets the pool size.
 
 ### Removed
 
@@ -1189,7 +1208,8 @@ _Note:_ NOM-HK L1A changes the shape and dtype of five variables (replacing per-
 - Stub out project structure
 - Switch to Poetry for project dependency configuration and build management
 
-[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.28.0...HEAD
+[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.29.0...HEAD
+[5.29.0]: https://github.com/LASP-Libera/libera_utils/compare/5.28.0...5.29.0
 [5.28.0]: https://github.com/LASP-Libera/libera_utils/compare/5.27.0...5.28.0
 [5.27.0]: https://github.com/LASP-Libera/libera_utils/compare/5.26.0...5.27.0
 [5.26.0]: https://github.com/LASP-Libera/libera_utils/compare/5.25.0...5.26.0
