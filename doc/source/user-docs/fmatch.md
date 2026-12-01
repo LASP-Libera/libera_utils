@@ -22,18 +22,16 @@ The code is in `libera_utils.footprint_matching`:
 
 ## The four products
 
-Each FMATCH product is an operational mode, `OperationalMode`, with its own product definition under
+Each FMATCH product corresponds to an operational mode, `OperationalMode`, with its own product definition under
 `libera_utils/data/product_definitions/fmatch_*.yml`. The modes differ in their time axis, their latency (which sets
 the external sources available to them) and their inputs.
 
-| Product                 | Processing step (`ProcessingStepIdentifier`) | Time axis  | Latency         | Libera input     | `Cloud_Fraction_Camera` from |
-| ----------------------- | -------------------------------------------- | ---------- | --------------- | ---------------- | ---------------------------- |
-| `FMATCH-CAM`            | `aux-fmatch-cam`                             | radiometer | near real time  | L1B `RAD-4CH`    | `CF-CAM`, matched by time    |
-| `FMATCH-CAM-CAMTIME`    | `aux-fmatch-cam-camtime`                     | camera     | near real time  | `CF-CAM-CAMTIME` | `CF-CAM-CAMTIME`             |
-| `FMATCH-IMAGER`         | `aux-fmatch-imager`                          | radiometer | climate quality | L1B `RAD-4CH`    | not carried                  |
-| `FMATCH-IMAGER-CAMTIME` | `aux-fmatch-imager-camtime`                  | camera     | climate quality | `CF-CAM-CAMTIME` | not carried                  |
-
-The IMAGER products carry no camera cloud fraction; their cloud information comes from the CERES and VIIRS readers.
+| Product                 | Processing step (`ProcessingStepIdentifier`) | Time axis  | Latency         | Libera input     | Cloud fraction source      |
+| ----------------------- | -------------------------------------------- | ---------- | --------------- | ---------------- | -------------------------- |
+| `FMATCH-CAM`            | `aux-fmatch-cam`                             | radiometer | near real time  | L1B `RAD-4CH`    | `CF-CAM`                   |
+| `FMATCH-CAM-CAMTIME`    | `aux-fmatch-cam-camtime`                     | camera     | near real time  | `CF-CAM-CAMTIME` | `CF-CAM-CAMTIME`           |
+| `FMATCH-IMAGER`         | `aux-fmatch-imager`                          | radiometer | climate quality | L1B `RAD-4CH`    | CERES SSF `Clear_Coverage` |
+| `FMATCH-IMAGER-CAMTIME` | `aux-fmatch-imager-camtime`                  | camera     | climate quality | `CF-CAM-CAMTIME` | CERES SSF `Clear_Coverage` |
 
 The CAM products run from mission start. The IMAGER products need the RBSP CERES inputs (CLDPIX, SSF), so they
 do not run in the first operational year; once those inputs exist, the IMAGER products are produced from mission
@@ -86,8 +84,8 @@ FMATCH-CAM, and for each reader the product uses, every granule of that reader's
 parse, such as a loose MCD12Q1 tile rather than its version archive, raises `FmatchInputError`, as does a manifest
 that lists no granule of a reader's product.
 
-Every way a run's inputs can fail it, a missing or unusable input in the manifest or an input without a variable
-FMATCH reads, raises `FmatchInputError`, a `ValueError`. The message names the input and what to change.
+A missing or unusable input in the manifest, or an input without a variable FMATCH reads, raises `FmatchInputError`,
+a `ValueError`. The message names the input and what to change.
 
 ### Environment and configuration
 
@@ -176,7 +174,7 @@ files with one name, or holds files of more than one release (collection, or map
 
 ## Inputs by time axis
 
-### Radiometer time: L1B RAD-4CH
+### Radiometer time
 
 The runner reads the footprint geolocation and viewing angles from L1B `RAD-4CH`, which the product carries unchanged
 (`product.L1B_PASSTHROUGH_VARIABLES`), and the scan-reference geometry (subsatellite point, satellite radius,
@@ -194,7 +192,7 @@ the L1B `radiometer_time` values unchanged, and its rows are matched to the foot
   two rows at the same time, or no L1B time matching any row;
 - a missing CF-CAM input, or one without `Cloud_Fraction` or `radiometer_time`, raises `FmatchInputError`.
 
-### Camera time: CF-CAM-CAMTIME
+### Camera time
 
 The camera-timescale products read their pseudo-footprints, one per real cell of the `CAMERA_TIME` by
 `PSEUDOFOOTPRINT` grid, from `CF-CAM-CAMTIME` (`product.pseudofootprints_from_camtime_dataset`). FMATCH-CAM-CAMTIME
@@ -219,9 +217,10 @@ flagged rather than discarded: coverage from 75% to below 95% sets
 `PARTIAL_COVERAGE` in `Quality_Flag`, below 75% sets `INSUFFICIENT_COVERAGE`, a bounding box clipped at the limb sets
 `LIMB_TRUNCATED`, and a view off the Earth's limb sets `OFF_LIMB` (`types.FmatchCoverageFlag`).
 
-The product's `InputGranules` attribute names the Libera input, any CF-CAM input and every ancillary granule it was
-made from. FMATCH builds that attribute itself until `write_libera_data_product` sets `InputGranules` from the input
-granules it is given (LIBSDC-869).
+The product's `InputGranules` attribute names the L1B `RAD-4CH` or `CF-CAM-CAMTIME` input, FMATCH-CAM's CF-CAM input,
+and every ancillary granule under the name the input manifest lists it by, so IGBP's version archive rather than the
+tiles unpacked from it. FMATCH builds that attribute itself until `write_libera_data_product` sets `InputGranules` from
+the input granules it is given (LIBSDC-869).
 
 ## Extending FMATCH
 

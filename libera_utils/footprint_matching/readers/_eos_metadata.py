@@ -1,10 +1,10 @@
 """HDF-EOS metadata parsing for the footprint matching readers.
 
-``StructMetadata.0`` is the ODL text in which HDF-EOS2 (HDF4) and HDF-EOS5 (HDF5) files
-define each grid's dimensions, corners and projection. ``coremetadata.0`` is the ODL text
-holding a granule's ECS inventory metadata, among it the ``RANGEDATETIME`` group that dates
-the granule. Reading an attribute is format-specific (``_hdf4_io``, ``_hdf5_io``); parsing
-its text is not, and lives here.
+``StructMetadata.0`` and ``coremetadata.0`` are separate global attributes of an HDF-EOS
+(HDF4) file, each holding ODL text. ``StructMetadata.0`` defines each grid's dimensions,
+corners and projection. ``coremetadata.0`` holds the granule's inventory metadata from the
+EOSDIS Core System (ECS), among it the ``RANGEDATETIME`` group that dates the granule.
+Reading an attribute is in ``_hdf4_io``; parsing its text lives here.
 """
 
 import re

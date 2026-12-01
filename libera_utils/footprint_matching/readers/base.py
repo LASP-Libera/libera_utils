@@ -49,7 +49,7 @@ coverage and flags.
 
 Granule date window
 -------------------
-Every reader but one reports the time span a granule covers, read from the granule's own
+Every reader but IGBP (an annual map) reports the time span a granule covers, read from the granule's own
 metadata (:meth:`AncillaryReader.granule_span`), and declares how far outside a Libera
 input's footprint time range that span may lie (``GRANULE_DATE_WINDOW``). The FMATCH
 runner rejects a staged granule outside that window before aggregating, so a granule
