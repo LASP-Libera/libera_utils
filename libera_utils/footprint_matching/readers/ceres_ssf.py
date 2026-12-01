@@ -282,11 +282,38 @@ _LOWER_UPPER_MULTILAYER: tuple[tuple[str, int | None], ...] = (
     ("Upper", _MULTILAYER_UPPER_INDEX),
 )
 
-# (out_base, group, var, aggregation, dimensions, members). ``members`` is a tuple of
-# (name_suffix, second_axis_index) pairs; the flattener emits one _SsfField per member.
-_IMAGER_SSF_SOURCES: tuple[tuple[str, str, str, str, tuple[str, ...], tuple[tuple[str, int | None], ...]], ...] = (
+
+class _SsfSource(NamedTuple):
+    """One FMATCH-IMAGER-only SSF source variable, flattened into one output variable per member.
+
+    Attributes
+    ----------
+    out_base : str
+        Output variable name, before the member's suffix.
+    group : str
+        netCDF group containing the source variable.
+    var : str
+        Source variable name within ``group``.
+    aggregation : str
+        PSF aggregation strategy for the emitted specs.
+    dimensions : tuple[str, ...]
+        The source variable's dimensions; a granule whose variable has other dimensions is rejected.
+    members : tuple[tuple[str, int | None], ...]
+        ``(name_suffix, second_axis_index)`` pairs, one per output variable. An empty suffix keeps ``out_base`` as
+        the name, and a ``None`` index reads a 1-D ``(Footprints,)`` variable.
+    """
+
+    out_base: str
+    group: str
+    var: str
+    aggregation: str
+    dimensions: tuple[str, ...]
+    members: tuple[tuple[str, int | None], ...]
+
+
+_IMAGER_SSF_SOURCES: tuple[_SsfSource, ...] = (
     # --- Coverage fields: the lower and upper entries of their four-entry condition axes ---
-    (
+    _SsfSource(
         "Layer_Coverage",
         "Cloudy_Footprint_Area",
         "layers_coverages",
@@ -294,7 +321,7 @@ _IMAGER_SSF_SOURCES: tuple[tuple[str, str, str, str, tuple[str, ...], tuple[tupl
         _CONDITION_DIMS,
         _LOWER_UPPER_CONDITIONS,
     ),
-    (
+    _SsfSource(
         "Cloud_Coverage_Multilayer",
         "Multilayer_Footprint_Area",
         "cloud_coverage_multilayer",
@@ -304,7 +331,7 @@ _IMAGER_SSF_SOURCES: tuple[tuple[str, str, str, str, tuple[str, ...], tuple[tupl
     ),
     # --- Cloud layer fields (Cloudy_Footprint_Area), (Footprints, LowerUpper) ---
     # Three layered fields no base spec carries: both lower and upper layers.
-    (
+    _SsfSource(
         "Cloud_Top_Pressure",
         "Cloudy_Footprint_Area",
         "cloud_top_pressure_mean",
@@ -312,7 +339,7 @@ _IMAGER_SSF_SOURCES: tuple[tuple[str, str, str, str, tuple[str, ...], tuple[tupl
         _LAYER_DIMS,
         _BOTH_LAYERS,
     ),
-    (
+    _SsfSource(
         "Cloud_Base_Pressure",
         "Cloudy_Footprint_Area",
         "cloud_base_pressure_mean",
@@ -320,7 +347,7 @@ _IMAGER_SSF_SOURCES: tuple[tuple[str, str, str, str, tuple[str, ...], tuple[tupl
         _LAYER_DIMS,
         _BOTH_LAYERS,
     ),
-    (
+    _SsfSource(
         "Cloud_Particle_Phase_37um",
         "Cloudy_Footprint_Area",
         "cloud_particle_phase_37um_mean",
@@ -332,7 +359,7 @@ _IMAGER_SSF_SOURCES: tuple[tuple[str, str, str, str, tuple[str, ...], tuple[tupl
     # (Cloud_Optical_Depth_Lower / Cloud_Water_Particle_Radius_Lower /
     # Cloud_Ice_Particle_Radius_Lower); add only the UPPER layer here to avoid a
     # redundant lower duplicate.
-    (
+    _SsfSource(
         "Cloud_Optical_Depth",
         "Cloudy_Footprint_Area",
         "cloud_optical_depth_mean",
@@ -340,7 +367,7 @@ _IMAGER_SSF_SOURCES: tuple[tuple[str, str, str, str, tuple[str, ...], tuple[tupl
         _LAYER_DIMS,
         _UPPER_LAYER_ONLY,
     ),
-    (
+    _SsfSource(
         "Cloud_Water_Particle_Radius",
         "Cloudy_Footprint_Area",
         "cloud_water_particle_radius_37um_mean",
@@ -348,7 +375,7 @@ _IMAGER_SSF_SOURCES: tuple[tuple[str, str, str, str, tuple[str, ...], tuple[tupl
         _LAYER_DIMS,
         _UPPER_LAYER_ONLY,
     ),
-    (
+    _SsfSource(
         "Cloud_Ice_Particle_Radius",
         "Cloudy_Footprint_Area",
         "cloud_ice_particle_radius_37um_mean",
@@ -357,7 +384,7 @@ _IMAGER_SSF_SOURCES: tuple[tuple[str, str, str, str, tuple[str, ...], tuple[tupl
         _UPPER_LAYER_ONLY,
     ),
     # --- Imager aerosol fields (1-D, footprint only) ---
-    (
+    _SsfSource(
         "Imager_Dark_Target_Land_055um_Corrected_Aerosol_Optical_Depth",
         "Imager_Land_Aerosols",
         "imager_dark_target_land_055um_corrected_aerosol_optical_depth",
@@ -365,7 +392,7 @@ _IMAGER_SSF_SOURCES: tuple[tuple[str, str, str, str, tuple[str, ...], tuple[tupl
         _FOOTPRINT_DIMS,
         _SCALAR_MEMBER,
     ),
-    (
+    _SsfSource(
         "Imager_Deep_Blue_Ocean_055um_Aerosol_Optical_Depth",
         "Imager_Ocean_Aerosols",
         "imager_deep_blue_ocean_055um_aerosol_optical_depth",
@@ -375,7 +402,7 @@ _IMAGER_SSF_SOURCES: tuple[tuple[str, str, str, str, tuple[str, ...], tuple[tupl
     ),
     # --- Surface field (1-D, footprint only) ---
     # TOA_and_Surface_Fluxes/broadband_surface_albedo (a fraction, no units attribute).
-    (
+    _SsfSource(
         "Surface_Albedo",
         "TOA_and_Surface_Fluxes",
         "broadband_surface_albedo",
@@ -385,7 +412,7 @@ _IMAGER_SSF_SOURCES: tuple[tuple[str, str, str, str, tuple[str, ...], tuple[tupl
     ),
     # --- TOA flux field (1-D, footprint only) ---
     # TOA_and_Surface_Fluxes/toa_incoming_solar_radiation (file units "W/m^2").
-    (
+    _SsfSource(
         "TOA_Incoming_Solar_Radiation",
         "TOA_and_Surface_Fluxes",
         "toa_incoming_solar_radiation",
@@ -409,16 +436,16 @@ def _build_imager_only_ssf_fields() -> tuple[_SsfField, ...]:
         One field per emitted output variable, in source-then-member order.
     """
     fields: list[_SsfField] = []
-    for out_base, group, var, aggregation, dimensions, members in _IMAGER_SSF_SOURCES:
-        for suffix, index in members:
-            out_name = f"{out_base}_{suffix}" if suffix else out_base
+    for source in _IMAGER_SSF_SOURCES:
+        for suffix, index in source.members:
+            out_name = f"{source.out_base}_{suffix}" if suffix else source.out_base
             fields.append(
                 _SsfField(
                     out_name,
-                    group,
-                    var,
-                    aggregation,
-                    dimensions,
+                    source.group,
+                    source.var,
+                    source.aggregation,
+                    source.dimensions,
                     index,
                     None,
                     _SSF_IMAGER_ONLY_MODES,
@@ -473,7 +500,7 @@ def _ssf_variable(ds: netCDF4.Dataset, group: str, name: str, *, source: str) ->
     return ds.groups[group].variables[name]
 
 
-class CeresSsfReader(PassReader):
+class CERESSSFReader(PassReader):
     """Read CERES SSF footprints as time-stamped native points.
 
     Parses the per-footprint geolocation, observation time and the base and

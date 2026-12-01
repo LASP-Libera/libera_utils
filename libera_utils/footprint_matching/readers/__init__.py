@@ -32,7 +32,7 @@ add a variable or add a reader is in the FMATCH user guide (``doc/source/user-do
 from libera_utils.footprint_matching.readers.aod import VIIRSAODReader
 from libera_utils.footprint_matching.readers.base import AncillaryReader, PassReader, StaticReader, SteppedGridReader
 from libera_utils.footprint_matching.readers.brdf import VIIRSBRDFReader
-from libera_utils.footprint_matching.readers.ceres_ssf import CeresSsfReader
+from libera_utils.footprint_matching.readers.ceres_ssf import CERESSSFReader
 from libera_utils.footprint_matching.readers.cldpix import CLDPIXReader
 from libera_utils.footprint_matching.readers.era5_pressure import ERA5PressureLevelReader
 from libera_utils.footprint_matching.readers.era5_surface import ERA5SurfaceReader
@@ -50,7 +50,7 @@ __all__ = [
     "CLDPIXReader",
     "ERA5PressureLevelReader",
     "ERA5SurfaceReader",
-    "CeresSsfReader",
+    "CERESSSFReader",
     "IGBPReader",
     "NISEReader",
     "PassReader",

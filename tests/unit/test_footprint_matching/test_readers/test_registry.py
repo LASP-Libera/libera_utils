@@ -19,7 +19,7 @@ import libera_utils
 import libera_utils.footprint_matching.readers  # noqa: F401  (registers the built-in readers)
 from libera_utils.constants import DataProductIdentifier
 from libera_utils.footprint_matching.readers import (
-    CeresSsfReader,
+    CERESSSFReader,
     CLDPIXReader,
     ERA5PressureLevelReader,
     ERA5SurfaceReader,
@@ -184,7 +184,7 @@ _DECLARED = [
     ),
     (
         "CERES_SSF",
-        CeresSsfReader,
+        CERESSSFReader,
         "NOAA20",
         20.0,  # the CERES footprint at nadir
         TimeMatch.NEAREST_PASS,
