@@ -5,7 +5,7 @@ subclasses via the ``__init_subclass__`` hook defined in
 :class:`~libera_utils.footprint_matching.readers.base.AncillaryReader`.
 After this import, :class:`~libera_utils.footprint_matching.readers.registry.ReaderRegistry`
 lists all readers: ``CERES_SSF``, ``CLDPIX``, ``ERA5_Pressure``, ``ERA5_Surface``,
-``IGBP``, ``NISE``, ``VIIRS_AOD``, ``VIIRS_BRDF``, ``VIIRS_CLDPROP_D3``, and
+``IGBP``, ``NISE``, ``VIIRS_AOD``, and
 :data:`~libera_utils.footprint_matching.readers.registry.FMATCH_MODE_READERS` holds
 the readers each product draws on, derived from their ``VariableSpec.modes``.
 
@@ -31,7 +31,6 @@ add a variable or add a reader is in the FMATCH user guide (``doc/source/user-do
 # ``from ...readers import IGBPReader`` and ``import *`` work as advertised.
 from libera_utils.footprint_matching.readers.aod import VIIRSAODReader
 from libera_utils.footprint_matching.readers.base import AncillaryReader, PassReader, StaticReader, SteppedGridReader
-from libera_utils.footprint_matching.readers.brdf import VIIRSBRDFReader
 from libera_utils.footprint_matching.readers.ceres_ssf import CERESSSFReader
 from libera_utils.footprint_matching.readers.cldpix import CLDPIXReader
 from libera_utils.footprint_matching.readers.era5_pressure import ERA5PressureLevelReader
@@ -39,7 +38,6 @@ from libera_utils.footprint_matching.readers.era5_surface import ERA5SurfaceRead
 from libera_utils.footprint_matching.readers.igbp import IGBPReader
 from libera_utils.footprint_matching.readers.nsidc import NISEReader
 from libera_utils.footprint_matching.readers.registry import FMATCH_MODE_READERS, ReaderRegistry, _derive_mode_readers
-from libera_utils.footprint_matching.readers.viirs import VIIRSCldpropD3Reader
 
 # Every built-in reader has registered by this line, and no reader defined elsewhere can
 # have yet (defining one imports this package first), so the table holds exactly these.
@@ -58,6 +56,4 @@ __all__ = [
     "StaticReader",
     "SteppedGridReader",
     "VIIRSAODReader",
-    "VIIRSBRDFReader",
-    "VIIRSCldpropD3Reader",
 ]

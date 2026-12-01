@@ -67,7 +67,7 @@ dependencies = [
     #   pyproj  — WGS84 geodesic distances (pyproj.Geod) in footprint_matching.geometry, and
     #             NISEReader EASE-Grid North (EPSG:3408) → lat/lon reprojection.   https://pyproj4.github.io/pyproj/stable/
     #   pyhdf   — IGBPReader / NISEReader HDF4 / HDF-EOS reads.                     https://fhs.github.io/pyhdf/
-    #   h5py    — VIIRSBRDFReader HDF5 / HDF-EOS5 (VJ143C1) reads.                  https://docs.h5py.org/en/stable/
+    #   h5py    — io.netcdf writes worker-compressed chunks with write_direct_chunk. https://docs.h5py.org/en/stable/
     "pyproj>=3.0.0",
     "pyhdf>=0.11.0",
     "h5py>=3.0.0",

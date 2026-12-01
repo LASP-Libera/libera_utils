@@ -140,8 +140,7 @@ def _pressure_level_layers() -> Iterator[tuple[str, str, int]]:
 def _build_pressure_level_specs() -> tuple[VariableSpec, ...]:
     """Generate one VariableSpec per (variable, pressure level) pair, in :func:`_pressure_level_layers` order.
 
-    Every field is continuous (weighted-mean aggregated), so each also gains an
-    automatic ``_Standard_Deviation`` companion in ``product_variable_specs()``.
+    Every field is continuous (weighted-mean aggregated) and carries no standard-deviation companion.
     """
     return tuple(
         VariableSpec(

@@ -38,34 +38,32 @@ every granule:
 Per-code output layers
 ----------------------
 Rather than collapse the Extent SDS into a single sea ice field, this reader
-splits it into five independent ``float32`` coverage layers, one per surface
-class. Each layer carries a per-pixel value that the PSF aggregation engine
-turns into a footprint-level *fraction* via ``weighted_mean``;
-``Sea_Ice_Concentration`` also preserves sub-pixel concentration magnitude:
+splits it into two independent ``float32`` coverage layers. Each layer carries a
+per-pixel value that the PSF aggregation engine turns into a footprint-level
+*fraction* via ``weighted_mean``; ``Sea_Ice_Concentration`` also preserves sub-pixel
+concentration magnitude:
 
   ===================== =========== ============================================
   Variable              Codes       Per-pixel value
   ===================== =========== ============================================
   Sea_Ice_Concentration 1–100       code / 100.0  (0.01–1.0 concentration)
   Snow_Free_Land        0           1.0 else 0.0
-  Permanent_Ice         101         1.0 else 0.0
-  Snow_On_Land          103–104     1.0 else 0.0   (dry + wet snow)
-  Open_Ocean            255         1.0 else 0.0
   ===================== =========== ============================================
 
 Design notes
 ~~~~~~~~~~~~
-- Codes that belong to no surface class are missing (NaN) in *all five* layers: 102
+- Every other surface class -- permanent ice (101), snow on land (103–104) and ocean
+  (255) -- is a valid sample of 0.0 in both layers, so it counts toward a footprint's
+  coverage and lowers both fractions. Code 255 is ocean, the single largest class in
+  each polar grid; ``Snow_Free_Land`` (code 0) does not include it.
+- Codes that belong to no surface class are missing (NaN) in *both* layers: 102
   and 105–251 ("not used"), plus the quality flags 252 (coastline mixed pixels) and
   253 (suspect ice value). The weigher counts such a pixel as missing, so it lowers a
   footprint's coverage rather than pulling every class fraction toward zero. Code 254
   (off-Earth corners) is dropped from the point cloud entirely (see below).
-- The five layers do **not** sum to exactly 1.0: ``Sea_Ice_Concentration`` holds
-  a fractional concentration (intended), while the other four are 0/1 indicators.
-  This is by design — four surface-class fractions plus a mean ice concentration.
-- ``Snow_Free_Land`` (code 0) and ``Open_Ocean`` (code 255) are distinct classes:
-  the granule separates snow-free land from open water, so neither subsumes the
-  other. Code 255 is ocean, the single largest class in each polar grid.
+- ``Sea_Ice_Concentration`` holds a fractional concentration, while
+  ``Snow_Free_Land`` is a 0/1 indicator, so its footprint mean is a surface-class
+  fraction.
 
 The first axis of the returned ``values`` array follows ``VARIABLES`` order exactly
 (the multi-variable reader contract; see ``PointSamples`` and ``ERA5SurfaceReader``).
@@ -156,14 +154,10 @@ _HEMISPHERE_LABEL_SOUTH: str = "Southern Hemisphere"
 _CODE_SNOW_FREE_LAND: int = 0  # snow-free land (distinct from ocean, code 255)
 _SEA_ICE_CODE_MIN: int = 1  # 1 % sea ice concentration
 _SEA_ICE_CODE_MAX: int = 100  # 100 % sea ice concentration
-_CODE_PERMANENT_ICE: int = 101  # Greenland / Antarctic ice sheets
-_SNOW_CODE_MIN: int = 103  # snow on land: dry snow (lower bound)
-_SNOW_CODE_MAX: int = 104  # snow on land: wet snow (upper bound)
 _CODE_NOT_USED: int = 102  # not used; belongs to no class
 _NO_CLASS_CODE_MIN: int = 105  # 105-251 not used, 252 coastline mixed pixels, 253 suspect ice
 _NO_CLASS_CODE_MAX: int = 253
 _CODE_OFF_EARTH: int = 254  # off-Earth corner fill (square-grid corners outside the projection disk)
-_CODE_OCEAN: int = 255  # ocean (open water, no ice)
 
 # Percent → fraction divisor for the 1–100 sea ice concentration codes.
 _SEA_ICE_PERCENT_DIVISOR: float = 100.0
@@ -175,9 +169,6 @@ _SEA_ICE_PERCENT_DIVISOR: float = 100.0
 _VARIABLE_ORDER: tuple[str, ...] = (
     "Sea_Ice_Concentration",
     "Snow_Free_Land",
-    "Permanent_Ice",
-    "Snow_On_Land",
-    "Open_Ocean",
 )
 
 
@@ -214,8 +205,8 @@ class _HemisphereGrid:
     y_origin: float = _DEFAULT_Y_ORIGIN
 
 
-# The products that carry the NISE variables: every FMATCH product.
-_MODES: frozenset[OperationalMode] = frozenset(OperationalMode)
+# The products that carry the NISE variables.
+_MODES: frozenset[OperationalMode] = frozenset({OperationalMode.IMAGER, OperationalMode.IMAGER_CAMTIME})
 
 
 class NISEReader(StaticReader):
@@ -224,10 +215,10 @@ class NISEReader(StaticReader):
     The NISE product (Near-real-time Ice and Snow Extent) distributes a uint8
     ``Extent`` SDS per hemisphere whose category codes encode sea ice concentration,
     snow on land, permanent ice, and ice/snow-free pixels. This reader splits those
-    codes into five independent float32 coverage layers (see module docstring),
+    codes into two independent float32 coverage layers (see module docstring),
     reprojects each hemisphere's EASE-Grid pixel centers to WGS84 lat/lon with its own
     CRS (North EPSG:3408, South EPSG:3409), and merges both hemispheres into one
-    point cloud of ``(5, n_pixels)`` values in ``VARIABLES`` order (see the module
+    point cloud of ``(2, n_pixels)`` values in ``VARIABLES`` order (see the module
     docstring's geolocation note). The daily granule has no time axis, so the staged
     day is the time match (``TIME_MATCH = DAILY``).
 
@@ -238,10 +229,9 @@ class NISEReader(StaticReader):
     RESOLUTION_KM : float
         25 km (NISE EASE-Grid 25-km product).
     VARIABLES : tuple[VariableSpec, ...]
-        Five fractional-coverage variables, all continuous float32 with
+        Two fractional-coverage variables, both continuous float32 with
         ``weighted_mean`` aggregation and range 0.0–1.0:
-        ``"Sea_Ice_Concentration"``, ``"Snow_Free_Land"``, ``"Permanent_Ice"``,
-        ``"Snow_On_Land"``, and ``"Open_Ocean"``.
+        ``"Sea_Ice_Concentration"`` and ``"Snow_Free_Land"``.
     _HEMISPHERES : tuple[_HemisphereGrid, ...]
         The EASE-Grids read from every granule, in order: the Northern (EPSG:3408) and
         Southern (EPSG:3409) 721 x 721 25 km grids.
@@ -260,7 +250,7 @@ class NISEReader(StaticReader):
     RESOLUTION_KM: float = 25.0
     TIME_MATCH: TimeMatch = TimeMatch.DAILY
     # One VariableSpec per Extent code group, in canonical ``_VARIABLE_ORDER``.
-    # All five are continuous fractional layers (float32, weighted_mean): the PSF
+    # Both are continuous fractional layers (float32, weighted_mean): the PSF
     # engine averages them to get the fraction of each footprint occupied by the
     # class (and, for sea ice, the mean concentration). ``n_categories=None``
     # because these are fractions, not discrete class codes.
@@ -274,27 +264,6 @@ class NISEReader(StaticReader):
         ),
         VariableSpec(
             name="Snow_Free_Land",
-            dtype="float32",
-            aggregation="weighted_mean",
-            modes=_MODES,
-            n_categories=None,
-        ),
-        VariableSpec(
-            name="Permanent_Ice",
-            dtype="float32",
-            aggregation="weighted_mean",
-            modes=_MODES,
-            n_categories=None,
-        ),
-        VariableSpec(
-            name="Snow_On_Land",
-            dtype="float32",
-            aggregation="weighted_mean",
-            modes=_MODES,
-            n_categories=None,
-        ),
-        VariableSpec(
-            name="Open_Ocean",
             dtype="float32",
             aggregation="weighted_mean",
             modes=_MODES,
@@ -365,7 +334,7 @@ class NISEReader(StaticReader):
         -------
         PointSamples
             ``lats``/``lons`` are ``(n_pixels,)`` float64 pixel-center coordinates
-            (WGS84), and ``values`` is float32 shape ``(5, n_pixels)`` holding the five
+            (WGS84), and ``values`` is float32 shape ``(2, n_pixels)`` holding the two
             coverage layers in ``_VARIABLE_ORDER``. Pixels outside the EASE-Grid domain
             reproject to non-finite coordinates (pyproj yields ``inf``) and are dropped
             by the reader base class's point index.
@@ -391,20 +360,20 @@ class NISEReader(StaticReader):
                 )
             self._check_grid(struct_meta, hemi)
             lats_2d, lons_2d = self._compute_latlon_grid(hemi)
-            # Split the Extent SDS into the five per-code coverage layers.
-            # Shape: (5, n_rows, n_cols), axis 0 in canonical _VARIABLE_ORDER.
+            # Split the Extent SDS into the per-code coverage layers.
+            # Shape: (2, n_rows, n_cols), axis 0 in canonical _VARIABLE_ORDER.
             masks = self._extent_to_category_masks(raw)
             lats = np.asarray(lats_2d, dtype=np.float64).ravel()
             lons = np.asarray(lons_2d, dtype=np.float64).ravel()
-            # Flatten the lat/lon axes while keeping the variable axis: (5, n_pixels).
+            # Flatten the lat/lon axes while keeping the variable axis: (2, n_pixels).
             values = masks.reshape(masks.shape[0], -1).astype(np.float32)
             # Drop off-Earth corner pixels (Extent code 254). Each square 721x721 grid
             # has ~114k corner pixels that fall outside the projection's Earth disk and
             # reproject into the OPPOSITE hemisphere; every one of them carries code 254.
             # If kept, they would land in the other hemisphere's footprints and drag the
-            # weighted_mean toward zero (254 maps to 0.0 in all five layers) -- a silent
-            # corruption. Distinct from code 255 (ocean), which is retained as the
-            # ``Open_Ocean`` layer.
+            # weighted_mean toward zero (254 maps to 0.0 in both layers) -- a silent
+            # corruption. Distinct from code 255 (ocean), which is retained as a valid
+            # 0.0 sample in both layers.
             keep = raw.ravel() != _CODE_OFF_EARTH
             hemi_lats.append(lats[keep])
             hemi_lons.append(lons[keep])
@@ -464,13 +433,14 @@ class NISEReader(StaticReader):
             )
 
     def _extent_to_category_masks(self, raw: np.ndarray) -> np.ndarray:
-        """Split the raw NISE Extent codes into five float32 coverage layers.
+        """Split the raw NISE Extent codes into two float32 coverage layers.
 
         Each layer is a per-pixel value in [0.0, 1.0] (see the module docstring
         for the full encoding). ``Sea_Ice_Concentration`` keeps the fractional
-        concentration from codes 1–100; the other four layers are 0/1 indicators.
-        Codes that belong to no surface class (102, 105–251, and the 252/253
-        quality flags) are NaN in every layer, so the weigher counts them as missing.
+        concentration from codes 1–100; ``Snow_Free_Land`` is a 0/1 indicator. Every
+        other surface class (permanent ice, snow on land, ocean) is 0.0 in both. Codes
+        that belong to no surface class (102, 105–251, and the 252/253 quality flags)
+        are NaN in both layers, so the weigher counts them as missing.
 
         Parameters
         ----------
@@ -480,7 +450,7 @@ class NISEReader(StaticReader):
         Returns
         -------
         np.ndarray
-            float32 array of shape ``(5, n_rows, n_cols)``; axis 0 follows
+            float32 array of shape ``(2, n_rows, n_cols)``; axis 0 follows
             ``_VARIABLE_ORDER`` (and therefore ``VARIABLES``).
         """
         # Codes 1–100 are sea ice concentration in percent → fraction in (0, 1].
@@ -489,13 +459,10 @@ class NISEReader(StaticReader):
             raw.astype(np.float32) / _SEA_ICE_PERCENT_DIVISOR,
             np.float32(0.0),
         )
-        # The remaining layers are binary presence indicators (1.0 where the code
-        # matches, else 0.0). ``weighted_mean`` later turns these into the
-        # fraction of a footprint occupied by each class.
+        # Snow-free land is a binary presence indicator (1.0 where the code matches,
+        # else 0.0). ``weighted_mean`` later turns it into the fraction of a footprint
+        # that is snow-free land.
         snow_free_land = (raw == _CODE_SNOW_FREE_LAND).astype(np.float32)
-        permanent_ice = (raw == _CODE_PERMANENT_ICE).astype(np.float32)
-        snow_on_land = ((raw >= _SNOW_CODE_MIN) & (raw <= _SNOW_CODE_MAX)).astype(np.float32)
-        open_ocean = (raw == _CODE_OCEAN).astype(np.float32)
 
         # Stack in canonical order. Keep this list aligned with _VARIABLE_ORDER /
         # VARIABLES — the aggregation engine indexes layers by that position.
@@ -503,9 +470,6 @@ class NISEReader(StaticReader):
             [
                 sea_ice_concentration,
                 snow_free_land,
-                permanent_ice,
-                snow_on_land,
-                open_ocean,
             ],
             axis=0,
         ).astype(np.float32)

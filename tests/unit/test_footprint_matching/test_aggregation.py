@@ -340,8 +340,8 @@ class TestDispatcher:
 class _ParityReader:
     """Reader stand-in exercising every shared-plane case aggregate_sample_variables optimizes.
 
-    ``field_a``/``field_b`` are continuous (each gains a ``_Standard_Deviation`` companion
-    sharing its plane), and ``surface`` is categorical with three ranked-mode extras that
+    ``field_a``/``field_b`` are continuous and set ``standard_deviation`` (each gains a
+    ``_Standard_Deviation`` companion sharing its plane), and ``surface`` is categorical with three ranked-mode extras that
     all derive from the one ``surface`` plane. Only the attributes
     ``aggregate_sample_variables`` / ``_map_product_specs`` touch are defined.
     """
@@ -349,10 +349,18 @@ class _ParityReader:
     __name__ = "_ParityReader"
     VARIABLES = (
         VariableSpec(
-            name="field_a", dtype="float32", aggregation="weighted_mean", modes=frozenset({OperationalMode.CAM})
+            name="field_a",
+            dtype="float32",
+            aggregation="weighted_mean",
+            modes=frozenset({OperationalMode.CAM}),
+            standard_deviation=True,
         ),
         VariableSpec(
-            name="field_b", dtype="float32", aggregation="weighted_log_mean", modes=frozenset({OperationalMode.CAM})
+            name="field_b",
+            dtype="float32",
+            aggregation="weighted_log_mean",
+            modes=frozenset({OperationalMode.CAM}),
+            standard_deviation=True,
         ),
         VariableSpec(
             name="surface",

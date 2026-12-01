@@ -34,12 +34,15 @@ Variable set
 Two sets, read in this order:
 
 - **The base SSF fields** (``_SSF_BASE_FIELDS``): clear coverage, the lower-layer
-  cloud optical depth and water / ice particle radii, and the scene and ADM type
-  codes. Carried by every product this reader feeds: FMATCH-IMAGER and
+  cloud optical depth and water / ice particle radii, and the cloud classification
+  code. Carried by every product this reader feeds: FMATCH-IMAGER and
   FMATCH-IMAGER-CAMTIME.
 - **The FMATCH-IMAGER-only SSF fields** (``_SSF_IMAGER_ONLY_FIELDS``): the
   extended cloud-layer, imager-aerosol, surface-albedo and TOA-insolation fields, carried by
   FMATCH-IMAGER alone.
+
+Of these, only the upper-layer multilayer cloud coverage and the surface albedo also carry
+their standard deviation (``_SSF_STANDARD_DEVIATION_FIELDS``).
 
 Surface-type variables in the ``Surface_Map`` group (``surface_igbp_type``,
 ``surface_igbp_type_coverage``, ``snow_ice_coverage``) are intentionally NOT
@@ -48,13 +51,12 @@ authoritative sources for land-cover and ice/snow classification. SSF surface
 type values are derived from IGBP and NISE anyway; extracting them here would
 duplicate data that the dedicated readers already supply at higher resolution.
 
-Note on encoded scene/ADM codes
---------------------------------
-``cloud_classification``, ``shortwave_adm_type`` and ``longwave_adm_type`` are
-*encoded* CERES identifiers spanning hundreds of values (not a small category
-set). Each footprint's raw code is served as read, and the codes are declared
-``weighted_mode``, the PSF aggregation that keeps the most common code over a
-Libera footprint. Downstream consumers will likely need to decode them; an exact
+Note on the encoded cloud classification
+----------------------------------------
+``cloud_classification`` is an *encoded* CERES identifier spanning hundreds of values
+(not a small category set). Each footprint's raw code is served as read, and the code is
+declared ``weighted_mode``, the PSF aggregation that keeps the most common code over a
+Libera footprint. Downstream consumers will likely need to decode it; an exact
 decode is deferred (TODO[LIBSDC-785]).
 
 References
@@ -144,10 +146,12 @@ class _SsfField(NamedTuple):
         ``(Footprints,)`` variables.
     n_categories : int or None
         Category count for categorical variables; ``None`` for continuous variables
-        and for the mode-aggregated scene and ADM type codes, which have no fixed count.
+        and for the mode-aggregated cloud classification code, which has no fixed count.
     modes : frozenset[OperationalMode]
         The products that carry the emitted spec (see
         :class:`~libera_utils.footprint_matching.types.VariableSpec`).
+    standard_deviation : bool
+        Whether the products also carry the field's ``_Standard_Deviation`` companion.
     """
 
     out_name: str
@@ -158,6 +162,7 @@ class _SsfField(NamedTuple):
     layer_index: int | None
     n_categories: int | None
     modes: frozenset[OperationalMode]
+    standard_deviation: bool = False
 
 
 # The products that carry the base SSF fields: every product this reader feeds.
@@ -226,26 +231,6 @@ _SSF_BASE_FIELDS: tuple[_SsfField, ...] = (
         None,
         _SSF_BASE_MODES,
     ),
-    _SsfField(
-        "Shortwave_ADM_Type",
-        "Scene_Type",
-        "shortwave_adm_type",
-        "weighted_mode",
-        _FOOTPRINT_DIMS,
-        None,
-        None,
-        _SSF_BASE_MODES,
-    ),
-    _SsfField(
-        "Longwave_ADM_Type",
-        "Scene_Type",
-        "longwave_adm_type",
-        "weighted_mode",
-        _FOOTPRINT_DIMS,
-        None,
-        None,
-        _SSF_BASE_MODES,
-    ),
 )
 
 
@@ -258,9 +243,11 @@ _SSF_BASE_FIELDS: tuple[_SsfField, ...] = (
 # Multi-valued source fields are flattened into one 1-D product variable per member:
 # the lower and upper entries of LowerUpper, Conditions and MultiCld -> _Lower/_Upper.
 # Genuinely 1-D fields (the imager aerosol optical depths, Surface_Albedo, TOA_Incoming_Solar_Radiation)
-# stay a single spec via _SCALAR_MEMBER. All are continuous float32 and so also gain a
-# _Standard_Deviation companion in product_variable_specs().
+# stay a single spec via _SCALAR_MEMBER. All are continuous float32.
 _SSF_IMAGER_ONLY_MODES: frozenset[OperationalMode] = frozenset({OperationalMode.IMAGER})
+
+# The FMATCH-IMAGER-only output variables whose standard deviation the product also carries.
+_SSF_STANDARD_DEVIATION_FIELDS: frozenset[str] = frozenset({"Cloud_Coverage_Multilayer_Upper", "Surface_Albedo"})
 
 # Zero-axis members for a 1-D (Footprints,) source field: one output, no index.
 _SCALAR_MEMBER: tuple[tuple[str, int | None], ...] = (("", None),)
@@ -428,7 +415,8 @@ def _build_imager_only_ssf_fields() -> tuple[_SsfField, ...]:
 
     Each source field is flattened along its second axis (or emitted as a single 1-D
     value), named with a suffix, and given ``modes`` {FMATCH-IMAGER}. All fields are
-    continuous float32.
+    continuous float32; those named in ``_SSF_STANDARD_DEVIATION_FIELDS`` also carry their
+    standard deviation.
 
     Returns
     -------
@@ -449,6 +437,7 @@ def _build_imager_only_ssf_fields() -> tuple[_SsfField, ...]:
                     index,
                     None,
                     _SSF_IMAGER_ONLY_MODES,
+                    standard_deviation=out_name in _SSF_STANDARD_DEVIATION_FIELDS,
                 )
             )
     return tuple(fields)
@@ -538,6 +527,7 @@ class CERESSSFReader(PassReader):
             aggregation=f.aggregation,
             modes=f.modes,
             n_categories=f.n_categories,
+            standard_deviation=f.standard_deviation,
         )
         for f in _SSF_FIELDS
     )

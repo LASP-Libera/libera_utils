@@ -761,7 +761,7 @@ class TestStackedProductVariables:
 
         Assembles three nadir footprints inside a dense ERA5 pressure-level fixture whose every layer is a known
         constant, so the PSF-weighted mean is that constant. Asserts every stacked mean holds its layers' constants in
-        level order, every stacked standard deviation is zero, and the ``PRESSURE_LEVEL`` coordinate holds the levels.
+        level order, no stacked standard deviation is written, and the ``PRESSURE_LEVEL`` coordinate holds the levels.
         """
         set_mode_readers(OperationalMode.IMAGER, ("ERA5_Pressure",))
         era5_path = era5_pressure_file_factory(n_lat=41, n_lon=41)
@@ -785,8 +785,7 @@ class TestStackedProductVariables:
             assert mean.dims == ("RADIOMETER_TIME", "PRESSURE_LEVEL")
             expected = [era5_pressure_fixture_value(var_index, level) for level in _ERA5_PRESSURE_LEVELS]
             np.testing.assert_allclose(mean.values, np.tile(expected, (3, 1)), rtol=1e-6)
-            spread = dataset[f"ERA5_Pressure_{field_name}_Standard_Deviation"]
-            np.testing.assert_allclose(spread.values, 0.0, atol=1e-6 * np.max(np.abs(expected)))
+            assert f"ERA5_Pressure_{field_name}_Standard_Deviation" not in dataset
 
     def test_unstaged_era5_pressure_leaves_stacked_placeholders(self):
         """Without ERA5 pressure-level inputs, FMATCH-IMAGER still carries the levels and level-shaped fill.

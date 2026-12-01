@@ -1,8 +1,8 @@
 # Footprint Matching (FMATCH)
 
 FMATCH matches each Libera footprint to the external, non-Libera datasets that describe the scene under it: ERA5
-reanalysis, IGBP land cover, NISE snow and sea ice, VIIRS surface, cloud and aerosol products and, from the second
-operational year, CERES CLDPIX and SSF. For every footprint it aggregates each source's native samples inside
+reanalysis, IGBP land cover, NISE snow and sea ice, VIIRS aerosol products and, from the second operational year,
+CERES CLDPIX and SSF. For every footprint it aggregates each source's native samples inside
 the footprint's point spread function (PSF) to one value, and writes them with the footprint's geolocation and
 viewing geometry to an FMATCH product. Scene ID and ADM binning read those products.
 
@@ -66,9 +66,7 @@ The manifest (see [Manifest Files](manifest_files.md)) lists every file the run 
   "files": [
     "s3://dropbox/LIBERA_L1B_RAD-4CH_V1-0-0_20260611T000000_20260611T235959_R...nc",
     "s3://dropbox/LIBERA_L2_CF-CAM_V1-0-0_20260611T000000_20260611T235959_R...nc",
-    "s3://ancillary/MODIS-IGBP_061_20250724_R20261020T120000000000.zip",
-    "s3://ancillary/NISE_AMSR2_20260611.HDFEOS",
-    "s3://ancillary/CLDPROP_D3_VIIRS_NOAA20.A2026162.011.2026166000710.nc"
+    "s3://ancillary/MODIS-IGBP_061_20250724_R20261020T120000000000.zip"
   ],
   "configuration": {
     "processing_step_id": "aux-fmatch-cam"
@@ -130,17 +128,15 @@ The run logs its steps as structured JSON; the input manifest and the ancillary 
 Each external source has a reader, registered under its reader key, that reads one ancillary product, its
 `PRODUCT_ID`. The runner gives a reader every granule of that product listed in the manifest's `files`.
 
-| Reader key         | Product (`PRODUCT_ID`)          | Source                                         | Instrument |
-| ------------------ | ------------------------------- | ---------------------------------------------- | ---------- |
-| `ERA5_Surface`     | `ERA5-SINGLE-LEVEL`             | ERA5 single-level reanalysis                   | ECMWF      |
-| `ERA5_Pressure`    | `ERA5-PRESSURE-LEVEL`           | ERA5 pressure-level reanalysis                 | ECMWF      |
-| `IGBP`             | `MODIS-IGBP`                    | MODIS MCD12Q1 land cover                       | MODIS      |
-| `NISE`             | `NSIDC-ICE-SNOW`                | NISE snow and sea ice extent                   | AMSR2      |
-| `VIIRS_BRDF`       | `VIIRS-NOAA20-BRDF`             | VIIRS BRDF (VJ143C1)                           | NOAA20     |
-| `VIIRS_CLDPROP_D3` | `VIIRS-NOAA20-CLOUD-PROPERTIES` | VIIRS daily L3 cloud properties                | NOAA20     |
-| `VIIRS_AOD`        | `VIIRS-NOAA20-AOD`              | VIIRS Deep Blue aerosol optical depth and type | NOAA20     |
-| `CLDPIX`           | `CERES-NOAA20-CLDPIX`           | CERES CLDPIX imager-pixel swath                | NOAA20     |
-| `CERES_SSF`        | `CERES-NOAA20-SSF`              | CERES SSF footprint swath                      | NOAA20     |
+| Reader key      | Product (`PRODUCT_ID`) | Source                                         | Instrument |
+| --------------- | ---------------------- | ---------------------------------------------- | ---------- |
+| `ERA5_Surface`  | `ERA5-SINGLE-LEVEL`    | ERA5 single-level reanalysis                   | ECMWF      |
+| `ERA5_Pressure` | `ERA5-PRESSURE-LEVEL`  | ERA5 pressure-level reanalysis                 | ECMWF      |
+| `IGBP`          | `MODIS-IGBP`           | MODIS MCD12Q1 land cover                       | MODIS      |
+| `NISE`          | `NSIDC-ICE-SNOW`       | NISE snow and sea ice extent                   | AMSR2      |
+| `VIIRS_AOD`     | `VIIRS-NOAA20-AOD`     | VIIRS Deep Blue aerosol optical depth and type | NOAA20     |
+| `CLDPIX`        | `CERES-NOAA20-CLDPIX`  | CERES CLDPIX imager-pixel swath                | NOAA20     |
+| `CERES_SSF`     | `CERES-NOAA20-SSF`     | CERES SSF footprint swath                      | NOAA20     |
 
 Which readers a product uses is derived from each reader variable's `modes`, and is held in
 `readers.registry.FMATCH_MODE_READERS`. To list them:
@@ -239,8 +235,8 @@ dtype, and `test_reader_instrument_is_recorded_in_long_name` fails when a `long_
 
 For example, moving the VIIRS readers from NOAA-20 to NOAA-21:
 
-1. In each affected reader, set `INSTRUMENT` (`INSTRUMENT = "NOAA21"` in `aod.py`, `brdf.py`, `viirs.py`,
-   `cldpix.py` and `ceres_ssf.py`), and update the module docstring's product and file-naming lines.
+1. In each affected reader, set `INSTRUMENT` (`INSTRUMENT = "NOAA21"` in `aod.py`, `cldpix.py` and `ceres_ssf.py`),
+   and update the module docstring's product and file-naming lines.
 2. In every FMATCH product definition, change the instrument in parentheses at the end of each affected `long_name`,
    for example `(NOAA20)` to `(NOAA21)`.
 3. If the new product's file layout differs (group paths, variable names, dimension order, fill or geolocation
@@ -254,14 +250,16 @@ change, so downstream consumers are unaffected unless step 3 changes a variable.
 ### Add a variable to an existing reader
 
 1. Add the field to the reader's table: `_CLDPIX_FIELDS` in `cldpix.py`, `_SSF_BASE_FIELDS` or
-   `_IMAGER_SSF_SOURCES` in `ceres_ssf.py`, `_D3_FIELDS` in `viirs.py`, or the reader's `VARIABLES` elsewhere.
-   Give it its aggregation, the products that carry it in `modes`, its valid range with the document it comes from,
-   and for a mode-aggregated code `n_categories` and an `int16` dtype.
+   `_IMAGER_SSF_SOURCES` in `ceres_ssf.py`, or the reader's `VARIABLES` elsewhere. Give it its aggregation, the
+   products that carry it in `modes`, its valid range with the document it comes from, and for a mode-aggregated code
+   `n_categories` and an `int16` dtype. A continuous variable whose spread within the footprint the products should
+   carry also sets `standard_deviation` (`VariableSpec.standard_deviation`; in `ceres_ssf.py` and `era5_surface.py`,
+   by naming it in the reader's set of standard-deviation fields).
 2. Add the product variable to each product definition whose mode carries it, named `<READER_KEY>_<variable name>`
    exactly as the reader spells them (e.g. `ERA5_Surface_Wind_U10`), with a `long_name` ending in `(<INSTRUMENT>)` and
-   its units. A continuous variable also gets a `..._Standard_Deviation` companion, and an integer category declares
-   `_FillValue: -1`. A variable the reader stacks in `PRODUCT_STACKS` (ERA5's pressure levels) is published as its
-   stack instead, named from `<reader key>_<stack name>` on the stack's dimension.
+   its units. A variable that sets `standard_deviation` also gets a `..._Standard_Deviation` companion, and an integer
+   category declares `_FillValue: -1`. A variable the reader stacks in `PRODUCT_STACKS` (ERA5's pressure levels) is
+   published as its stack instead, named from `<reader key>_<stack name>` on the stack's dimension.
 3. Extend the reader's synthetic fixture in `tests/plugins/footprint_matching_fixtures.py` and its tests.
 
 ### Add a reader or change which products a reader feeds

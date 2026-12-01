@@ -27,18 +27,9 @@ ERA5 pressure-level fields (NetCDF4):
     Copernicus CDS: https://cds.climate.copernicus.eu/datasets/reanalysis-era5-pressure-levels
     CDS login required: https://cds.climate.copernicus.eu/user/register
 
-VIIRS BRDF VJ143C1 (HDF5/HDF-EOS5):
-    LP DAAC: https://e4ftl01.cr.usgs.gov/VIIRS/VJ143C1.002/
-    Example filename: VJ143C1.A2026153.002.2026161161054.h5
-    EarthData login required: https://urs.earthdata.nasa.gov/
-
 VIIRS Deep Blue aerosol — AOD + type (AERDB_D3_VIIRS_NOAA20, NetCDF4, root-level):
     NASA Deep Blue: https://deepblue.gsfc.nasa.gov/
     Example filename: AERDB_D3_VIIRS_NOAA20.A2026001.002.2026005001030.nc
-
-VIIRS Cloud CLDPROP_D3 (NetCDF4 with groups):
-    NCEI CDR: https://www.ncei.noaa.gov/data/cloud-properties-viirs/access/
-    Example filename: CLDPROP_D3_VIIRS_NOAA20.A2026147.011.2026151000710.nc
 
 CERES SSF (NetCDF4, per-footprint swath):
     NASA CERES: https://ceres.larc.nasa.gov/data/#ssf-level-2
@@ -53,7 +44,6 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-import h5py
 import netCDF4
 import numpy as np
 import pyhdf.SD as sd
@@ -508,141 +498,6 @@ def nise_file_factory(tmp_path: Path) -> Callable[..., Path]:
 
 
 @pytest.fixture
-def viirs_brdf_file_factory(tmp_path: Path) -> Callable[..., Path]:
-    """Factory writing synthetic VJ143C1 HDF5 BRDF files.
-
-    Replicates the HDF-EOS5 layout of the real VJ143C1 product:
-    - ``HDFEOS INFORMATION/StructMetadata.0`` defining grid ``VIIRS_CMG_BRDF`` with
-      ``XDim``/``YDim``, packed-DMS ``UpperLeftPointMtrs``/``LowerRightMtrs`` corners and
-      ``Projection=HE5_GCTP_GEO``.
-    - Group ``HDFEOS/GRIDS/VIIRS_CMG_BRDF/Data Fields/`` holding ``lat`` (n_lat,) and
-      ``lon`` (n_lon,) as each cell's upper-left **edge**, latitude descending, as the
-      real file stores them (the real CMG runs ``lat`` 90 -> -89.95, ``lon`` -180 -> 179.95).
-    - Nine int16 BRDF parameter datasets (3 bands x 3 kernel weights), each with
-      ``scale_factor=0.001``, ``add_offset=0``, ``_FillValue`` and ``valid_range``.
-
-    The returned writer takes:
-
-    n_lat, n_lon : int
-        Grid dimensions. Default 4 x 8.
-    lat_min, lat_max, lon_min, lon_max : float
-        The region's outer cell edges, degrees; the cell size is the extent over
-        ``n_lat`` / ``n_lon``. Default 0.0-0.20 by 10.0-10.40 (0.05 degree cells).
-    param_fill : int
-        Raw int16 value of every BRDF parameter pixel. Default 200 (0.200 scaled).
-    fill_sentinel : int
-        The ``_FillValue``, also written to the last pixel of each dataset. Default 32767.
-    valid_range : tuple[int, int]
-        The ``valid_range`` attribute written on each field.
-    omit_attributes : tuple[str, ...]
-        Field attributes to leave out (e.g. ``("add_offset",)``).
-    projection : str
-        The ``Projection`` written for the grid.
-    metadata_corners : tuple[float, float, float, float], optional
-        ``(ul_lon, ul_lat, lr_lon, lr_lat)`` written to StructMetadata in place of the
-        region's own corners.
-    coverage_date : str, optional
-        A ``YYYY-MM-DD`` day written as the root ``RangeBeginningDate`` /
-        ``RangeBeginningTime`` / ``RangeEndingDate`` / ``RangeEndingTime`` attributes,
-        00:00 to 00:00 the next day, as the real granule dates itself. ``None`` (the
-        default) writes none.
-
-    and returns the path of the written file.
-    """
-
-    def _degrees_to_dms(value: float) -> float:
-        """Encode decimal degrees as the HDF-EOS packed ``DDDMMMSSS.SS`` angle."""
-        sign = -1.0 if value < 0 else 1.0
-        total_seconds = round(abs(value) * 3600.0, 6)
-        degrees, rest = divmod(total_seconds, 3600.0)
-        minutes, seconds = divmod(rest, 60.0)
-        return sign * (degrees * 1_000_000 + minutes * 1_000 + seconds)
-
-    def _write(
-        n_lat: int = 4,
-        n_lon: int = 8,
-        lat_min: float = 0.0,
-        lat_max: float = 0.20,
-        lon_min: float = 10.0,
-        lon_max: float = 10.40,
-        param_fill: int = 200,
-        fill_sentinel: int = 32767,
-        valid_range: tuple[int, int] = (0, 32766),
-        omit_attributes: tuple[str, ...] = (),
-        projection: str = "HE5_GCTP_GEO",
-        metadata_corners: tuple[float, float, float, float] | None = None,
-        coverage_date: str | None = None,
-    ) -> Path:
-        out_path = tmp_path / "vj143c1_fixture.h5"
-        lat_cell = (lat_max - lat_min) / n_lat
-        lon_cell = (lon_max - lon_min) / n_lon
-        lat_edges = lat_max - np.arange(n_lat) * lat_cell  # upper edges, descending
-        lon_edges = lon_min + np.arange(n_lon) * lon_cell  # western edges, ascending
-        ul_lon, ul_lat, lr_lon, lr_lat = metadata_corners or (lon_min, lat_max, lon_max, lat_min)
-        struct_metadata = "\n".join(
-            [
-                "GROUP=SwathStructure",
-                "END_GROUP=SwathStructure",
-                "GROUP=GridStructure",
-                "\tGROUP=GRID_1",
-                '\t\tGridName="VIIRS_CMG_BRDF"',
-                f"\t\tXDim={n_lon}",
-                f"\t\tYDim={n_lat}",
-                f"\t\tUpperLeftPointMtrs=({_degrees_to_dms(ul_lon):.6f},{_degrees_to_dms(ul_lat):.6f})",
-                f"\t\tLowerRightMtrs=({_degrees_to_dms(lr_lon):.6f},{_degrees_to_dms(lr_lat):.6f})",
-                f"\t\tProjection={projection}",
-                "\t\tSphereCode=12",
-                "\tEND_GROUP=GRID_1",
-                "END_GROUP=GridStructure",
-                "",
-            ]
-        )
-
-        field_names = [
-            "BRDF_Albedo_Parameter1_shortwave",
-            "BRDF_Albedo_Parameter2_shortwave",
-            "BRDF_Albedo_Parameter3_shortwave",
-            "BRDF_Albedo_Parameter1_vis",
-            "BRDF_Albedo_Parameter2_vis",
-            "BRDF_Albedo_Parameter3_vis",
-            "BRDF_Albedo_Parameter1_nir",
-            "BRDF_Albedo_Parameter2_nir",
-            "BRDF_Albedo_Parameter3_nir",
-        ]
-        attributes = {
-            "scale_factor": np.array([0.001]),
-            "add_offset": np.array([0.0]),
-            "_FillValue": np.array([fill_sentinel], dtype=np.int16),
-            "valid_range": np.array(valid_range, dtype=np.int16),
-        }
-
-        with h5py.File(str(out_path), "w") as f:
-            if coverage_date is not None:
-                # The real granule dates its day as 00:00 to 00:00 the next day, as fixed-length strings.
-                next_day = str(np.datetime64(coverage_date, "D") + np.timedelta64(1, "D"))
-                f.attrs["RangeBeginningDate"] = np.bytes_(coverage_date)
-                f.attrs["RangeBeginningTime"] = np.bytes_("00:00:00.000000")
-                f.attrs["RangeEndingDate"] = np.bytes_(next_day)
-                f.attrs["RangeEndingTime"] = np.bytes_("00:00:00.000000")
-            f.create_dataset("HDFEOS INFORMATION/StructMetadata.0", data=np.bytes_(struct_metadata))
-            grp = f.require_group("HDFEOS/GRIDS/VIIRS_CMG_BRDF/Data Fields")
-            grp.create_dataset("lat", data=lat_edges.astype(np.float64)).attrs["units"] = "degrees_north"
-            grp.create_dataset("lon", data=lon_edges.astype(np.float64)).attrs["units"] = "degrees_east"
-            for name in field_names:
-                raw = np.full((n_lat, n_lon), param_fill, dtype=np.int16)
-                # The last element is the fill sentinel so tests can verify NaN handling.
-                raw[-1, -1] = fill_sentinel
-                ds_obj = grp.create_dataset(name, data=raw)
-                for attr, value in attributes.items():
-                    if attr not in omit_attributes:
-                        ds_obj.attrs[attr] = value
-
-        return out_path
-
-    return _write
-
-
-@pytest.fixture
 def aod_noaa20_file_factory(tmp_path: Path) -> Callable[..., Path]:
     """Factory writing synthetic AERDB_D3_VIIRS_NOAA20 Deep Blue aerosol NetCDF4 files.
 
@@ -781,98 +636,6 @@ def aod_noaa20_file_factory(tmp_path: Path) -> Callable[..., Path]:
     return _write
 
 
-@pytest.fixture
-def viirs_cldprop_d3_file_factory(tmp_path: Path) -> Callable[..., Path]:
-    """Factory writing synthetic CLDPROP_D3 VIIRS cloud properties NetCDF4 files.
-
-    Replicates the group structure of the real CLDPROP_D3 product:
-    - Root-level ``latitude`` (n_lat,) and ``longitude`` (n_lon,) coordinate arrays
-    - Three groups with a ``Mean`` variable each: ``Cloud_Fraction``,
-      ``Cloud_Optical_Thickness_Combined``, ``Cloud_Top_Pressure``
-    - **Variable dimension order is (longitude, latitude)** — transposed from
-      the conventional (lat, lon) order — to match the real product format and
-      exercise the transpose logic in ``VIIRSCldpropD3Reader``.
-    - Each ``Mean`` declares ``_FillValue = -9999.0``, as the distributed files do; the
-      constant data values contain no fill.
-
-    The returned writer takes:
-
-    n_lat, n_lon : int
-        Grid dimensions. Default 4 × 8.
-    lat_min, lat_max : float
-        Latitude range for coordinate array (ascending). Default 0.5 → 3.5°.
-    lon_min, lon_max : float
-        Longitude range for coordinate array. Default 10.5 → 17.5°.
-    cf_fill : float
-        Constant fill value for cloud fraction. Default 0.6.
-    cot_fill : float
-        Constant fill value for cloud optical thickness. Default 4.0.
-    ctp_fill : float
-        Constant fill value for cloud top pressure. Default 700.0 hPa.
-    mean_fill_value : float or None
-        ``_FillValue`` declared on each ``Mean``. ``None`` writes none, to test a file
-        without one.
-    coverage_date : str, optional
-        A ``YYYY-MM-DD`` day written as the ``time_coverage_start`` (00:00:00) and
-        ``time_coverage_end`` (23:59:59) global attributes, as the real daily product
-        dates itself. ``None`` (the default) writes neither.
-
-    and returns the path of the written file.
-    """
-
-    def _write(
-        n_lat: int = 4,
-        n_lon: int = 8,
-        lat_min: float = 0.5,
-        lat_max: float = 3.5,
-        lon_min: float = 10.5,
-        lon_max: float = 17.5,
-        cf_fill: float = 0.6,
-        cot_fill: float = 4.0,
-        ctp_fill: float = 700.0,
-        mean_fill_value: float | None = -9999.0,
-        coverage_date: str | None = None,
-    ) -> Path:
-        out_path = tmp_path / "cldprop_d3_fixture.nc"
-        lats = np.linspace(lat_min, lat_max, n_lat)  # ascending
-        lons = np.linspace(lon_min, lon_max, n_lon)
-
-        with netCDF4.Dataset(str(out_path), "w") as ds:
-            if coverage_date is not None:
-                ds.time_coverage_start = f"{coverage_date}T00:00:00.000000"
-                ds.time_coverage_end = f"{coverage_date}T23:59:59.000000"
-            # Root-level dimensions and coordinate variables.
-            ds.createDimension("latitude", n_lat)
-            ds.createDimension("longitude", n_lon)
-
-            lat_var = ds.createVariable("latitude", "f4", ("latitude",))
-            lat_var[:] = lats.astype(np.float32)
-            lat_var.units = "degrees_north"
-
-            lon_var = ds.createVariable("longitude", "f4", ("longitude",))
-            lon_var[:] = lons.astype(np.float32)
-            lon_var.units = "degrees_east"
-
-            # Data variables in groups with (longitude, latitude) dimension order.
-            group_specs = [
-                ("Cloud_Fraction", cf_fill),
-                ("Cloud_Optical_Thickness_Combined", cot_fill),
-                ("Cloud_Top_Pressure", ctp_fill),
-            ]
-            for grp_name, fill in group_specs:
-                grp = ds.createGroup(grp_name)
-                if mean_fill_value is None:
-                    mean_var = grp.createVariable("Mean", "f4", ("longitude", "latitude"), fill_value=False)
-                else:
-                    mean_var = grp.createVariable("Mean", "f4", ("longitude", "latitude"), fill_value=mean_fill_value)
-                # Fill with the constant value; shape is (n_lon, n_lat) in file.
-                mean_var[:] = np.full((n_lon, n_lat), fill, dtype=np.float32)
-
-        return out_path
-
-    return _write
-
-
 SWATH_FIXTURE_TIME = np.datetime64("2026-01-01T12:00:00", "ns")
 """The observation time the default CERES SSF and CLDPIX fixtures carry; query them at this time."""
 _SWATH_TIME_EPOCH = np.datetime64("2026-01-01T00:00:00", "ns")
@@ -924,8 +687,8 @@ def ceres_ssf_file_factory(tmp_path: Path) -> Callable[..., Path]:
     cloud_ice_particle_radius_lower : np.ndarray, optional
         Per-footprint ice cloud particle effective radius (μm) for the lower
         layer (index 0) of ``cloud_ice_particle_radius_37um_mean``.
-    cloud_classification, shortwave_adm_type, longwave_adm_type : np.ndarray, optional
-        Per-footprint int16 categorical/encoded codes.
+    cloud_classification : np.ndarray, optional
+        Per-footprint int16 encoded cloud classification codes.
     latitude_units : str or None, optional
         ``units`` written on ``instrument_fov_latitude``; ``None`` writes none.
         Default ``"degrees_north"``, as the real product declares.
@@ -955,8 +718,6 @@ def ceres_ssf_file_factory(tmp_path: Path) -> Callable[..., Path]:
         cloud_water_particle_radius_lower: np.ndarray | None = None,
         cloud_ice_particle_radius_lower: np.ndarray | None = None,
         cloud_classification: np.ndarray | None = None,
-        shortwave_adm_type: np.ndarray | None = None,
-        longwave_adm_type: np.ndarray | None = None,
         latitude_units: str | None = "degrees_north",
         longitude_valid_range: tuple[float, float] = (0.0, 360.0),
         omit_fill_value: tuple[str, ...] = (),
@@ -989,12 +750,8 @@ def ceres_ssf_file_factory(tmp_path: Path) -> Callable[..., Path]:
         if cloud_ice_particle_radius_lower is None:
             cloud_ice_particle_radius_lower = np.array([20.0, 25.0, 30.0, 35.0, 40.0, 45.0], dtype=np.float32)[:n]
         if cloud_classification is None:
-            # Four of one code, one of another → modal code is 1001.
-            cloud_classification = np.array([1001, 1001, 1001, 1001, 1191, 2000], dtype=np.int16)[:n]
-        if shortwave_adm_type is None:
-            shortwave_adm_type = np.array([50, 50, 50, fill_i, fill_i, 60], dtype=np.int16)[:n]
-        if longwave_adm_type is None:
-            longwave_adm_type = np.array([50, 50, 50, 50, 50, 60], dtype=np.int16)[:n]
+            # Three of one code, one of another and one fill → modal code is 1001.
+            cloud_classification = np.array([1001, 1001, 1001, fill_i, 1191, 2000], dtype=np.int16)[:n]
 
         out_path = tmp_path / "ceres_ssf_fixture.nc"
 
@@ -1145,8 +902,6 @@ def ceres_ssf_file_factory(tmp_path: Path) -> Callable[..., Path]:
 
             scn = "Scene_Type"
             _add(scn, "cloud_classification", cloud_classification.astype(np.int16), fill_i, (0, 32766))
-            _add(scn, "shortwave_adm_type", shortwave_adm_type.astype(np.int16), fill_i, (0, 5000))
-            _add(scn, "longwave_adm_type", longwave_adm_type.astype(np.int16), fill_i, (0, 5000))
 
             # FMATCH-IMAGER-only imager aerosol fields.
             ila = "Imager_Land_Aerosols"
@@ -1196,9 +951,6 @@ def cldpix_file_factory(tmp_path: Path) -> Callable[..., Path]:
       categorical variables (fill ``127``), each with the real file's
       ``valid_range``; the categorical ones also carry its ``flag_values`` and
       ``flag_meanings``
-    - ``Eff_Cld_Pressure`` is written with a **descending** ``valid_range``
-      ([1100, 10]) exactly as the real file does, so tests can verify the reader
-      disables netCDF4 auto-masking (which would otherwise mask every value).
 
     Surface-type variables (``IGBP_Ecosystem``, ``Snow_Map_Value``,
     ``Ice_Map_Value``) are present in real CLDPIX files but are NOT written
@@ -1314,11 +1066,6 @@ def cldpix_file_factory(tmp_path: Path) -> Callable[..., Path]:
 
             # Continuous cloud properties (constant values for easy assertions).
             _add("Eff_Cld_Optical_Depth", np.full(shape, 4.0, np.float32), fill_f, (0.25, 150.0))
-            _add("Cld_Water_Path", np.full(shape, 100.0, np.float32), fill_f, (0.0, 10000.0))
-            _add("Eff_Cld_Temp", np.full(shape, 270.0, np.float32), fill_f, (190.0, 350.0))
-            _add("Eff_Cld_Height", np.full(shape, 5.0, np.float32), fill_f, (0.0, 18.0))
-            # Reversed valid_range exactly like the real file.
-            _add("Eff_Cld_Pressure", np.full(shape, 800.0, np.float32), fill_f, (1100.0, 10.0))
             # One Top_Cld_Height pixel is set to the float32 fill sentinel (see
             # test_top_cloud_height_fill_is_dropped).
             top_height = np.full(shape, 6.0, np.float32)
@@ -1383,8 +1130,12 @@ class FakeMeanReader(StaticReader):
     RESOLUTION_KM = 25.0
     TIME_MATCH = TimeMatch.DAILY
     VARIABLES = (
-        VariableSpec(name="field_a", dtype="float32", aggregation="weighted_mean", modes=_ALL_MODES),
-        VariableSpec(name="field_b", dtype="float32", aggregation="weighted_mean", modes=_ALL_MODES),
+        VariableSpec(
+            name="field_a", dtype="float32", aggregation="weighted_mean", modes=_ALL_MODES, standard_deviation=True
+        ),
+        VariableSpec(
+            name="field_b", dtype="float32", aggregation="weighted_mean", modes=_ALL_MODES, standard_deviation=True
+        ),
     )
 
     def _load_native(self) -> GridSamples:

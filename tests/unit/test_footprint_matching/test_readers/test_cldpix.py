@@ -2,9 +2,7 @@
 
 Uses synthetic CLDPIX NetCDF4 fixtures written by the ``cldpix_file_factory`` fixture. The
 fixture places all pixels near lat ≈ 40°, lon ≈ −15° (stored as 345° in the
-0..360 convention) and deliberately reproduces the real product's *descending*
-``valid_range`` on ``Eff_Cld_Pressure`` so the reader's auto-mask handling is
-exercised.
+0..360 convention).
 
 Real CLDPIX files come from NASA CERES, e.g.
 ``CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2020041015.nc``.
@@ -38,14 +36,10 @@ def _finite(data: np.ndarray, name: str) -> np.ndarray:
     return arr[np.isfinite(arr)]
 
 
-# The served pixels of every field in the default fixture, as (count, value): every field is constant, effective
-# pressure under its descending valid_range, and one Cloud_Particle_Phase pixel and one Top_Cld_Height pixel are fill.
+# The served pixels of every field in the default fixture, as (count, value): every field is constant, and one
+# Cloud_Particle_Phase pixel and one Top_Cld_Height pixel are fill.
 _FIXTURE_VALUES = {
     "Cloud_Optical_Depth": (12, 4.0),
-    "Cloud_Water_Path": (12, 100.0),
-    "Cloud_Effective_Temperature": (12, 270.0),
-    "Cloud_Effective_Height": (12, 5.0),
-    "Cloud_Effective_Pressure": (12, 800.0),
     "Cloud_Top_Height": (11, 6.0),
     "Cloud_Particle_Radius": (12, 10.0),
     "Cloud_Particle_Phase": (11, 1.0),
@@ -77,9 +71,7 @@ class TestCLDPIXReaderSamples:
         """``CLDPIXReader.samples_in`` serves every field in its own row with the file's values, fill as NaN.
 
         Values are matched to variables by row, so a row out of ``VARIABLES`` order publishes one field under another's
-        name. The real ``Eff_Cld_Pressure`` declares its ``valid_range`` descending ([1100, 10]), which netCDF4's
-        automatic masking reads as empty, masking every pressure; and a category's int8 fill left in place would be
-        counted as a class of its own.
+        name, and a category's int8 fill left in place would be counted as a class of its own.
 
         Reads the default fixture once and asserts, for every variable, the count and value of its finite pixels
         (``_FIXTURE_VALUES``).

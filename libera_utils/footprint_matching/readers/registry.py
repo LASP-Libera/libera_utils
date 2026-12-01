@@ -95,7 +95,7 @@ class ReaderRegistry:
     --------
     >>> import libera_utils.footprint_matching.readers  # triggers registration
     >>> ReaderRegistry.list_readers()
-    ['CERES_SSF', 'CLDPIX', 'ERA5_Pressure', 'ERA5_Surface', 'IGBP', 'NISE', 'VIIRS_AOD', 'VIIRS_BRDF', 'VIIRS_CLDPROP_D3']
+    ['CERES_SSF', 'CLDPIX', 'ERA5_Pressure', 'ERA5_Surface', 'IGBP', 'NISE', 'VIIRS_AOD']
     >>> ReaderRegistry.get("IGBP").__name__
     'IGBPReader'
     """
@@ -166,7 +166,7 @@ class ReaderRegistry:
         >>> from libera_utils.footprint_matching.types import OperationalMode
         >>> import libera_utils.footprint_matching.readers  # triggers registration
         >>> sorted(ReaderRegistry.get_readers_for_mode(OperationalMode.CAM))
-        ['IGBP', 'NISE', 'VIIRS_CLDPROP_D3']
+        ['IGBP']
         >>> imager = ReaderRegistry.get_readers_for_mode(OperationalMode.IMAGER)
         >>> 'CLDPIX' in imager and 'ERA5_Pressure' in imager  # RBSP alongside ERA5
         True

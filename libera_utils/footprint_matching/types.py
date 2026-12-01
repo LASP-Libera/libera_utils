@@ -145,7 +145,7 @@ class TimeMatch(enum.Enum):
     ----------
     DAILY
         The staged granule is a daily composite, climatology or static map (IGBP land
-        cover, NISE snow/ice, VIIRS BRDF, VIIRS Deep Blue AOD, VIIRS L3 cloud). No
+        cover, NISE snow/ice, VIIRS Deep Blue AOD). No
         per-sample selection; every sample in the box is served regardless of time.
     NEAREST_STEP
         The source is a time series of global grids (ERA5 hourly steps). The single
@@ -522,15 +522,21 @@ class VariableSpec:
     n_categories : int or None
         For categorical variables only: number of distinct category values
         (e.g., 20 for IGBP surface type). ``None`` for continuous variables, and
-        for a mode-aggregated code with no fixed count (e.g., the CERES SSF scene
-        and ADM type codes), which the aggregation bins by the codes it sees.
+        for a mode-aggregated code with no fixed count (e.g., the CERES SSF cloud
+        classification code), which the aggregation bins by the codes it sees.
+    standard_deviation : bool
+        Whether the product also carries a ``<name>_Standard_Deviation`` companion, the
+        spread of the variable's values within the footprint (see
+        :func:`with_standard_deviation_companions`). Only a ``weighted_mean`` or
+        ``weighted_log_mean`` variable can have one. Defaults to ``False``.
 
     Raises
     ------
     TypeError
         If ``modes`` is not a ``frozenset`` of :class:`OperationalMode` members.
     ValueError
-        If ``modes`` is empty.
+        If ``modes`` is empty, or ``standard_deviation`` is true for an aggregation that
+        has no standard-deviation companion.
     """
 
     name: str
@@ -538,6 +544,7 @@ class VariableSpec:
     aggregation: str
     modes: frozenset[OperationalMode]
     n_categories: int | None = None
+    standard_deviation: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.modes, frozenset) or not all(isinstance(m, OperationalMode) for m in self.modes):
@@ -549,6 +556,12 @@ class VariableSpec:
             raise ValueError(
                 f"VariableSpec {self.name!r} has empty modes: name at least one product that carries it, "
                 "e.g. frozenset({OperationalMode.IMAGER})."
+            )
+        if self.standard_deviation and self.aggregation not in _STANDARD_DEVIATION_AGGREGATION:
+            raise ValueError(
+                f"VariableSpec {self.name!r} sets standard_deviation=True with aggregation {self.aggregation!r}, "
+                f"which has no standard-deviation companion. Set it only on a variable aggregated with one of "
+                f"{sorted(_STANDARD_DEVIATION_AGGREGATION)}."
             )
 
 
@@ -567,13 +580,13 @@ STANDARD_DEVIATION_SUFFIX: str = "_Standard_Deviation"
 
 
 def with_standard_deviation_companions(specs: tuple[VariableSpec, ...]) -> tuple[VariableSpec, ...]:
-    """Return ``specs`` plus a standard-deviation companion for each continuous spec.
+    """Return ``specs`` plus a standard-deviation companion for each spec that asks for one.
 
-    For every mean-aggregated (continuous) variable in ``specs`` this appends a
+    For every variable in ``specs`` whose ``standard_deviation`` is true this appends a
     ``<name>_Standard_Deviation`` companion describing the spread of that
-    variable's values within the footprint. Categorical / mode-aggregated
-    variables are passed through unchanged (no companion), because a standard
-    deviation of a most-common category is not physically meaningful.
+    variable's values within the footprint. Every other variable is passed through
+    unchanged (no companion); a categorical / mode-aggregated variable never has one,
+    because a standard deviation of a most-common category is not physically meaningful.
 
     The companion is declared here so the reader ``VariableSpec`` tuple stays the
     single source of truth for the FMATCH product variables (the product
@@ -591,13 +604,13 @@ def with_standard_deviation_companions(specs: tuple[VariableSpec, ...]) -> tuple
     -------
     tuple[VariableSpec, ...]
         The original specs, each immediately followed by its standard-deviation
-        companion when the spec is mean-aggregated. Ordering is preserved so the
+        companion when the spec sets ``standard_deviation``. Ordering is preserved so the
         companion sits next to its parent in the product definition.
     """
     expanded: list[VariableSpec] = []
     for spec in specs:
         expanded.append(spec)
-        if spec.aggregation in _STANDARD_DEVIATION_AGGREGATION:
+        if spec.standard_deviation:
             # A standard deviation is always a non-negative real number, so it is
             # stored as float32 regardless of the parent's dtype and carries no
             # category count. The companion inherits the parent's ``modes``, so it

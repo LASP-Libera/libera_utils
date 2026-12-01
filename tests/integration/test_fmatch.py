@@ -134,11 +134,12 @@ def test_radiometer_timescale_run_writes_product_and_output_manifest(
         for name in L1B_PASSTHROUGH_VARIABLES:
             np.testing.assert_array_equal(product[name].values, l1b[name].values[on_earth])
 
-        # Aggregation ran on the listed granules: coverage and quality are set for every footprint, and the NISE
-        # granule, which spans both polar grids, reaches some of them.
+        # Aggregation ran on the listed granules: coverage and quality are set for every footprint, and in
+        # FMATCH-IMAGER, which reads NISE, the NISE granule, which spans both polar grids, reaches some of them.
         assert np.isfinite(product["PSF_Coverage_Fraction"].values).all()
         assert np.isfinite(product["Quality_Flag"].values).all()
-        assert np.isfinite(product["NISE_Open_Ocean"].values).any()
+        if "NISE" in ReaderRegistry.get_readers_for_mode(config.mode):
+            assert np.isfinite(product["NISE_Sea_Ice_Concentration"].values).any()
 
         # FMATCH-CAM carries the CF-CAM value of each footprint CF-CAM covers, and fill for the rest.
         if config.cloud_fraction_product_id is not None:

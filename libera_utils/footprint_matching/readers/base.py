@@ -483,8 +483,8 @@ class AncillaryReader(abc.ABC):
         (the smaller set actually read from the source file) and is composed of, in order:
 
         1. each read variable in ``VARIABLES``;
-        2. a ``<name>_Standard_Deviation`` companion for every *continuous*
-           (mean-aggregated) read variable, inserted right after its parent by
+        2. a ``<name>_Standard_Deviation`` companion for every read variable that sets
+           ``standard_deviation``, inserted right after its parent by
            :func:`~libera_utils.footprint_matching.types.with_standard_deviation_companions`;
         3. any reader-specific derived outputs declared in
            ``ADDITIONAL_PRODUCT_VARIABLES`` (e.g. IGBP ranked scenes).
@@ -496,7 +496,7 @@ class AncillaryReader(abc.ABC):
         """Return every stacked product variable this reader contributes.
 
         Each stack in ``PRODUCT_STACKS``, followed by a ``<name>_Standard_Deviation``
-        stack of its members' companions when its members are continuous. The stacked
+        stack of its members' companions when its members have them. The stacked
         members leave the product as separate variables; every other spec in
         ``product_variable_specs`` stays a 1-D product variable.
         """

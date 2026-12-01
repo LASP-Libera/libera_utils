@@ -106,77 +106,17 @@ variables:
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Standard deviation of cloud optical depth (RBSP CLDPIX), PSF-weighted over positive within-footprint values (NOAA20)
-  CLDPIX_Cloud_Water_Path:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Cloud water path (NOAA20)
-      units: "g/m^2"
-  CLDPIX_Cloud_Water_Path_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of cloud water path, PSF-weighted over within-footprint values (NOAA20)
-      units: "g/m^2"
-  CLDPIX_Cloud_Effective_Temperature:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Cloud effective temperature (NOAA20)
-      units: "K"
-  CLDPIX_Cloud_Effective_Temperature_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of cloud effective temperature, PSF-weighted over within-footprint values (NOAA20)
-      units: "K"
-  CLDPIX_Cloud_Effective_Height:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Cloud effective height (NOAA20)
-      units: "km"
-  CLDPIX_Cloud_Effective_Height_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of cloud effective height, PSF-weighted over within-footprint values (NOAA20)
-      units: "km"
-  CLDPIX_Cloud_Effective_Pressure:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Cloud effective pressure (NOAA20)
-      units: "hPa"
-  CLDPIX_Cloud_Effective_Pressure_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of cloud effective pressure, PSF-weighted over within-footprint values (NOAA20)
-      units: "hPa"
   CLDPIX_Cloud_Top_Height:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Cloud top height (NOAA20)
       units: "km"
-  CLDPIX_Cloud_Top_Height_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of cloud top height, PSF-weighted over within-footprint values (NOAA20)
-      units: "km"
   CLDPIX_Cloud_Particle_Radius:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Effective cloud particle radius blended (CLDPIX Cld_Radius) (NOAA20)
-      units: "um"
-  CLDPIX_Cloud_Particle_Radius_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of effective cloud particle radius blended (CLDPIX Cld_Radius), PSF-weighted over within-footprint values (NOAA20)
       units: "um"
   CLDPIX_Cloud_Particle_Phase:
     dtype: int16
@@ -221,23 +161,11 @@ variables:
     attributes:
       long_name: Air temperature at 2 m (ECMWF)
       units: "K"
-  ERA5_Surface_Temperature_2m_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of air temperature at 2 m, PSF-weighted over within-footprint values (ECMWF)
-      units: "K"
   ERA5_Surface_Dew_Point_Temperature_2m:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Dewpoint temperature at 2 m (ECMWF)
-      units: "K"
-  ERA5_Surface_Dew_Point_Temperature_2m_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of dewpoint temperature at 2 m, PSF-weighted over within-footprint values (ECMWF)
       units: "K"
   ERA5_Surface_Surface_Pressure:
     dtype: float32
@@ -245,34 +173,17 @@ variables:
     attributes:
       long_name: Surface pressure (ECMWF)
       units: "Pa"
-  ERA5_Surface_Surface_Pressure_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of surface pressure, PSF-weighted over within-footprint values (ECMWF)
-      units: "Pa"
   ERA5_Surface_Surface_Geopotential:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Surface geopotential (orography x standard gravity) (ECMWF)
       units: "m^2/s^2"
-  ERA5_Surface_Surface_Geopotential_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of surface geopotential (orography x standard gravity), PSF-weighted over within-footprint values (ECMWF)
-      units: "m^2/s^2"
   ERA5_Surface_Forecast_Albedo:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Forecast albedo (broadband surface albedo) (ECMWF)
-  ERA5_Surface_Forecast_Albedo_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of forecast albedo (broadband surface albedo), PSF-weighted over within-footprint values (ECMWF)
   # --- source reader: ERA5_Pressure (resolution 28.0 km) ---
   ERA5_Pressure_Temperature:
     dtype: float32
@@ -280,23 +191,11 @@ variables:
     attributes:
       long_name: Air temperature on ERA5 pressure levels (ECMWF)
       units: "K"
-  ERA5_Pressure_Temperature_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME", "PRESSURE_LEVEL"]
-    attributes:
-      long_name: Standard deviation of air temperature on ERA5 pressure levels, PSF-weighted over within-footprint values (ECMWF)
-      units: "K"
   ERA5_Pressure_Geopotential:
     dtype: float32
     dimensions: ["RADIOMETER_TIME", "PRESSURE_LEVEL"]
     attributes:
       long_name: Geopotential on ERA5 pressure levels (ECMWF)
-      units: "m^2/s^2"
-  ERA5_Pressure_Geopotential_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME", "PRESSURE_LEVEL"]
-    attributes:
-      long_name: Standard deviation of geopotential on ERA5 pressure levels, PSF-weighted over within-footprint values (ECMWF)
       units: "m^2/s^2"
   ERA5_Pressure_Ozone_Mass_Mixing_Ratio:
     dtype: float32
@@ -304,35 +203,17 @@ variables:
     attributes:
       long_name: Ozone mass mixing ratio on ERA5 pressure levels (ECMWF)
       units: "kg/kg"
-  ERA5_Pressure_Ozone_Mass_Mixing_Ratio_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME", "PRESSURE_LEVEL"]
-    attributes:
-      long_name: Standard deviation of ozone mass mixing ratio on ERA5 pressure levels, PSF-weighted over within-footprint values (ECMWF)
-      units: "kg/kg"
   ERA5_Pressure_Specific_Humidity:
     dtype: float32
     dimensions: ["RADIOMETER_TIME", "PRESSURE_LEVEL"]
     attributes:
       long_name: Specific humidity on ERA5 pressure levels (ECMWF)
       units: "kg/kg"
-  ERA5_Pressure_Specific_Humidity_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME", "PRESSURE_LEVEL"]
-    attributes:
-      long_name: Standard deviation of specific humidity on ERA5 pressure levels, PSF-weighted over within-footprint values (ECMWF)
-      units: "kg/kg"
   ERA5_Pressure_Relative_Humidity:
     dtype: float32
     dimensions: ["RADIOMETER_TIME", "PRESSURE_LEVEL"]
     attributes:
       long_name: Relative humidity on ERA5 pressure levels (ECMWF)
-      units: "percent"
-  ERA5_Pressure_Relative_Humidity_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME", "PRESSURE_LEVEL"]
-    attributes:
-      long_name: Standard deviation of relative humidity on ERA5 pressure levels, PSF-weighted over within-footprint values (ECMWF)
       units: "percent"
   # --- source reader: CERES_SSF (resolution 20.0 km) ---
   CERES_SSF_Clear_Coverage:
@@ -341,33 +222,16 @@ variables:
     attributes:
       long_name: Clear-sky areal coverage (NOAA20)
       units: "percent"
-  CERES_SSF_Clear_Coverage_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of clear-sky areal coverage, PSF-weighted over within-footprint values (NOAA20)
-      units: "percent"
   CERES_SSF_Cloud_Optical_Depth_Lower:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Cloud optical depth (CERES SSF imager lower layer) (NOAA20)
-  CERES_SSF_Cloud_Optical_Depth_Lower_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of cloud optical depth (CERES SSF imager lower layer), PSF-weighted over within-footprint values (NOAA20)
   CERES_SSF_Cloud_Water_Particle_Radius_Lower:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Effective cloud water particle radius at 3.7 um (CERES SSF lower layer) (NOAA20)
-      units: "um"
-  CERES_SSF_Cloud_Water_Particle_Radius_Lower_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of effective cloud water particle radius at 3.7 um (CERES SSF lower layer), PSF-weighted over within-footprint values (NOAA20)
       units: "um"
   CERES_SSF_Cloud_Ice_Particle_Radius_Lower:
     dtype: float32
@@ -375,41 +239,17 @@ variables:
     attributes:
       long_name: Effective cloud ice particle radius at 3.7 um (CERES SSF lower layer) (NOAA20)
       units: "um"
-  CERES_SSF_Cloud_Ice_Particle_Radius_Lower_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of effective cloud ice particle radius at 3.7 um (CERES SSF lower layer), PSF-weighted over within-footprint values (NOAA20)
-      units: "um"
   CERES_SSF_Cloud_Classification:
     dtype: int16
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       _FillValue: -1
       long_name: CERES cloud classification code (encoded) (NOAA20)
-  CERES_SSF_Shortwave_ADM_Type:
-    dtype: int16
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      _FillValue: -1
-      long_name: CERES shortwave ADM scene type (encoded) (NOAA20)
-  CERES_SSF_Longwave_ADM_Type:
-    dtype: int16
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      _FillValue: -1
-      long_name: CERES longwave ADM scene type (encoded) (NOAA20)
   CERES_SSF_Layer_Coverage_Lower:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Cloud layer areal coverage, lower layer (CERES SSF) (NOAA20)
-      units: "percent"
-  CERES_SSF_Layer_Coverage_Lower_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of cloud layer areal coverage, lower layer (CERES SSF), PSF-weighted over within-footprint values (NOAA20)
       units: "percent"
   CERES_SSF_Layer_Coverage_Upper:
     dtype: float32
@@ -417,23 +257,11 @@ variables:
     attributes:
       long_name: Cloud layer areal coverage, upper layer (CERES SSF) (NOAA20)
       units: "percent"
-  CERES_SSF_Layer_Coverage_Upper_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of cloud layer areal coverage, upper layer (CERES SSF), PSF-weighted over within-footprint values (NOAA20)
-      units: "percent"
   CERES_SSF_Cloud_Coverage_Multilayer_Lower:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Multilayer cloud areal coverage, lower layer (CERES SSF) (NOAA20)
-      units: "percent"
-  CERES_SSF_Cloud_Coverage_Multilayer_Lower_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of multilayer cloud areal coverage, lower layer (CERES SSF), PSF-weighted over within-footprint values (NOAA20)
       units: "percent"
   CERES_SSF_Cloud_Coverage_Multilayer_Upper:
     dtype: float32
@@ -453,23 +281,11 @@ variables:
     attributes:
       long_name: Mean cloud top pressure, lower layer (CERES SSF) (NOAA20)
       units: "hPa"
-  CERES_SSF_Cloud_Top_Pressure_Lower_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of mean cloud top pressure, lower layer (CERES SSF), PSF-weighted over within-footprint values (NOAA20)
-      units: "hPa"
   CERES_SSF_Cloud_Top_Pressure_Upper:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Mean cloud top pressure, upper layer (CERES SSF) (NOAA20)
-      units: "hPa"
-  CERES_SSF_Cloud_Top_Pressure_Upper_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of mean cloud top pressure, upper layer (CERES SSF), PSF-weighted over within-footprint values (NOAA20)
       units: "hPa"
   CERES_SSF_Cloud_Base_Pressure_Lower:
     dtype: float32
@@ -477,65 +293,32 @@ variables:
     attributes:
       long_name: Mean cloud base pressure, lower layer (CERES SSF) (NOAA20)
       units: "hPa"
-  CERES_SSF_Cloud_Base_Pressure_Lower_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of mean cloud base pressure, lower layer (CERES SSF), PSF-weighted over within-footprint values (NOAA20)
-      units: "hPa"
   CERES_SSF_Cloud_Base_Pressure_Upper:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Mean cloud base pressure, upper layer (CERES SSF) (NOAA20)
       units: "hPa"
-  CERES_SSF_Cloud_Base_Pressure_Upper_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of mean cloud base pressure, upper layer (CERES SSF), PSF-weighted over within-footprint values (NOAA20)
-      units: "hPa"
   CERES_SSF_Cloud_Particle_Phase_37um_Lower:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Mean cloud particle phase at 3.7 um, lower layer (CERES SSF) (NOAA20)
-  CERES_SSF_Cloud_Particle_Phase_37um_Lower_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of mean cloud particle phase at 3.7 um, lower layer (CERES SSF), PSF-weighted over within-footprint values (NOAA20)
   CERES_SSF_Cloud_Particle_Phase_37um_Upper:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Mean cloud particle phase at 3.7 um, upper layer (CERES SSF) (NOAA20)
-  CERES_SSF_Cloud_Particle_Phase_37um_Upper_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of mean cloud particle phase at 3.7 um, upper layer (CERES SSF), PSF-weighted over within-footprint values (NOAA20)
   CERES_SSF_Cloud_Optical_Depth_Upper:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Cloud optical depth, upper layer (CERES SSF) (NOAA20)
-  CERES_SSF_Cloud_Optical_Depth_Upper_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of cloud optical depth, upper layer (CERES SSF), PSF-weighted over within-footprint values (NOAA20)
   CERES_SSF_Cloud_Water_Particle_Radius_Upper:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Effective cloud water particle radius at 3.7 um, upper layer (CERES SSF) (NOAA20)
-      units: "um"
-  CERES_SSF_Cloud_Water_Particle_Radius_Upper_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of effective cloud water particle radius at 3.7 um, upper layer (CERES SSF), PSF-weighted over within-footprint values (NOAA20)
       units: "um"
   CERES_SSF_Cloud_Ice_Particle_Radius_Upper:
     dtype: float32
@@ -543,32 +326,16 @@ variables:
     attributes:
       long_name: Effective cloud ice particle radius at 3.7 um, upper layer (CERES SSF) (NOAA20)
       units: "um"
-  CERES_SSF_Cloud_Ice_Particle_Radius_Upper_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of effective cloud ice particle radius at 3.7 um, upper layer (CERES SSF), PSF-weighted over within-footprint values (NOAA20)
-      units: "um"
   CERES_SSF_Imager_Dark_Target_Land_055um_Corrected_Aerosol_Optical_Depth:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Imager Dark Target corrected aerosol optical depth over land at 0.55 um (CERES SSF) (NOAA20)
-  CERES_SSF_Imager_Dark_Target_Land_055um_Corrected_Aerosol_Optical_Depth_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of imager Dark Target corrected aerosol optical depth over land at 0.55 um (CERES SSF), PSF-weighted over within-footprint values (NOAA20)
   CERES_SSF_Imager_Deep_Blue_Ocean_055um_Aerosol_Optical_Depth:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Imager Deep Blue aerosol optical depth over ocean at 0.55 um (CERES SSF) (NOAA20)
-  CERES_SSF_Imager_Deep_Blue_Ocean_055um_Aerosol_Optical_Depth_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of imager Deep Blue aerosol optical depth over ocean at 0.55 um (CERES SSF), PSF-weighted over within-footprint values (NOAA20)
   CERES_SSF_Surface_Albedo:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
@@ -584,12 +351,6 @@ variables:
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: TOA incoming solar radiation (CERES SSF) (NOAA20)
-      units: "W m-2"
-  CERES_SSF_TOA_Incoming_Solar_Radiation_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of TOA incoming solar radiation (CERES SSF), PSF-weighted over within-footprint values (NOAA20)
       units: "W m-2"
   # --- source reader: IGBP (resolution 0.463 km) ---
   IGBP_Surface_Type:
@@ -622,51 +383,11 @@ variables:
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Sea ice concentration over the footprint (fraction) (AMSR2)
-  NISE_Sea_Ice_Concentration_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of sea ice concentration (fraction), PSF-weighted over within-footprint values (AMSR2)
   NISE_Snow_Free_Land:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
       long_name: Fraction of footprint covered by snow-free land (NISE code 0) (AMSR2)
-  NISE_Snow_Free_Land_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of fraction of footprint covered by snow-free land (NISE code 0), PSF-weighted over within-footprint values (AMSR2)
-  NISE_Permanent_Ice:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Fraction of footprint covered by permanent ice (NISE code 101) (AMSR2)
-  NISE_Permanent_Ice_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of fraction of footprint covered by permanent ice (NISE code 101), PSF-weighted over within-footprint values (AMSR2)
-  NISE_Snow_On_Land:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Fraction of footprint covered by snow on land (NISE codes 103-104) (AMSR2)
-  NISE_Snow_On_Land_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of fraction of footprint covered by snow on land (NISE codes 103-104), PSF-weighted over within-footprint values (AMSR2)
-  NISE_Open_Ocean:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Fraction of footprint covered by ocean (NISE code 255) (AMSR2)
-  NISE_Open_Ocean_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of fraction of footprint covered by ocean (NISE code 255), PSF-weighted over within-footprint values (AMSR2)
   # --- source reader: VIIRS_AOD (resolution 111.0 km) ---
   VIIRS_AOD_Optical_Depth_550:
     dtype: float32
@@ -702,132 +423,6 @@ variables:
     attributes:
       _FillValue: -1
       long_name: Third most common VIIRS Deep Blue aerosol type (land+ocean) in footprint (NOAA20)
-  # --- source reader: VIIRS_BRDF (resolution 5.6 km) ---
-  # BRDF (Bidirectional Reflectance Distribution Function): how surface reflectance
-  # varies with the Sun and view angles. VJ143C1 gives it as the weights of the
-  # RossThick-LiSparse (RTLS) kernel model, R = fiso + fvol * kvol + fgeo * kgeo:
-  # isotropic (fiso), volumetric (fvol) and geometric (fgeo), per broadband
-  # (shortwave/vis/nir), named VIIRS_BRDF_<Band>_<Param>. Source: VIIRS BRDF/Albedo
-  # (VNP43) User Guide.
-  VIIRS_BRDF_Shortwave_Fiso:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Shortwave BRDF isotropic kernel weight (NOAA20)
-  VIIRS_BRDF_Shortwave_Fiso_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of shortwave BRDF isotropic kernel weight, PSF-weighted over within-footprint values (NOAA20)
-  VIIRS_BRDF_Shortwave_Fvol:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Shortwave BRDF volumetric kernel weight (NOAA20)
-  VIIRS_BRDF_Shortwave_Fvol_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of shortwave BRDF volumetric kernel weight, PSF-weighted over within-footprint values (NOAA20)
-  VIIRS_BRDF_Shortwave_Fgeo:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Shortwave BRDF geometric kernel weight (NOAA20)
-  VIIRS_BRDF_Shortwave_Fgeo_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of shortwave BRDF geometric kernel weight, PSF-weighted over within-footprint values (NOAA20)
-  VIIRS_BRDF_VIS_Fiso:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Visible BRDF isotropic kernel weight (NOAA20)
-  VIIRS_BRDF_VIS_Fiso_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of visible BRDF isotropic kernel weight, PSF-weighted over within-footprint values (NOAA20)
-  VIIRS_BRDF_VIS_Fvol:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Visible BRDF volumetric kernel weight (NOAA20)
-  VIIRS_BRDF_VIS_Fvol_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of visible BRDF volumetric kernel weight, PSF-weighted over within-footprint values (NOAA20)
-  VIIRS_BRDF_VIS_Fgeo:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Visible BRDF geometric kernel weight (NOAA20)
-  VIIRS_BRDF_VIS_Fgeo_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of visible BRDF geometric kernel weight, PSF-weighted over within-footprint values (NOAA20)
-  VIIRS_BRDF_NIR_Fiso:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Near-infrared BRDF isotropic kernel weight (NOAA20)
-  VIIRS_BRDF_NIR_Fiso_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of near-infrared BRDF isotropic kernel weight, PSF-weighted over within-footprint values (NOAA20)
-  VIIRS_BRDF_NIR_Fvol:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Near-infrared BRDF volumetric kernel weight (NOAA20)
-  VIIRS_BRDF_NIR_Fvol_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of near-infrared BRDF volumetric kernel weight, PSF-weighted over within-footprint values (NOAA20)
-  VIIRS_BRDF_NIR_Fgeo:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Near-infrared BRDF geometric kernel weight (NOAA20)
-  VIIRS_BRDF_NIR_Fgeo_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of near-infrared BRDF geometric kernel weight, PSF-weighted over within-footprint values (NOAA20)
-  # --- source reader: VIIRS_CLDPROP_D3 (resolution 111.0 km) ---
-  # valid_min/valid_max are the CLDPROP_D3_VIIRS_NOAA20 Cloud_Optical_Thickness_Combined group's
-  #     valid_min/valid_max. A PSF-weighted mean of in-range cells stays in that range; the reader
-  #     masks only the source _FillValue and does not reject out-of-range cells.
-  VIIRS_CLDPROP_D3_Cloud_Optical_Thickness:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Cloud optical thickness for combined phase clouds (primary retrieval for cloudy scenes), daily L3 mean (NOAA20)
-      valid_min: 0.0
-      valid_max: 150.0
-  VIIRS_CLDPROP_D3_Cloud_Optical_Thickness_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of cloud optical thickness for combined phase clouds (primary retrieval for cloudy scenes), PSF-weighted over within-footprint daily L3 means (NOAA20)
-  VIIRS_CLDPROP_D3_Cloud_Top_Pressure:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Cloud top pressure (NOAA20)
-      units: "hPa"
-  VIIRS_CLDPROP_D3_Cloud_Top_Pressure_Standard_Deviation:
-    dtype: float32
-    dimensions: ["RADIOMETER_TIME"]
-    attributes:
-      long_name: Standard deviation of cloud top pressure, PSF-weighted over within-footprint values (NOAA20)
-      units: "hPa"
-
   # ---------------------------------------------------------------------------
   # Coverage / QA: computed here from the PSF bounding box and each source's coverage.
   # ---------------------------------------------------------------------------

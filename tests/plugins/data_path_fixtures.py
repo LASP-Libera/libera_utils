@@ -329,8 +329,6 @@ def fmatch_real_ancillary_granules(fmatch_real_data_path) -> dict[str, Path]:
         "IGBP": "MCD12Q1.A2024001.h21v07.061.2025205222320_subset.hdf",
         "NISE": "NISE_AMSR2_20260610_subset.HDFEOS",
         "VIIRS_AOD": "AERDB_D3_VIIRS_NOAA20.A2026270.021.2026274001051_subset.nc",
-        "VIIRS_BRDF": "VJ143C1.A2026153.002.2026161161054_subset.h5",
-        "VIIRS_CLDPROP_D3": "CLDPROP_D3_VIIRS_NOAA20.A2026147.011.2026151000710_subset.nc",
     }
     return {reader_key: fmatch_real_data_path / name for reader_key, name in names.items()}
 

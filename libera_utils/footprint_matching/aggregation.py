@@ -225,7 +225,7 @@ def _positive_std_from_partials(p: _WeightedPartials) -> dict[str, float]:
 def weighted_mean(values: np.ndarray, weights: np.ndarray, **_: Any) -> dict[str, float]:
     """PSF-weighted mean ``xbar = sum(w*x)/sum(w)`` (CERES ATBD Eq. 4.4-17).
 
-    Used for continuous surface variables (winds, BRDF kernels, cloud-top height...).
+    Used for continuous surface variables (winds, sea ice concentration, cloud-top height...).
     Returns ``{"mean": NaN}`` when no cell is usable.
     """
     return _mean_from_partials(_prepare(values, weights))
@@ -513,7 +513,7 @@ def _map_product_specs(reader_cls: type[AncillaryReader]) -> list[tuple[Variable
 
     A reader's *product* variables (``product_variable_specs()``) are a superset of
     the *read* variables (``VARIABLES``): each read variable, plus a
-    ``<name>_Standard_Deviation`` companion for continuous ones, plus reader-specific
+    ``<name>_Standard_Deviation`` companion for those that set ``standard_deviation``, plus reader-specific
     derived extras (IGBP's ranked scenes). All of those are computed from the *same*
     source data plane as their parent read variable, whose position on axis 0 of a
     multi-variable ``values`` array we need in order to pick out its row.

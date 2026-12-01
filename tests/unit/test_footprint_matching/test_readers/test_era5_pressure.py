@@ -22,7 +22,7 @@ from libera_utils.footprint_matching.readers.era5_pressure import (
     _ERA5_PRESSURE_LEVELS,
     ERA5PressureLevelReader,
 )
-from libera_utils.footprint_matching.types import STANDARD_DEVIATION_SUFFIX, BoundingBox
+from libera_utils.footprint_matching.types import BoundingBox
 from libera_utils.io.product_definition import LiberaDataProductDefinition, LiberaVariableDefinition
 from tests.plugins.footprint_matching_fixtures import (
     ERA5_FIXTURE_TIME,
@@ -92,20 +92,6 @@ class TestERA5PressureLevelProductDefinition:
         assert set(declared) == expected
         for var in declared.values():
             assert var.dimensions == ["RADIOMETER_TIME", "PRESSURE_LEVEL"]
-
-    def test_standard_deviations_share_units_with_their_means(self, definition):
-        """Each pressure-level standard deviation carries the units of its mean.
-
-        A spread is in the units of the quantity it spreads; a mismatch would tell a reader the spread of temperature
-        is, say, in percent.
-
-        Compares the ``units`` attribute of every ``*_Standard_Deviation`` stacked variable with its mean's.
-        """
-        prefix = f"{ERA5PressureLevelReader.READER_KEY}_"
-        for stack in ERA5PressureLevelReader.PRODUCT_STACKS:
-            mean = definition.variables[f"{prefix}{stack.name}"]
-            spread = definition.variables[f"{prefix}{stack.name}{STANDARD_DEVIATION_SUFFIX}"]
-            assert spread.attributes["units"] == mean.attributes["units"]
 
     def test_pressure_level_coordinate_is_declared_in_hpa(self, definition):
         """The definition declares a ``PRESSURE_LEVEL`` coordinate in hPa, the unit of ``_ERA5_PRESSURE_LEVELS``.

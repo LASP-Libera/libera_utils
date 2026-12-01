@@ -195,7 +195,7 @@ class TestCameraTimescaleInputs:
 class TestAncillaryInputsByReader:
     """Each active reader is given the manifest's granules of the product it reads."""
 
-    MODE = OperationalMode.CAM
+    MODE = OperationalMode.IMAGER_CAMTIME
 
     @pytest.fixture
     def files_by_product(self) -> dict[DataProductIdentifier, list[str]]:
@@ -227,9 +227,9 @@ class TestAncillaryInputsByReader:
         ]
 
     def test_product_no_active_reader_reads_is_not_used(self, files_by_product):
-        files_by_product[DataProductIdentifier.anc_ceres_noaa20_cldpix] = ["s3://bucket/cldpix.nc"]
+        files_by_product[DataProductIdentifier.anc_era5_pressure_level] = ["s3://bucket/era5_pressure.nc"]
 
-        assert "CLDPIX" not in ancillary_inputs_by_reader(files_by_product, self.MODE)
+        assert "ERA5_Pressure" not in ancillary_inputs_by_reader(files_by_product, self.MODE)
 
     def test_active_readers_without_granules_raise_naming_each_product(self, files_by_product):
         del files_by_product[DataProductIdentifier.anc_nsidc_ice_snow]
@@ -599,8 +599,6 @@ _WINDOWED_READERS = [
     "ERA5_Surface",
     "NISE",
     "VIIRS_AOD",
-    "VIIRS_BRDF",
-    "VIIRS_CLDPROP_D3",
 ]
 
 
@@ -668,13 +666,13 @@ class TestCheckAncillaryGranuleDates:
         check_ancillary_granule_dates({reader_key: [path]}, np.array([edge + _hours(offset_hours)]))
 
     def test_message_names_every_granule_outside_its_window(self, fmatch_real_ancillary_granules):
-        granules = {key: [fmatch_real_ancillary_granules[key]] for key in ("NISE", "VIIRS_BRDF", "VIIRS_AOD")}
+        granules = {key: [fmatch_real_ancillary_granules[key]] for key in ("NISE", "CERES_SSF", "VIIRS_AOD")}
 
-        # The NISE granule (2026-06-10) is within a day; VIIRS_BRDF (2026-06-02) and VIIRS_AOD (2026-09-27) are not.
+        # The NISE granule (2026-06-10) covers the footprints; CERES_SSF (2023-01-01) and VIIRS_AOD (2026-09-27) do not.
         with pytest.raises(FmatchInputError, match="^2 ancillary granule") as excinfo:
             check_ancillary_granule_dates(granules, self._day("2026-06-11"))
         message = str(excinfo.value)
-        assert f"VIIRS_BRDF: {fmatch_real_ancillary_granules['VIIRS_BRDF'].name}" in message
+        assert f"CERES_SSF: {fmatch_real_ancillary_granules['CERES_SSF'].name}" in message
         assert f"VIIRS_AOD: {fmatch_real_ancillary_granules['VIIRS_AOD'].name}" in message
         assert "NISE:" not in message
         assert "List in the input manifest's files granules" in message

@@ -33,8 +33,6 @@ FMATCH_STAGED_GRANULE_NAMES: dict[DataProductIdentifier, str] = {
     DataProductIdentifier.anc_modis_igbp: "MODIS-IGBP_061_20250724_R20261020T120000000000.zip",
     DataProductIdentifier.anc_nsidc_ice_snow: "NISE_AMSR2_20260610.HDFEOS",
     DataProductIdentifier.anc_viirs_noaa20_aod: "AERDB_D3_VIIRS_NOAA20.A2026270.021.2026274001051.nc",
-    DataProductIdentifier.anc_viirs_noaa20_brdf: "VJ143C1.A2026153.002.2026161161054.h5",
-    DataProductIdentifier.anc_viirs_noaa20_cloud_properties: "CLDPROP_D3_VIIRS_NOAA20.A2026147.011.2026151000710.nc",
 }
 FMATCH_STAGED_IGBP_TILE_NAME = "MCD12Q1.A2024001.h21v07.061.2025205222320.hdf"
 

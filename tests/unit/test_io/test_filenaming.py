@@ -1332,24 +1332,6 @@ ANCILLARY_SAMPLES = [
         id="aod",
     ),
     pytest.param(
-        "CLDPROP_D3_VIIRS_NOAA20.A2026147.011.2026151000710_subset.nc",
-        filenaming.ModisViirsDailyFilename,
-        DataProductIdentifier.anc_viirs_noaa20_cloud_properties,
-        "011",
-        dt.date(2026, 5, 27),
-        "VIIRS-NOAA20-CLOUD-PROPERTIES/2026/05/27",
-        id="cloud-properties",
-    ),
-    pytest.param(
-        "VJ143C1.A2026153.002.2026161161054_subset.h5",
-        filenaming.ModisViirsDailyFilename,
-        DataProductIdentifier.anc_viirs_noaa20_brdf,
-        "002",
-        dt.date(2026, 6, 2),
-        "VIIRS-NOAA20-BRDF/2026/06/02",
-        id="brdf",
-    ),
-    pytest.param(
         "IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops_subset.h5",
         filenaming.ViirsSdrFilename,
         DataProductIdentifier.anc_viirs_noaa20_m4_sdr,
@@ -1375,6 +1357,29 @@ ANCILLARY_SAMPLES = [
         dt.date(2026, 6, 10),
         "NSIDC-ICE-SNOW/2026/06/10",
         id="nise",
+    ),
+]
+
+# Upstream names of ancillary products with no sample in tests/test_data/footprint_matching, with what each parses to,
+# as in ANCILLARY_SAMPLES.
+ANCILLARY_UPSTREAM_NAMES = [
+    pytest.param(
+        "CLDPROP_D3_VIIRS_NOAA20.A2026147.011.2026151000710.nc",
+        filenaming.ModisViirsDailyFilename,
+        DataProductIdentifier.anc_viirs_noaa20_cloud_properties,
+        "011",
+        dt.date(2026, 5, 27),
+        "VIIRS-NOAA20-CLOUD-PROPERTIES/2026/05/27",
+        id="cloud-properties",
+    ),
+    pytest.param(
+        "VJ143C1.A2026153.002.2026161161054.h5",
+        filenaming.ModisViirsDailyFilename,
+        DataProductIdentifier.anc_viirs_noaa20_brdf,
+        "002",
+        dt.date(2026, 6, 2),
+        "VIIRS-NOAA20-BRDF/2026/06/02",
+        id="brdf",
     ),
 ]
 
@@ -1416,12 +1421,25 @@ def test_ancillary_sample_upstream_names_parse(
     """Each sample's upstream name resolves to its one class, product, version, date and archive prefix."""
     sample_path = fmatch_real_data_path / sample
     assert sample_path.exists()
-    upstream_path = sample_path.with_name(sample.replace("_subset", ""))
+    _assert_upstream_name_parses(
+        sample.replace("_subset", ""), filename_class, product, version, applicable_date, archive_prefix
+    )
 
-    fn = filenaming.AbstractValidFilename.from_file_path(upstream_path)
+
+@pytest.mark.parametrize(
+    ("name", "filename_class", "product", "version", "applicable_date", "archive_prefix"), ANCILLARY_UPSTREAM_NAMES
+)
+def test_ancillary_upstream_names_parse(name, filename_class, product, version, applicable_date, archive_prefix):
+    """Each upstream name with no sample resolves to its one class, product, version, date and archive prefix."""
+    _assert_upstream_name_parses(name, filename_class, product, version, applicable_date, archive_prefix)
+
+
+def _assert_upstream_name_parses(name, filename_class, product, version, applicable_date, archive_prefix):
+    """Assert the upstream name parses to exactly the given class, product, version, date and archive prefix."""
+    fn = filenaming.AbstractValidFilename.from_file_path(Path(name))
 
     assert type(fn) is filename_class
-    assert _accepting_classes(upstream_path.name) == [filename_class]
+    assert _accepting_classes(name) == [filename_class]
     assert fn.data_product_id is product
     assert fn.filename_parts.version == version
     assert getattr(fn, "applicable_date", None) == applicable_date

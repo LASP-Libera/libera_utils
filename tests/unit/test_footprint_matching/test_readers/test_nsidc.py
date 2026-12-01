@@ -36,9 +36,6 @@ _T = np.datetime64("2026-01-01T00:00:00", "ns")
 _EXPECTED_VARIABLES = (
     "Sea_Ice_Concentration",
     "Snow_Free_Land",
-    "Permanent_Ice",
-    "Snow_On_Land",
-    "Open_Ocean",
 )
 
 
@@ -170,7 +167,7 @@ class TestNISEReaderSamples:
     def test_returns_value_rows_and_1d_coords(self, nise_reader_factory):
         """``NISEReader.samples_in`` returns a ``SampleSet`` of float32 value rows per variable and 1-D coordinates.
 
-        Downstream weighting expects this layout: a ``(5, n_pixels)`` value array matched to flat per-pixel coordinates,
+        Downstream weighting expects this layout: a ``(2, n_pixels)`` value array matched to flat per-pixel coordinates,
         tagged with the reader's key and no timestamp source, as for any surface product.
 
         A 4 x 4 Northern grid of code 50 is queried over its whole extent, and the result's type, ``source``,
@@ -189,28 +186,26 @@ class TestNISEReaderSamples:
 class TestNISEExtentToCategoryMasks:
     # Every Extent code group (the granule's data_grid_key, reproduced in the nsidc module docstring), in one row.
     _CODES = (0, 1, 50, 100, 101, 102, 103, 104, 105, 251, 252, 253, 255)
-    # One column per code: sea ice concentration, snow-free land, permanent ice, snow on land, open ocean.
+    # One row per layer (sea ice concentration, snow-free land), one column per code.
     _EXPECTED = np.array(
         [
             [0.0, 0.01, 0.5, 1.0, 0.0, np.nan, 0.0, 0.0, np.nan, np.nan, np.nan, np.nan, 0.0],
             [1.0, 0.0, 0.0, 0.0, 0.0, np.nan, 0.0, 0.0, np.nan, np.nan, np.nan, np.nan, 0.0],
-            [0.0, 0.0, 0.0, 0.0, 1.0, np.nan, 0.0, 0.0, np.nan, np.nan, np.nan, np.nan, 0.0],
-            [0.0, 0.0, 0.0, 0.0, 0.0, np.nan, 1.0, 1.0, np.nan, np.nan, np.nan, np.nan, 0.0],
-            [0.0, 0.0, 0.0, 0.0, 0.0, np.nan, 0.0, 0.0, np.nan, np.nan, np.nan, np.nan, 1.0],
         ]
     )
 
     def test_each_code_sets_exactly_its_layers(self):
-        """``_extent_to_category_masks`` splits every Extent code group into its five float32 layers and nothing else.
+        """``_extent_to_category_masks`` splits every Extent code group into its two float32 layers and nothing else.
 
-        Codes 1-100 are percent sea ice concentration, scaled to a fraction; 0, 101, 103/104 and 255 each set their own
-        0/1 indicator (snow-free land, permanent ice, snow on land, open ocean) and leave every other layer 0, so a
-        pixel is counted in one class only; and the unused codes 102 and 105-251 and the 252/253 quality flags are NaN
-        in every layer, so the weigher counts them as missing rather than pulling every class fraction toward zero. A
-        code routed to the wrong layer would misreport the surface under every footprint containing it.
+        Codes 1-100 are percent sea ice concentration, scaled to a fraction, and code 0 sets the snow-free land 0/1
+        indicator; permanent ice (101), snow on land (103/104) and ocean (255) are valid 0.0 samples in both layers, so
+        they count toward a footprint's coverage and lower both fractions; and the unused codes 102 and 105-251 and the
+        252/253 quality flags are NaN in both layers, so the weigher counts them as missing rather than pulling every
+        class fraction toward zero. A code routed to the wrong layer would misreport the surface under every footprint
+        containing it.
 
         Splits one row holding a code from each group, including both ends of the concentration and unused ranges, and
-        compares the float32 ``(5, 1, 13)`` stack with the expected table, NaN for NaN.
+        compares the float32 ``(2, 1, 13)`` stack with the expected table, NaN for NaN.
         """
         masks = NISEReader([UNREAD_GRANULE])._extent_to_category_masks(np.array([self._CODES], dtype=np.uint8))
         assert masks.dtype == np.float32
@@ -316,7 +311,7 @@ class TestNISEReaderBothHemispheres:
         footprints without data.
 
         A granule with code 50 in both 4 x 4 grids is loaded; the cloud must hold latitudes on both sides of the
-        equator, 32 points and a ``(5, 32)`` value array.
+        equator, 32 points and a ``(2, 32)`` value array.
         """
         monkeypatch.setattr(NISEReader, "_HEMISPHERES", (_TEST_HEMI_NORTH, _TEST_HEMI_SOUTH))
         points = NISEReader([nise_granule_factory(north=_filled(50), south=_filled(50))])._load_native()
@@ -428,12 +423,13 @@ class TestNISEReaderRealSubset:
         would put the wrong class at a recognizable location.
 
         Boxes at the South Pole, 85 degrees north on the prime meridian and near Boulder, Colorado must return permanent
-        ice, 0.93 sea ice concentration and snow-free land respectively; the expected values are the source granule's
-        own.
+        ice (a valid sample of neither class), 0.93 sea ice concentration and snow-free land respectively; the expected
+        values are the source granule's own.
         """
         layer = {name: _layer_index(name) for name in _EXPECTED_VARIABLES}
         south_pole = reader.samples_in(BoundingBox(-90.0, -89.5, -180.0, 180.0), self._TIME).values
-        assert np.all(south_pole[layer["Permanent_Ice"]] == 1.0)
+        assert south_pole.size > 0
+        assert np.all(south_pole == 0.0)
         arctic = reader.samples_in(BoundingBox(84.9, 85.1, -0.3, 0.3), self._TIME).values
         assert np.allclose(arctic[layer["Sea_Ice_Concentration"]], 0.93)
         boulder = reader.samples_in(BoundingBox(39.9, 40.1, -105.3, -104.7), self._TIME).values

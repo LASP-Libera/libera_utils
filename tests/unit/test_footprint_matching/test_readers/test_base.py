@@ -1026,7 +1026,14 @@ class TestRegistrationValidation:
 
 
 def _level_spec(name: str, aggregation: str = "weighted_mean") -> VariableSpec:
-    return VariableSpec(name=name, dtype="float32", aggregation=aggregation, modes=frozenset({OperationalMode.CAM}))
+    """A FMATCH-CAM spec; a weighted-mean one carries a standard deviation."""
+    return VariableSpec(
+        name=name,
+        dtype="float32",
+        aggregation=aggregation,
+        modes=frozenset({OperationalMode.CAM}),
+        standard_deviation=aggregation == "weighted_mean",
+    )
 
 
 def _stack(name: str, members: tuple[str, ...]) -> ProductStack:
@@ -1041,7 +1048,11 @@ _STACKED_SPECS = (
     _level_spec("c_1", "weighted_mode"),
     _level_spec("u"),
     VariableSpec(
-        name="t_imager", dtype="float32", aggregation="weighted_mean", modes=frozenset({OperationalMode.IMAGER})
+        name="t_imager",
+        dtype="float32",
+        aggregation="weighted_mean",
+        modes=frozenset({OperationalMode.IMAGER}),
+        standard_deviation=True,
     ),
 )
 
@@ -1082,10 +1093,10 @@ class _CategoricalStack(StaticReader):
 
 class TestProductStacks:
     def test_continuous_stack_gains_standard_deviation_stack(self):
-        """``product_stacks`` follows a stack of continuous specs with a stack of their standard-deviation companions.
+        """``product_stacks`` follows a stack of specs that carry a standard deviation with a stack of the companions.
 
-        Every continuous product variable reports its within-footprint spread, so a stacked variable needs a stacked
-        companion along the same dimension, or the spread of each level would be dropped from the product.
+        A stacked variable whose members report their within-footprint spread needs a stacked companion along the
+        same dimension, or the spread of each level would be dropped from the product.
 
         A reader stacking ``t_1``/``t_2`` must return the declared stack, then ``t_Standard_Deviation`` over
         ``t_1_Standard_Deviation``/``t_2_Standard_Deviation`` with the same dimension and coordinate values.
@@ -1191,15 +1202,26 @@ class TestLoadedShapeValidation:
 
 
 class TestProductVariableSpecs:
-    def test_continuous_variables_get_a_standard_deviation_companion(self):
-        """``product_variable_specs`` adds a ``_Standard_Deviation`` companion after each continuous variable only.
+    def test_variables_setting_standard_deviation_get_a_companion(self):
+        """``product_variable_specs`` adds a ``_Standard_Deviation`` companion after each variable that asks for one.
 
-        A continuous field also reports its spread within the footprint, while a standard deviation of a most-common
-        category is not physically meaningful; the derived ``ADDITIONAL_PRODUCT_VARIABLES`` follow the read ones.
+        A continuous field reports its spread within the footprint only where its spec sets ``standard_deviation``;
+        the derived ``ADDITIONAL_PRODUCT_VARIABLES`` follow the read ones.
 
-        A reader declaring a mean-aggregated and a mode-aggregated variable plus one additional variable must report,
-        in order, the mean variable, its companion, the mode variable, and the additional one.
+        A reader declaring a mean-aggregated variable with the flag, one without it and a mode-aggregated variable,
+        plus one additional variable, must report, in order, the flagged variable, its companion, the unflagged one,
+        the mode variable, and the additional one.
         """
+        flagged = VariableSpec(
+            name="v",
+            dtype="float32",
+            aggregation="weighted_mean",
+            modes=frozenset({OperationalMode.CAM}),
+            standard_deviation=True,
+        )
+        unflagged = VariableSpec(
+            name="w", dtype="float32", aggregation="weighted_mean", modes=frozenset({OperationalMode.CAM})
+        )
         categorical = VariableSpec(
             name="c", dtype="int16", aggregation="weighted_mode", modes=frozenset({OperationalMode.CAM}), n_categories=4
         )
@@ -1214,11 +1236,11 @@ class TestProductVariableSpecs:
         class _Companions(_GridReader):
             READER_KEY = "_base_test_companions"
             PRODUCT_ID = DataProductIdentifier.anc_era5_single_level
-            VARIABLES = (_SPEC, categorical)
+            VARIABLES = (flagged, unflagged, categorical)
             ADDITIONAL_PRODUCT_VARIABLES = (ranked,)
 
         names = [spec.name for spec in _Companions.product_variable_specs()]
-        assert names == ["v", "v_Standard_Deviation", "c", "c_primary"]
+        assert names == ["v", "v_Standard_Deviation", "w", "c", "c_primary"]
 
 
 class TestFilePaths:

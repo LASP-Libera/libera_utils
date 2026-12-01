@@ -58,6 +58,9 @@ _ERA5_SURFACE_VARIABLES: tuple[tuple[str, str], ...] = (
     ("Forecast_Albedo", "fal"),
 )
 
+# The output variables whose standard deviation the products also carry.
+_STANDARD_DEVIATION_VARIABLES: frozenset[str] = frozenset({"Wind_U10", "Wind_V10"})
+
 
 class ERA5ReaderBase(SteppedGridReader, abc.ABC):
     """Shared machinery for the ERA5 reader family (single-level and pressure-level).
@@ -234,7 +237,8 @@ class ERA5SurfaceReader(ERA5ReaderBase):
         28 km (the 0.25 degree ERA5 grid spacing at the equator).
     VARIABLES : tuple[VariableSpec, ...]
         Seven continuous float32 variables, carried by FMATCH-IMAGER and
-        FMATCH-IMAGER-CAMTIME.
+        FMATCH-IMAGER-CAMTIME; the two 10 m wind components also carry their standard
+        deviation.
 
     Parameters
     ----------
@@ -259,6 +263,7 @@ class ERA5SurfaceReader(ERA5ReaderBase):
             aggregation="weighted_mean",
             modes=_MODES,
             n_categories=None,
+            standard_deviation=name in _STANDARD_DEVIATION_VARIABLES,
         )
         for name, _ in _ERA5_SURFACE_VARIABLES
     )

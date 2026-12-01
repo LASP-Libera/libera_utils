@@ -55,7 +55,13 @@ class _PixelReader(StaticReader):
     RESOLUTION_KM = 1.0
     TIME_MATCH = TimeMatch.DAILY
     VARIABLES = (
-        VariableSpec(name="texture", dtype="float32", aggregation="weighted_mean", modes=frozenset(OperationalMode)),
+        VariableSpec(
+            name="texture",
+            dtype="float32",
+            aggregation="weighted_mean",
+            modes=frozenset(OperationalMode),
+            standard_deviation=True,
+        ),
         VariableSpec(
             name="scene", dtype="int16", aggregation="weighted_mode", modes=frozenset(OperationalMode), n_categories=20
         ),

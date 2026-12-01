@@ -398,8 +398,8 @@ def aggregate_external_variables(
     std / ranked scene) to collapse the samples to a single value per footprint. No
     sample is averaged, binned or interpolated before the weigher sees it. The active
     reader set - and therefore the keys of the returned dict - grows with the mode's
-    latency (e.g. CAM has ERA5_Surface, IGBP, NISE, VIIRS_BRDF, VIIRS_CLDPROP_D3; IMAGER
-    additionally has ERA5_Pressure, VIIRS_AOD, and the CERES SSF and RBSP CLDPIX fields).
+    latency (e.g. CAM has IGBP; IMAGER additionally has ERA5_Surface, ERA5_Pressure, NISE,
+    VIIRS_AOD, and the CERES SSF and RBSP CLDPIX fields).
     Per-spec gating also applies (see below).
 
     Every output variable is named ``<READER_KEY>_<spec_name>`` (e.g.

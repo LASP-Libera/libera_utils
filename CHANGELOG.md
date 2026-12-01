@@ -24,6 +24,7 @@ uses them yet, so this is a minor release that existing `5.x` dependency specifi
 
 - Every `AncillaryReader` sets `PRODUCT_ID`, the `DataLevel.ANC` product it reads; a reader without one raises `TypeError` when defined. (#92)
 - `AncillaryReader.granule_span(path)` is public (was `PassReader._granule_span`), and `GRANULE_DATE_WINDOW` is a class attribute, one day by default and `None` for IGBP. A reader with a window and no `granule_span` raises `TypeError` when defined. (#92)
+- A reader variable carries a `_Standard_Deviation` companion only when its `VariableSpec` sets the new `standard_deviation` flag (default `False`), not for every `weighted_mean` or `weighted_log_mean` variable; setting it on any other aggregation raises `ValueError`. (#92)
 - `FMATCH_WORKERS` defaults to `"auto"`, sizing the aggregation pool from the available CPUs and memory (`FMATCH_WORKER_MEMORY_BYTES`). (#92)
 - The footprint reader `FLASHFluxReader` (module `readers.flashflux`) is `CERESSSFReader` (module `readers.ceres_ssf`), registry key `CERES_SSF` (was `FLASHFlux`), since the granules it reads are CERES SSF (`CER_SSF_NOAA20-FM6-VIIRS_...`). The FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME `FLASHFlux_*` variables are `CERES_SSF_*`. (#92)
 - `CERESSSFReader` reads the CERES SSF Edition1C layout: cloud-layer fields from `Cloudy_Footprint_Area`, TOA insolation and `Surface_Albedo` (`broadband_surface_albedo`) from `TOA_and_Surface_Fluxes`, and the lower/upper layer and multilayer coverages from the `Conditions` and `MultiCld` entries. It raises `ValueError` on a granule in another layout, such as the Edition 5 development (`alpha4`) layout it read before. (#92)
@@ -32,6 +33,10 @@ uses them yet, so this is a minor release that existing `5.x` dependency specifi
 
 - The FMATCH variables with no source in CERES SSF Edition1C, each with its `_Standard_Deviation` companion: `Aerosol_Optical_Depth` from FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME, and `Match_AOT` and `Aerosol_Type_Percentage_Type0`–`Type6` from FMATCH-IMAGER. (#92)
 - The footprint-matching demonstration notebooks, `notebooks/01_geometry_psf.ipynb` through `09_runners.ipynb`. (#92)
+- The VIIRS daily L3 cloud properties reader, `VIIRSCldpropD3Reader` (module `readers.viirs`, key `VIIRS_CLDPROP_D3`), and its `VIIRS_CLDPROP_D3_*` variables from all four FMATCH products; the VIIRS BRDF reader, `VIIRSBRDFReader` (module `readers.brdf`, key `VIIRS_BRDF`), and its `VIIRS_BRDF_*` variables from FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME; and `readers._hdf5_io`, which only the BRDF reader used. The `DataProductIdentifier` members and filename classes of both products stay. (#92)
+- From FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME: `CLDPIX_Cloud_Water_Path`, `CLDPIX_Cloud_Effective_Temperature`, `CLDPIX_Cloud_Effective_Height` and `CLDPIX_Cloud_Effective_Pressure`; `CERES_SSF_Shortwave_ADM_Type` and `CERES_SSF_Longwave_ADM_Type`; and `NISE_Permanent_Ice`, `NISE_Snow_On_Land` and `NISE_Open_Ocean`. The NISE reader serves `Sea_Ice_Concentration` and `Snow_Free_Land` alone, and an ocean, permanent-ice or snow-on-land pixel counts as 0 in both. (#92)
+- Every NISE variable from FMATCH-CAM and FMATCH-CAM-CAMTIME: the NISE reader feeds the IMAGER products only, so the CAM products read IGBP alone. (#92)
+- Every `_Standard_Deviation` variable except `ERA5_Surface_Wind_U10_Standard_Deviation`, `ERA5_Surface_Wind_V10_Standard_Deviation`, `CERES_SSF_Cloud_Coverage_Multilayer_Upper_Standard_Deviation`, `CERES_SSF_Surface_Albedo_Standard_Deviation`, `CLDPIX_Cloud_Optical_Depth_Standard_Deviation` and `VIIRS_AOD_Optical_Depth_550_Standard_Deviation`, the ERA5 pressure-level ones included. (#92)
 
 ## [5.28.0] - 2026-11-19
 

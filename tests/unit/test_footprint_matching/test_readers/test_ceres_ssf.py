@@ -40,16 +40,14 @@ def _ramp(start: float, step: float) -> list[float]:
 
 
 # The five clustered footprints' values for every field, sorted, from the fixture defaults: a layered field's upper
-# layer differs from its lower one, and each coverage field's lower and upper entries differ from its other two. Two
-# of the five shortwave ADM codes are the int16 fill.
+# layer differs from its lower one, and each coverage field's lower and upper entries differ from its other two. One
+# of the five cloud classification codes is the int16 fill.
 _CLUSTER_VALUES = {
     "Clear_Coverage": _ramp(10.0, 10.0),
     "Cloud_Optical_Depth_Lower": [1.0, 2.0, 4.0, 8.0, 16.0],
     "Cloud_Water_Particle_Radius_Lower": _ramp(5.0, 1.0),
     "Cloud_Ice_Particle_Radius_Lower": _ramp(20.0, 5.0),
-    "Cloud_Classification": [1001.0, 1001.0, 1001.0, 1001.0, 1191.0],
-    "Shortwave_ADM_Type": [50.0, 50.0, 50.0],
-    "Longwave_ADM_Type": [50.0] * 5,
+    "Cloud_Classification": [1001.0, 1001.0, 1001.0, 1191.0],
     "Layer_Coverage_Lower": _ramp(10.0, 5.0),
     "Layer_Coverage_Upper": _ramp(15.0, 5.0),
     "Cloud_Coverage_Multilayer_Lower": _ramp(5.0, 3.0),
@@ -99,7 +97,7 @@ class TestCERESSSFReaderSamples:
         serves the wrong footprint, and a fill left as a number votes in the mode of a code field.
 
         Reads the default fixture over the cluster box once and asserts, for every variable, that its sorted finite
-        values equal the fixture's (``_CLUSTER_VALUES``): the shortwave ADM row keeps three of its five codes.
+        values equal the fixture's (``_CLUSTER_VALUES``): the cloud classification row keeps four of its five codes.
         """
         data = _values(CERESSSFReader([ceres_ssf_file_factory()]))
         assert set(_CLUSTER_VALUES) == {v.name for v in CERESSSFReader.VARIABLES}
@@ -249,11 +247,12 @@ class TestCERESSSFReaderLayoutChecks:
         A granule in another layout should fail with a message saying what is missing and what to do, rather than an
         opaque ``KeyError`` from inside the netCDF library.
 
-        Builds the fixture without ``Scene_Type/shortwave_adm_type`` and asserts a ``ValueError`` naming it and
-        ``Edition1C``.
+        Builds the fixture without ``TOA_and_Surface_Fluxes/toa_incoming_solar_radiation`` and asserts a
+        ``ValueError`` naming it and ``Edition1C``.
         """
-        path = ceres_ssf_file_factory(omit_variables=(("Scene_Type", "shortwave_adm_type"),))
-        with pytest.raises(ValueError, match=r"no variable Scene_Type/shortwave_adm_type .*'Edition1C'"):
+        path = ceres_ssf_file_factory(omit_variables=(("TOA_and_Surface_Fluxes", "toa_incoming_solar_radiation"),))
+        missing = "TOA_and_Surface_Fluxes/toa_incoming_solar_radiation"
+        with pytest.raises(ValueError, match=rf"no variable {missing} .*'Edition1C'"):
             CERESSSFReader([path]).samples_in(_BBOX, _T)
 
     def test_missing_group_raises(self, ceres_ssf_file_factory):

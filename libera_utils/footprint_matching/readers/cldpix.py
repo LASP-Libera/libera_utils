@@ -39,10 +39,10 @@ query from that index.
 
 Variable set
 ------------
-The CLDPIX cloud properties: seven continuous cloud properties (optical depth, water
-path, effective temperature, height and pressure, top height and particle radius) and
-two mode-aggregated categories (particle phase and cloud mask). All are carried by
-FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME, the products CLDPIX feeds.
+The CLDPIX cloud properties: three continuous cloud properties (optical depth, top
+height and particle radius), of which the optical depth also carries its standard
+deviation, and two mode-aggregated categories (particle phase and cloud mask). All are
+carried by FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME, the products CLDPIX feeds.
 
 Surface-type variables (``IGBP_Ecosystem``, ``Snow_Map_Value``, ``Ice_Map_Value``)
 are intentionally NOT extracted here. The pipeline uses the dedicated
@@ -189,21 +189,20 @@ class _CLDPIXField(NamedTuple):
         PSF aggregation strategy for the emitted spec.
     n_categories : int or None
         Category count for categorical variables; ``None`` for continuous.
+    standard_deviation : bool
+        Whether the product also carries the field's ``_Standard_Deviation`` companion.
     """
 
     out_name: str
     var: str
     aggregation: str
     n_categories: int | None
+    standard_deviation: bool = False
 
 
 _CLDPIX_FIELDS: tuple[_CLDPIXField, ...] = (
     # --- continuous cloud properties ---
-    _CLDPIXField("Cloud_Optical_Depth", "Eff_Cld_Optical_Depth", "weighted_log_mean", None),
-    _CLDPIXField("Cloud_Water_Path", "Cld_Water_Path", "weighted_mean", None),
-    _CLDPIXField("Cloud_Effective_Temperature", "Eff_Cld_Temp", "weighted_mean", None),
-    _CLDPIXField("Cloud_Effective_Height", "Eff_Cld_Height", "weighted_mean", None),
-    _CLDPIXField("Cloud_Effective_Pressure", "Eff_Cld_Pressure", "weighted_mean", None),
+    _CLDPIXField("Cloud_Optical_Depth", "Eff_Cld_Optical_Depth", "weighted_log_mean", None, standard_deviation=True),
     _CLDPIXField("Cloud_Top_Height", "Top_Cld_Height", "weighted_mean", None),
     # Effective cloud particle radius (μm). Cld_Radius is the combined
     # (water+ice blended) effective radius produced by the CERES cloud
@@ -263,6 +262,7 @@ class CLDPIXReader(PassReader):
             aggregation=f.aggregation,
             modes=_MODES,
             n_categories=f.n_categories,
+            standard_deviation=f.standard_deviation,
         )
         for f in _CLDPIX_FIELDS
     )
@@ -321,9 +321,10 @@ class CLDPIXReader(PassReader):
         """
         with netCDF4.Dataset(str(path), "r") as ds:
             # Mask with apply_fill_and_valid_range rather than netCDF4's automatic
-            # masking: Eff_Cld_Pressure stores its valid_range descending ([1100, 10]),
-            # which netCDF4 reads as [valid_min, valid_max] and so masks every value.
-            # The helper accepts either order.
+            # masking: CERES products can store a valid_range descending (CLDPIX's
+            # Eff_Cld_Pressure is [1100, 10]), which netCDF4 reads as
+            # [valid_min, valid_max] and so masks every value. The helper accepts
+            # either order.
             ds.set_auto_mask(False)
 
             # 2-D geolocation -> flatten to point lists. ``Latitude`` is colatitude

@@ -7,8 +7,7 @@ Data source: Deep Blue single-sensor daily Level-3 aerosol product
 - Spatial resolution: 1° × 1° (~111 km at equator)
 - Grid: 360 × 180 regular lat/lon (global), latitude ASCENDING (−89.5 → 89.5),
   longitude −179.5 → 179.5. Variables are stored in (Latitude, Longitude)
-  dimension order, so — unlike the VIIRS CLDPROP_D3 cloud product — **no
-  transpose is required**.
+  dimension order, so **no transpose is required**.
 - Temporal resolution: Daily composites
 
 What this reader exposes
@@ -17,7 +16,7 @@ FMATCH-IMAGER carries both **AOD** and **aerosol type**. The single-sensor Deep
 Blue granule carries both, so this one reader serves both:
 
 1. ``Optical_Depth_550`` — the daily-mean NOAA-20 VIIRS Deep Blue AOD at 550 nm over land
-   and ocean (continuous, ``weighted_mean``).
+   and ocean (continuous, ``weighted_mean``), with its standard deviation.
 2. ``Aerosol_Type`` — the modal aerosol type over land and ocean (categorical,
    8 classes, ``weighted_mode``), plus three ranked companions
    (``Aerosol_Type_Primary/Secondary/Tertiary``) declared in
@@ -143,6 +142,7 @@ class VIIRSAODReader(StaticReader):
             aggregation="weighted_mean",
             modes=_MODES,
             n_categories=None,
+            standard_deviation=True,
         ),
         VariableSpec(
             name="Aerosol_Type",

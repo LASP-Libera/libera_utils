@@ -46,8 +46,6 @@ PRODUCTION_READER_KEYS = frozenset(
         "ERA5_Pressure",
         "IGBP",
         "NISE",
-        "VIIRS_BRDF",
-        "VIIRS_CLDPROP_D3",
         "CERES_SSF",
         "CLDPIX",
         "VIIRS_AOD",
@@ -143,7 +141,7 @@ class TestImagerContent:
         assert "ERA5_Surface_Temperature_2m" in definition.variables
         assert "ERA5_Surface_Forecast_Albedo" in definition.variables
         assert "ERA5_Pressure_Temperature" in definition.variables
-        assert "ERA5_Pressure_Relative_Humidity_Standard_Deviation" in definition.variables
+        assert "ERA5_Pressure_Relative_Humidity" in definition.variables
 
     def test_extended_ceres_ssf_fields_are_imager_only(self, definitions):
         # The extended CERES SSF cloud-layer / imager-aerosol / surface-albedo / TOA-insolation fields are carried by
@@ -153,7 +151,7 @@ class TestImagerContent:
         extended = (
             "CERES_SSF_Layer_Coverage_Upper",
             "CERES_SSF_Cloud_Optical_Depth_Upper",
-            "CERES_SSF_Cloud_Top_Pressure_Lower_Standard_Deviation",
+            "CERES_SSF_Surface_Albedo_Standard_Deviation",
             "CERES_SSF_Cloud_Coverage_Multilayer_Upper",
             "CERES_SSF_Imager_Deep_Blue_Ocean_055um_Aerosol_Optical_Depth",
             "CERES_SSF_Surface_Albedo",
@@ -256,9 +254,7 @@ class TestFmatchDefinitions:
     def test_imager_camtime_has_no_era5_pressure_variables(self, definitions):
         # The ERA5 pressure-level fields are a radiometer-timescale quantity: the
         # camera-timescale FMATCH-IMAGER-CAMTIME product must not declare them, while
-        # the radiometer FMATCH-IMAGER product still does. Standing guard against the
-        # pressure block drifting back into the camtime YAML (there is no general
-        # no-extra-variables check).
+        # the radiometer FMATCH-IMAGER product still does.
         camtime = definitions[OperationalMode.IMAGER_CAMTIME]
         offenders = [name for name in camtime.variables if name.startswith("ERA5_Pressure_")]
         assert offenders == [], f"FMATCH-IMAGER-CAMTIME must not declare ERA5_Pressure variables, found {offenders}"
@@ -269,8 +265,8 @@ class TestFmatchDefinitions:
 class TestDerivedProductVariables:
     """Guards the rules that turn read VARIABLES into product output variables."""
 
-    def test_continuous_variable_gets_standard_deviation_companion(self):
-        # ERA5 winds are mean-aggregated (continuous), so each must gain a
+    def test_variable_setting_standard_deviation_gets_a_companion(self):
+        # The ERA5 winds set standard_deviation, so each must gain a
         # `<name>_Standard_Deviation` companion in the product variable list.
         era5 = ReaderRegistry.get("ERA5_Surface")
         names = {spec.name for spec in era5.product_variable_specs()}
@@ -279,14 +275,46 @@ class TestDerivedProductVariables:
         assert "Wind_V10_Standard_Deviation" in names
 
     def test_mode_aggregated_variable_has_no_standard_deviation_companion(self):
-        # CERES SSF's encoded scene-type codes have n_categories=None but are
+        # CERES SSF's encoded cloud classification code has n_categories=None but is
         # weighted_mode, so a within-footprint standard deviation is meaningless
-        # and must NOT be generated. This guards the mean-only rule.
+        # and must NOT be generated.
         ceres_ssf = ReaderRegistry.get("CERES_SSF")
         names = {spec.name for spec in ceres_ssf.product_variable_specs()}
-        for encoded in ("Cloud_Classification", "Shortwave_ADM_Type", "Longwave_ADM_Type"):
-            assert encoded in names
-            assert f"{encoded}_Standard_Deviation" not in names
+        assert "Cloud_Classification" in names
+        assert "Cloud_Classification_Standard_Deviation" not in names
+
+    def test_only_the_kept_standard_deviations_are_produced(self):
+        # Of the continuous variables, only these carry a standard deviation; every other one, the ERA5
+        # pressure-level stacks included, carries none.
+        produced = {
+            f"{key}_{spec.name}"
+            for key in PRODUCTION_READER_KEYS
+            for spec in ReaderRegistry.get(key).product_variable_specs()
+            if spec.name.endswith("_Standard_Deviation")
+        }
+        assert produced == {
+            "ERA5_Surface_Wind_U10_Standard_Deviation",
+            "ERA5_Surface_Wind_V10_Standard_Deviation",
+            "CERES_SSF_Cloud_Coverage_Multilayer_Upper_Standard_Deviation",
+            "CERES_SSF_Surface_Albedo_Standard_Deviation",
+            "CLDPIX_Cloud_Optical_Depth_Standard_Deviation",
+            "VIIRS_AOD_Optical_Depth_550_Standard_Deviation",
+        }
+        assert [stack.name for stack in ReaderRegistry.get("ERA5_Pressure").product_stacks()] == [
+            "Temperature",
+            "Geopotential",
+            "Ozone_Mass_Mixing_Ratio",
+            "Specific_Humidity",
+            "Relative_Humidity",
+        ]
+
+    @pytest.mark.parametrize("mode", ALL_MODES)
+    def test_definitions_declare_no_other_external_variable(self, mode, definitions):
+        # The product definitions declare exactly the external variables the mode's readers produce: none a reader
+        # does not produce in this mode, standard deviations included. "VIIRS_" covers any VIIRS source, read or not.
+        prefixes = tuple(f"{key}_" for key in PRODUCTION_READER_KEYS) + ("VIIRS_",)
+        declared = {name for name in definitions[mode].variables if name.startswith(prefixes)}
+        assert declared == set(_expected_external_variables(mode))
 
     def test_igbp_reports_ranked_scenes_but_no_standard_deviation(self):
         # IGBP keeps the single aggregated Surface_Type plus three ranked-scene
