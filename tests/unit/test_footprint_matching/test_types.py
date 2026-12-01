@@ -126,7 +126,9 @@ class TestVariableSpec:
         named ``v_Standard_Deviation`` and carries the same two modes.
         """
         modes = frozenset({OperationalMode.IMAGER, OperationalMode.IMAGER_CAMTIME})
-        parent = VariableSpec(name="v", dtype="float32", aggregation="weighted_mean", modes=modes)
+        parent = VariableSpec(
+            name="v", dtype="float32", aggregation="weighted_mean", modes=modes, standard_deviation=True
+        )
         _, companion = with_standard_deviation_companions((parent,))
         assert companion.name == "v_Standard_Deviation"
         assert companion.modes == modes
@@ -143,15 +145,53 @@ class TestVariableSpec:
         specs = with_standard_deviation_companions(
             (
                 VariableSpec(
-                    name="a", dtype="float32", aggregation="weighted_mean", modes=frozenset({OperationalMode.CAM})
+                    name="a",
+                    dtype="float32",
+                    aggregation="weighted_mean",
+                    modes=frozenset({OperationalMode.CAM}),
+                    standard_deviation=True,
                 ),
                 VariableSpec(
-                    name="b", dtype="float32", aggregation="weighted_log_mean", modes=frozenset({OperationalMode.CAM})
+                    name="b",
+                    dtype="float32",
+                    aggregation="weighted_log_mean",
+                    modes=frozenset({OperationalMode.CAM}),
+                    standard_deviation=True,
                 ),
             )
         )
         companions = {spec.name: spec.aggregation for spec in specs if spec.name.endswith("_Standard_Deviation")}
         assert companions == {"a_Standard_Deviation": "weighted_std", "b_Standard_Deviation": "weighted_positive_std"}
+
+    @pytest.mark.parametrize("aggregation", ["weighted_mean", "weighted_log_mean"])
+    def test_continuous_variable_without_the_flag_gets_no_companion(self, aggregation):
+        """A continuous variable that does not set ``standard_deviation`` is passed through with no companion.
+
+        The product carries a standard deviation only where one is asked for, so a mean-aggregated variable alone does
+        not add one.
+
+        Parametrized over both mean aggregations; asserts the expanded specs are the one spec unchanged.
+        """
+        spec = VariableSpec(name="v", dtype="float32", aggregation=aggregation, modes=frozenset({OperationalMode.CAM}))
+        assert with_standard_deviation_companions((spec,)) == (spec,)
+
+    @pytest.mark.parametrize("aggregation", ["weighted_mode", "weighted_mode_primary", "weighted_std"])
+    def test_standard_deviation_on_an_aggregation_without_one_raises(self, aggregation):
+        """``VariableSpec`` raises ``ValueError`` when ``standard_deviation`` is set on an aggregation with no companion.
+
+        A standard deviation of a most-common category, or of a spread, has no meaning, so asking for one is a
+        declaration error caught when the reader is defined.
+
+        Parametrized over a mode, a ranked mode and a spread aggregation; asserts each raises naming the spec.
+        """
+        with pytest.raises(ValueError, match="VariableSpec 'v' sets standard_deviation=True with aggregation"):
+            VariableSpec(
+                name="v",
+                dtype="float32",
+                aggregation=aggregation,
+                modes=frozenset({OperationalMode.CAM}),
+                standard_deviation=True,
+            )
 
 
 class TestProductStack:

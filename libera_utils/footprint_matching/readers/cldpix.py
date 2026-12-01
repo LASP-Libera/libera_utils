@@ -39,10 +39,10 @@ query from that index.
 
 Variable set
 ------------
-The CLDPIX cloud properties: seven continuous cloud properties (optical depth, water
-path, effective temperature, height and pressure, top height and particle radius) and
-two mode-aggregated categories (particle phase and cloud mask). All are carried by
-FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME, the products CLDPIX feeds.
+The CLDPIX cloud properties: three continuous cloud properties (optical depth, top
+height and particle radius), of which the optical depth also carries its standard
+deviation, and two mode-aggregated categories (particle phase and cloud mask). All are
+carried by FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME, the products CLDPIX feeds.
 
 Surface-type variables (``IGBP_Ecosystem``, ``Snow_Map_Value``, ``Ice_Map_Value``)
 are intentionally NOT extracted here. The pipeline uses the dedicated
@@ -62,11 +62,13 @@ from typing import NamedTuple
 import netCDF4
 import numpy as np
 
+from libera_utils.constants import DataProductIdentifier
 from libera_utils.footprint_matching.readers._longitude import normalize_longitude
 from libera_utils.footprint_matching.readers._points import (
     decode_hours_of_day,
     granule_time_coverage,
     neighbor_spacing_km,
+    read_granule_time_coverage,
 )
 from libera_utils.footprint_matching.readers.base import PassReader
 from libera_utils.footprint_matching.types import OperationalMode, PointSamples, TimeMatch, VariableSpec
@@ -187,21 +189,20 @@ class _CLDPIXField(NamedTuple):
         PSF aggregation strategy for the emitted spec.
     n_categories : int or None
         Category count for categorical variables; ``None`` for continuous.
+    standard_deviation : bool
+        Whether the product also carries the field's ``_Standard_Deviation`` companion.
     """
 
     out_name: str
     var: str
     aggregation: str
     n_categories: int | None
+    standard_deviation: bool = False
 
 
 _CLDPIX_FIELDS: tuple[_CLDPIXField, ...] = (
     # --- continuous cloud properties ---
-    _CLDPIXField("Cloud_Optical_Depth", "Eff_Cld_Optical_Depth", "weighted_log_mean", None),
-    _CLDPIXField("Cloud_Water_Path", "Cld_Water_Path", "weighted_mean", None),
-    _CLDPIXField("Cloud_Effective_Temperature", "Eff_Cld_Temp", "weighted_mean", None),
-    _CLDPIXField("Cloud_Effective_Height", "Eff_Cld_Height", "weighted_mean", None),
-    _CLDPIXField("Cloud_Effective_Pressure", "Eff_Cld_Pressure", "weighted_mean", None),
+    _CLDPIXField("Cloud_Optical_Depth", "Eff_Cld_Optical_Depth", "weighted_log_mean", None, standard_deviation=True),
     _CLDPIXField("Cloud_Top_Height", "Top_Cld_Height", "weighted_mean", None),
     # Effective cloud particle radius (μm). Cld_Radius is the combined
     # (water+ice blended) effective radius produced by the CERES cloud
@@ -246,6 +247,7 @@ class CLDPIXReader(PassReader):
     """
 
     READER_KEY: str = "CLDPIX"
+    PRODUCT_ID: DataProductIdentifier = DataProductIdentifier.anc_ceres_noaa20_cldpix
     # CLDPIX imager-pixel cloud retrievals read here are the NOAA-20 stream
     # (CER_CLDPIX_NOAA20-VIIRS).
     # TODO[LIBSDC-899]: decide whether the NOAA-22 stream replaces NOAA-20 here (a cutover of this reader) or gets
@@ -260,20 +262,31 @@ class CLDPIXReader(PassReader):
             aggregation=f.aggregation,
             modes=_MODES,
             n_categories=f.n_categories,
+            standard_deviation=f.standard_deviation,
         )
         for f in _CLDPIX_FIELDS
     )
 
-    def _granule_span(self, path: Path) -> tuple[np.datetime64, np.datetime64]:
-        """The granule's ``time_coverage_start`` / ``time_coverage_end`` global attributes.
+    @classmethod
+    def granule_span(cls, path: Path) -> tuple[np.datetime64, np.datetime64]:
+        """Return the granule's ``time_coverage_start`` / ``time_coverage_end`` global attributes.
+
+        Parameters
+        ----------
+        path : Path
+            One staged granule.
+
+        Returns
+        -------
+        tuple[np.datetime64, np.datetime64]
+            ``(start, end)`` as UTC ``datetime64[ns]``.
 
         Raises
         ------
         ValueError
             If either attribute is missing or is not an ISO 8601 instant.
         """
-        with netCDF4.Dataset(str(path), "r") as ds:
-            return granule_time_coverage(ds, source=f"cldpix {path.name}")
+        return read_granule_time_coverage(path, source="cldpix")
 
     def _load_granule(self, path: Path) -> PointSamples:
         """Parse one granule into a time-stamped pixel point cloud.
@@ -308,9 +321,10 @@ class CLDPIXReader(PassReader):
         """
         with netCDF4.Dataset(str(path), "r") as ds:
             # Mask with apply_fill_and_valid_range rather than netCDF4's automatic
-            # masking: Eff_Cld_Pressure stores its valid_range descending ([1100, 10]),
-            # which netCDF4 reads as [valid_min, valid_max] and so masks every value.
-            # The helper accepts either order.
+            # masking: CERES products can store a valid_range descending (CLDPIX's
+            # Eff_Cld_Pressure is [1100, 10]), which netCDF4 reads as
+            # [valid_min, valid_max] and so masks every value. The helper accepts
+            # either order.
             ds.set_auto_mask(False)
 
             # 2-D geolocation -> flatten to point lists. ``Latitude`` is colatitude

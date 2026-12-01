@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.29.0] - 2026-12-01
+
+_Note:_ The changes below to `libera_utils.footprint_matching` are not breaking: no operational processing step
+uses them yet, so this is a minor release that existing `5.x` dependency specifications accept.
+
+### Added
+
+- `libera_utils.footprint_matching.footprint_match_algorithm`, one runner for the four FMATCH products, run as `libera-utils fmatch <manifest>` from the `libera-utils-fmatch` Docker target. The manifest's `configuration["processing_step_id"]` or `--processing_step_id` picks the product. (#92)
+  - It reads L1B RAD-4CH, or CF-CAM-CAMTIME for the camera-timescale products, and FMATCH-CAM also reads CF-CAM `Cloud_Fraction` (percent), matched to the footprints by exact `radiometer_time`. Every input, the ancillary granules included, is picked out of the manifest's `files` by the product its name parses to, and each reader is given the granules of its `PRODUCT_ID`; a file whose name does not parse as a Libera or ancillary product raises `FmatchInputError`. A version archive (`AncillaryVersionArchiveFilename`), such as IGBP's, is unpacked to its product's files once per run.
+  - It raises `FmatchInputError` for a missing or unusable input, including an ancillary granule dated more than its reader's `GRANULE_DATE_WINDOW` from the footprints or a version archive that is not the reader's only granule, holds a file in its product's form whose fields do not parse, or does not hold one release of its product's files, and `CloudFractionTimeMismatchError` when CF-CAM rows do not line up with the L1B times.
+  - The camera-timescale products are written unmatched until CF-CAM-CAMTIME carries the camera ephemeris (LIBSDC-943): the CF-CAM-CAMTIME pass-through variables, `Sunglint_Angle` and `Cloud_Fraction_Camera` are real, every external variable and `PSF_Coverage_Fraction` is fill, and every footprint is flagged `NOT_MATCHED`. The manifest must still list each reader's granule and each is still date-checked, but none is read or listed in `InputGranules`.
+- `FmatchCoverageFlag.NOT_MATCHED` (bit 5, mask 32, `not_matched`) in `Quality_Flag` of FMATCH-CAM-CAMTIME and FMATCH-IMAGER-CAMTIME, and a `Matching_Status` global attribute on both products, saying why they are not matched. (#92)
+- The FMATCH user guide, `doc/source/user-docs/fmatch.md`. (#92)
+
+### Changed
+
+- `assemble_fmatch_dataset` and `write_fmatch_product` write a camera-timescale mode unmatched without `allow_placeholders`, and raise `ValueError` if given `sources`, `source_file_paths` or `weigher` for one. (#92)
+- Every `AncillaryReader` sets `PRODUCT_ID`, the `DataLevel.ANC` product it reads; a reader without one raises `TypeError` when defined. (#92)
+- `AncillaryReader.granule_span(path)` is public (was `PassReader._granule_span`), and `GRANULE_DATE_WINDOW` is a class attribute, one day by default and `None` for IGBP. A reader with a window and no `granule_span` raises `TypeError` when defined. (#92)
+- The NISE and VIIRS AOD readers, which read one daily granule, set `GRANULE_DATE_WINDOW` to 0 days, so FMATCH accepts only the granule of the input's own day for them and raises `FmatchInputError` for one of an adjacent day. (#92)
+- A reader variable carries a `_Standard_Deviation` companion only when its `VariableSpec` sets the new `standard_deviation` flag (default `False`), not for every `weighted_mean` or `weighted_log_mean` variable; setting it on any other aggregation raises `ValueError`. (#92)
+- `FMATCH_WORKERS` defaults to `"auto"`, sizing the aggregation pool from the available CPUs and memory (`FMATCH_WORKER_MEMORY_BYTES`). (#92)
+- The footprint reader `FLASHFluxReader` (module `readers.flashflux`) is `CERESSSFReader` (module `readers.ceres_ssf`), registry key `CERES_SSF` (was `FLASHFlux`), since the granules it reads are CERES SSF (`CER_SSF_NOAA20-FM6-VIIRS_...`). The FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME `FLASHFlux_*` variables are `CERES_SSF_*`. (#92)
+- `CERESSSFReader` reads the CERES SSF Edition1C layout: cloud-layer fields from `Cloudy_Footprint_Area`, TOA insolation and `Surface_Albedo` (`broadband_surface_albedo`) from `TOA_and_Surface_Fluxes`, and the lower/upper layer and multilayer coverages from the `Conditions` and `MultiCld` entries. It raises `ValueError` on a granule in another layout, such as the Edition 5 development (`alpha4`) layout it read before. (#92)
+
+### Removed
+
+- The FMATCH variables with no source in CERES SSF Edition1C, each with its `_Standard_Deviation` companion: `Aerosol_Optical_Depth` from FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME, and `Match_AOT` and `Aerosol_Type_Percentage_Type0`–`Type6` from FMATCH-IMAGER. (#92)
+- The footprint-matching demonstration notebooks, `notebooks/01_geometry_psf.ipynb` through `09_runners.ipynb`. (#92)
+- The VIIRS daily L3 cloud properties reader, `VIIRSCldpropD3Reader` (module `readers.viirs`, key `VIIRS_CLDPROP_D3`), and its `VIIRS_CLDPROP_D3_*` variables from all four FMATCH products; the VIIRS BRDF reader, `VIIRSBRDFReader` (module `readers.brdf`, key `VIIRS_BRDF`), and its `VIIRS_BRDF_*` variables from FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME; and `readers._hdf5_io`, which only the BRDF reader used. The `DataProductIdentifier` members and filename classes of both products stay. (#92)
+- From FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME: `CLDPIX_Cloud_Water_Path`, `CLDPIX_Cloud_Effective_Temperature`, `CLDPIX_Cloud_Effective_Height` and `CLDPIX_Cloud_Effective_Pressure`; `CERES_SSF_Shortwave_ADM_Type` and `CERES_SSF_Longwave_ADM_Type`; and `NISE_Permanent_Ice`, `NISE_Snow_On_Land` and `NISE_Open_Ocean`. The NISE reader serves `Sea_Ice_Concentration` and `Snow_Free_Land` alone, and an ocean, permanent-ice or snow-on-land pixel counts as 0 in both. (#92)
+- Every NISE variable from FMATCH-CAM and FMATCH-CAM-CAMTIME: the NISE reader feeds the IMAGER products only, so the CAM products read IGBP alone. (#92)
+- Every `_Standard_Deviation` variable except `ERA5_Surface_Wind_U10_Standard_Deviation`, `ERA5_Surface_Wind_V10_Standard_Deviation`, `CERES_SSF_Cloud_Coverage_Multilayer_Upper_Standard_Deviation`, `CERES_SSF_Surface_Albedo_Standard_Deviation`, `CLDPIX_Cloud_Optical_Depth_Standard_Deviation` and `VIIRS_AOD_Optical_Depth_550_Standard_Deviation`, the ERA5 pressure-level ones included. (#92)
+
 ## [5.28.0] - 2026-11-19
 
 ### Added
@@ -1182,7 +1216,8 @@ _Note:_ NOM-HK L1A changes the shape and dtype of five variables (replacing per-
 - Stub out project structure
 - Switch to Poetry for project dependency configuration and build management
 
-[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.28.0...HEAD
+[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.29.0...HEAD
+[5.29.0]: https://github.com/LASP-Libera/libera_utils/compare/5.28.0...5.29.0
 [5.28.0]: https://github.com/LASP-Libera/libera_utils/compare/5.27.0...5.28.0
 [5.27.0]: https://github.com/LASP-Libera/libera_utils/compare/5.26.0...5.27.0
 [5.26.0]: https://github.com/LASP-Libera/libera_utils/compare/5.25.0...5.26.0

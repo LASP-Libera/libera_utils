@@ -7,8 +7,7 @@ Data source: Deep Blue single-sensor daily Level-3 aerosol product
 - Spatial resolution: 1° × 1° (~111 km at equator)
 - Grid: 360 × 180 regular lat/lon (global), latitude ASCENDING (−89.5 → 89.5),
   longitude −179.5 → 179.5. Variables are stored in (Latitude, Longitude)
-  dimension order, so — unlike the VIIRS CLDPROP_D3 cloud product — **no
-  transpose is required**.
+  dimension order, so **no transpose is required**.
 - Temporal resolution: Daily composites
 
 What this reader exposes
@@ -17,7 +16,7 @@ FMATCH-IMAGER carries both **AOD** and **aerosol type**. The single-sensor Deep
 Blue granule carries both, so this one reader serves both:
 
 1. ``Optical_Depth_550`` — the daily-mean NOAA-20 VIIRS Deep Blue AOD at 550 nm over land
-   and ocean (continuous, ``weighted_mean``).
+   and ocean (continuous, ``weighted_mean``), with its standard deviation.
 2. ``Aerosol_Type`` — the modal aerosol type over land and ocean (categorical,
    8 classes, ``weighted_mode``), plus three ranked companions
    (``Aerosol_Type_Primary/Secondary/Tertiary``) declared in
@@ -64,9 +63,13 @@ File naming:
     AERDB_D3_VIIRS_NOAA20.A{YYYYDDD}.{collection}.{YYYYDDDHHMMSS}.nc
 """
 
+from pathlib import Path
+
 import netCDF4
 import numpy as np
 
+from libera_utils.constants import DataProductIdentifier
+from libera_utils.footprint_matching.readers._points import read_granule_time_coverage
 from libera_utils.footprint_matching.readers.base import StaticReader
 from libera_utils.footprint_matching.types import GridSamples, OperationalMode, TimeMatch, VariableSpec
 
@@ -113,6 +116,9 @@ class VIIRSAODReader(StaticReader):
     ADDITIONAL_PRODUCT_VARIABLES : tuple[VariableSpec, ...]
         Three ranked aerosol-type outputs (primary/secondary/tertiary), derived
         during PSF aggregation like IGBP's ranked scenes.
+    GRANULE_DATE_WINDOW : np.timedelta64
+        0 days: the reader reads the one daily composite of the input's day, so only a
+        granule overlapping the input's footprint times is accepted.
 
     Parameters
     ----------
@@ -121,12 +127,14 @@ class VIIRSAODReader(StaticReader):
     """
 
     READER_KEY: str = "VIIRS_AOD"
+    PRODUCT_ID: DataProductIdentifier = DataProductIdentifier.anc_viirs_noaa20_aod
     # Deep Blue single-sensor product for VIIRS aboard NOAA-20 (JPSS-1).
     # TODO[LIBSDC-899]: decide whether NOAA-22 VIIRS replaces NOAA-20 here (a cutover of this reader) or gets a
     # second reader.
     INSTRUMENT: str = "NOAA20"
     RESOLUTION_KM: float = 111.0
     TIME_MATCH: TimeMatch = TimeMatch.DAILY
+    GRANULE_DATE_WINDOW: np.timedelta64 | None = np.timedelta64(0, "D")
     VARIABLES: tuple[VariableSpec, ...] = (
         VariableSpec(
             name="Optical_Depth_550",
@@ -138,6 +146,7 @@ class VIIRSAODReader(StaticReader):
             aggregation="weighted_mean",
             modes=_MODES,
             n_categories=None,
+            standard_deviation=True,
         ),
         VariableSpec(
             name="Aerosol_Type",
@@ -178,6 +187,27 @@ class VIIRSAODReader(StaticReader):
             n_categories=_N_AEROSOL_TYPES,
         ),
     )
+
+    @classmethod
+    def granule_span(cls, path: Path) -> tuple[np.datetime64, np.datetime64]:
+        """Return the day the composite covers, from its ``time_coverage_start`` / ``time_coverage_end`` attributes.
+
+        Parameters
+        ----------
+        path : Path
+            One staged AERDB_D3 granule.
+
+        Returns
+        -------
+        tuple[np.datetime64, np.datetime64]
+            ``(start, end)`` as UTC ``datetime64[ns]``.
+
+        Raises
+        ------
+        ValueError
+            If either attribute is missing or is not an ISO 8601 instant.
+        """
+        return read_granule_time_coverage(path, source=cls.READER_KEY)
 
     def _load_native(self) -> GridSamples:
         """Read the full NOAA-20 VIIRS aerosol grid once.

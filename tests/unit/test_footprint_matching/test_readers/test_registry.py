@@ -17,18 +17,17 @@ import pytest
 
 import libera_utils
 import libera_utils.footprint_matching.readers  # noqa: F401  (registers the built-in readers)
+from libera_utils.constants import DataProductIdentifier
 from libera_utils.footprint_matching.readers import (
+    CERESSSFReader,
     CLDPIXReader,
     ERA5PressureLevelReader,
     ERA5SurfaceReader,
-    FLASHFluxReader,
     IGBPReader,
     NISEReader,
     ReaderRegistry,
     StaticReader,
     VIIRSAODReader,
-    VIIRSBRDFReader,
-    VIIRSCldpropD3Reader,
 )
 from libera_utils.footprint_matching.readers.registry import FMATCH_MODE_READERS, _derive_mode_readers
 from libera_utils.footprint_matching.types import OperationalMode, TimeMatch, VariableSpec
@@ -48,46 +47,42 @@ _PRESSURE_LEVELS_HPA = (1, 2, 3, 5, 7, 10, 20, 30, 50, 70, 100, 125, 150, 175, 2
 _PRESSURE_LEVELS_HPA += (500, 550, 600, 650, 700, 750, 775, 800, 825, 850, 875, 900, 925, 950, 975, 1000)
 
 
-def _mean(name: str, modes: frozenset[OperationalMode]) -> tuple:
-    return (name, "float32", "weighted_mean", None, modes)
+def _mean(name: str, modes: frozenset[OperationalMode], *, standard_deviation: bool = False) -> tuple:
+    return (name, "float32", "weighted_mean", None, modes, standard_deviation)
 
 
-def _log_mean(name: str, modes: frozenset[OperationalMode]) -> tuple:
-    return (name, "float32", "weighted_log_mean", None, modes)
+def _log_mean(name: str, modes: frozenset[OperationalMode], *, standard_deviation: bool = False) -> tuple:
+    return (name, "float32", "weighted_log_mean", None, modes, standard_deviation)
 
 
 def _code(name: str, n_categories: int | None, modes: frozenset[OperationalMode]) -> tuple:
-    return (name, "int16", "weighted_mode", n_categories, modes)
+    return (name, "int16", "weighted_mode", n_categories, modes, False)
 
 
 def _ranked(base: str, n_categories: int, modes: frozenset[OperationalMode]) -> tuple[tuple, ...]:
     return tuple(
-        (f"{base}_{rank.capitalize()}", "int16", f"weighted_mode_{rank}", n_categories, modes)
+        (f"{base}_{rank.capitalize()}", "int16", f"weighted_mode_{rank}", n_categories, modes, False)
         for rank in ("primary", "secondary", "tertiary")
     )
 
 
-# The FLASHFlux fields carried by FMATCH-IMAGER alone.
-_FLASHFLUX_EXTENDED = (
+# The CERES SSF fields carried by FMATCH-IMAGER alone.
+_SSF_EXTENDED = (
+    _mean("Layer_Coverage_Lower", _ONLY_IMAGER),
+    _mean("Layer_Coverage_Upper", _ONLY_IMAGER),
+    _mean("Cloud_Coverage_Multilayer_Lower", _ONLY_IMAGER),
+    _mean("Cloud_Coverage_Multilayer_Upper", _ONLY_IMAGER, standard_deviation=True),
     *(
         _mean(f"{base}_{layer}", _ONLY_IMAGER)
-        for base in (
-            "Layer_Coverage",
-            "Cloud_Coverage_Multilayer",
-            "Cloud_Top_Pressure",
-            "Cloud_Base_Pressure",
-            "Cloud_Particle_Phase_37um",
-        )
+        for base in ("Cloud_Top_Pressure", "Cloud_Base_Pressure", "Cloud_Particle_Phase_37um")
         for layer in ("Lower", "Upper")
     ),
     _mean("Cloud_Optical_Depth_Upper", _ONLY_IMAGER),
     _mean("Cloud_Water_Particle_Radius_Upper", _ONLY_IMAGER),
     _mean("Cloud_Ice_Particle_Radius_Upper", _ONLY_IMAGER),
-    _mean("Match_AOT", _ONLY_IMAGER),
-    *(_mean(f"Aerosol_Type_Percentage_Type{i}", _ONLY_IMAGER) for i in range(7)),
     _mean("Imager_Dark_Target_Land_055um_Corrected_Aerosol_Optical_Depth", _ONLY_IMAGER),
     _mean("Imager_Deep_Blue_Ocean_055um_Aerosol_Optical_Depth", _ONLY_IMAGER),
-    _mean("Surface_Albedo", _ONLY_IMAGER),
+    _mean("Surface_Albedo", _ONLY_IMAGER, standard_deviation=True),
     _mean("TOA_Incoming_Solar_Radiation", _ONLY_IMAGER),
 )
 
@@ -95,7 +90,7 @@ _FLASHFLUX_EXTENDED = (
 # Each built-in reader's declared attributes, written out independently of the reader modules:
 # (key, class, INSTRUMENT, RESOLUTION_KM, TIME_MATCH, PASS_WINDOW, MAX_TIME_OFFSET, VARIABLES,
 #  ADDITIONAL_PRODUCT_VARIABLES), each variable as
-#  (name, dtype, aggregation, n_categories, modes).
+#  (name, dtype, aggregation, n_categories, modes, standard_deviation).
 # VARIABLES is None for ERA5_Pressure, whose 185 specs are pinned separately.
 _DECLARED = [
     (
@@ -107,8 +102,8 @@ _DECLARED = [
         None,
         _HOUR,
         (
-            _mean("Wind_U10", _IMAGER_PAIR),
-            _mean("Wind_V10", _IMAGER_PAIR),
+            _mean("Wind_U10", _IMAGER_PAIR, standard_deviation=True),
+            _mean("Wind_V10", _IMAGER_PAIR, standard_deviation=True),
             _mean("Temperature_2m", _IMAGER_PAIR),
             _mean("Dew_Point_Temperature_2m", _IMAGER_PAIR),
             _mean("Surface_Pressure", _IMAGER_PAIR),
@@ -137,10 +132,7 @@ _DECLARED = [
         TimeMatch.DAILY,
         None,
         None,
-        tuple(
-            _mean(name, _ALL)
-            for name in ("Sea_Ice_Concentration", "Snow_Free_Land", "Permanent_Ice", "Snow_On_Land", "Open_Ocean")
-        ),
+        (_mean("Sea_Ice_Concentration", _IMAGER_PAIR), _mean("Snow_Free_Land", _IMAGER_PAIR)),
         (),
     ),
     (
@@ -152,55 +144,26 @@ _DECLARED = [
         None,
         None,
         (
-            _mean("Optical_Depth_550", _IMAGER_PAIR),
+            _mean("Optical_Depth_550", _IMAGER_PAIR, standard_deviation=True),
             _code("Aerosol_Type", 8, _IMAGER_PAIR),
         ),
         _ranked("Aerosol_Type", 8, _IMAGER_PAIR),
     ),
     (
-        "VIIRS_BRDF",
-        VIIRSBRDFReader,
-        "NOAA20",
-        5.6,  # the 0.05 degree CMG spacing at the equator
-        TimeMatch.DAILY,
-        None,
-        None,
-        tuple(
-            _mean(f"{band}_{param}", _IMAGER_PAIR)
-            for band in ("Shortwave", "VIS", "NIR")
-            for param in ("Fiso", "Fvol", "Fgeo")
-        ),
-        (),
-    ),
-    (
-        "VIIRS_CLDPROP_D3",
-        VIIRSCldpropD3Reader,
-        "NOAA20",
-        111.0,  # a 1 degree cell at the equator
-        TimeMatch.DAILY,
-        None,
-        None,
-        (_mean("Cloud_Optical_Thickness", _ALL), _mean("Cloud_Top_Pressure", _ALL)),
-        (),
-    ),
-    (
-        "FLASHFlux",
-        FLASHFluxReader,
+        "CERES_SSF",
+        CERESSSFReader,
         "NOAA20",
         20.0,  # the CERES footprint at nadir
         TimeMatch.NEAREST_PASS,
         _PASS_WINDOW,
         _PASS_MAX_OFFSET,
         (
-            _mean("Aerosol_Optical_Depth", _IMAGER_PAIR),
             _mean("Clear_Coverage", _IMAGER_PAIR),
             _mean("Cloud_Optical_Depth_Lower", _IMAGER_PAIR),
             _mean("Cloud_Water_Particle_Radius_Lower", _IMAGER_PAIR),
             _mean("Cloud_Ice_Particle_Radius_Lower", _IMAGER_PAIR),
             _code("Cloud_Classification", None, _IMAGER_PAIR),
-            _code("Shortwave_ADM_Type", None, _IMAGER_PAIR),
-            _code("Longwave_ADM_Type", None, _IMAGER_PAIR),
-            *_FLASHFLUX_EXTENDED,
+            *_SSF_EXTENDED,
         ),
         (),
     ),
@@ -213,11 +176,7 @@ _DECLARED = [
         _PASS_WINDOW,
         _PASS_MAX_OFFSET,
         (
-            _log_mean("Cloud_Optical_Depth", _IMAGER_PAIR),
-            _mean("Cloud_Water_Path", _IMAGER_PAIR),
-            _mean("Cloud_Effective_Temperature", _IMAGER_PAIR),
-            _mean("Cloud_Effective_Height", _IMAGER_PAIR),
-            _mean("Cloud_Effective_Pressure", _IMAGER_PAIR),
+            _log_mean("Cloud_Optical_Depth", _IMAGER_PAIR, standard_deviation=True),
             _mean("Cloud_Top_Height", _IMAGER_PAIR),
             _mean("Cloud_Particle_Radius", _IMAGER_PAIR),
             _code("Cloud_Particle_Phase", 5, _IMAGER_PAIR),
@@ -229,8 +188,8 @@ _DECLARED = [
 _BUILT_IN = {row[0]: row[1] for row in _DECLARED}
 
 # The readers each product draws on, written out independently of the readers' specs.
-_CAM_READERS = frozenset({"IGBP", "NISE", "VIIRS_CLDPROP_D3"})
-_IMAGER_CAMTIME_READERS = _CAM_READERS | {"ERA5_Surface", "VIIRS_BRDF", "VIIRS_AOD", "CLDPIX", "FLASHFlux"}
+_CAM_READERS = frozenset({"IGBP"})
+_IMAGER_CAMTIME_READERS = _CAM_READERS | {"NISE", "ERA5_Surface", "VIIRS_AOD", "CLDPIX", "CERES_SSF"}
 _EXPECTED_MODE_READERS = {
     OperationalMode.CAM: _CAM_READERS,
     OperationalMode.CAM_CAMTIME: _CAM_READERS,
@@ -239,10 +198,10 @@ _EXPECTED_MODE_READERS = {
 }
 # Each product's variable count, standard-deviation companions and additional variables included.
 _EXPECTED_PRODUCT_VARIABLE_COUNTS = {
-    OperationalMode.CAM: 18,
-    OperationalMode.CAM_CAMTIME: 18,
-    OperationalMode.IMAGER: 505,
-    OperationalMode.IMAGER_CAMTIME: 85,
+    OperationalMode.CAM: 4,
+    OperationalMode.CAM_CAMTIME: 4,
+    OperationalMode.IMAGER: 236,
+    OperationalMode.IMAGER_CAMTIME: 32,
 }
 
 
@@ -251,7 +210,9 @@ def _stub_reader(key: str, modes: frozenset[OperationalMode]) -> type[StaticRead
 
     class _Stub(StaticReader):
         READER_KEY = key
+        PRODUCT_ID = DataProductIdentifier.anc_era5_single_level
         INSTRUMENT = "FAKE"
+        GRANULE_DATE_WINDOW = None
         RESOLUTION_KM = 1.0
         TIME_MATCH = TimeMatch.DAILY
         VARIABLES = (VariableSpec(name="v", dtype="int16", aggregation="weighted_mode", modes=modes),)
@@ -263,7 +224,7 @@ def _stub_reader(key: str, modes: frozenset[OperationalMode]) -> type[StaticRead
 
 
 def _as_tuples(specs: tuple[VariableSpec, ...]) -> tuple[tuple, ...]:
-    return tuple((v.name, v.dtype, v.aggregation, v.n_categories, v.modes) for v in specs)
+    return tuple((v.name, v.dtype, v.aggregation, v.n_categories, v.modes, v.standard_deviation) for v in specs)
 
 
 class TestLookup:
@@ -293,8 +254,9 @@ class TestLookup:
         count and the products that carry it. A change to any of them renames, mis-aggregates or drops a product
         variable, or pairs a footprint with the wrong data.
 
-        Parametrized over the nine built-in readers; asserts ``get(key)`` is the class and that its class attributes
-        equal the table's, with every variable's name, dtype, aggregation, category count and products, in order.
+        Parametrized over the seven built-in readers; asserts ``get(key)`` is the class and that its class attributes
+        equal the table's, with every variable's name, dtype, aggregation, category count, products and whether it
+        carries a standard deviation, in order.
         """
         assert ReaderRegistry.get(key) is cls
         assert cls.READER_KEY == key
@@ -314,13 +276,14 @@ class TestLookup:
         order is the order of the planes the reader writes, so names and planes must agree.
 
         Asserts the 185 spec names are ``<field>_<level>hPa`` for the five fields in turn, each over the 37 levels
-        ascending from 1 to 1000 hPa, and that all are continuous float32 weighted means carried by FMATCH-IMAGER alone.
+        ascending from 1 to 1000 hPa, and that all are continuous float32 weighted means carried by FMATCH-IMAGER alone,
+        with no standard deviation.
         """
         variables = ERA5PressureLevelReader.VARIABLES
         assert [v.name for v in variables] == [
             f"{field}_{level}hPa" for field in _PRESSURE_FIELDS for level in _PRESSURE_LEVELS_HPA
         ]
-        assert {_as_tuples((v,))[0][1:] for v in variables} == {("float32", "weighted_mean", None, _ONLY_IMAGER)}
+        assert {_as_tuples((v,))[0][1:] for v in variables} == {("float32", "weighted_mean", None, _ONLY_IMAGER, False)}
 
     def test_unknown_key_raises(self):
         """``ReaderRegistry.get`` raises ``KeyError`` for a key with no registered reader.
@@ -342,7 +305,7 @@ class TestLookup:
         The list is what the unknown-key error reports and what a caller sees when choosing a reader, so it must be
         complete and in a stable order.
 
-        Asserts the returned list equals its sorted self and contains the nine built-in keys; it checks a subset because
+        Asserts the returned list equals its sorted self and contains the seven built-in keys; it checks a subset because
         stub readers defined by other tests stay registered for the session.
         """
         # Test stub readers register for the whole session, so assert a subset.
@@ -363,7 +326,7 @@ class TestReadersForMode:
         assert set(FMATCH_MODE_READERS) == set(OperationalMode)
 
     def test_the_sets_cover_exactly_the_built_in_readers(self):
-        """The union of the per-product reader sets is exactly the nine built-in readers.
+        """The union of the per-product reader sets is exactly the seven built-in readers.
 
         A built-in reader in no set would never contribute to a product, and a key no reader registers would fail
         lookup when its product runs.
@@ -387,7 +350,7 @@ class TestReadersForMode:
 
     @pytest.mark.parametrize("mode", [OperationalMode.CAM, OperationalMode.CAM_CAMTIME])
     def test_camera_modes_exclude_the_climate_quality_readers(self, mode):
-        """``FMATCH_MODE_READERS`` gives the CAM products none of the AOD, FLASHFlux, CLDPIX or ERA5 pressure-level readers.
+        """``FMATCH_MODE_READERS`` gives the CAM products none of the AOD, CERES SSF, CLDPIX or ERA5 pressure-level readers.
 
         Those sources are inputs to the Climate Quality FMATCH-IMAGER products only. The CAM products run at
         near-real-time latency from mission start; a ``modes`` entry that named a CAM product by mistake would add
@@ -395,7 +358,7 @@ class TestReadersForMode:
 
         Parametrized over the two CAM modes; asserts none of the four keys is in the mode's set.
         """
-        assert not {"VIIRS_AOD", "FLASHFlux", "CLDPIX", "ERA5_Pressure"} & FMATCH_MODE_READERS[mode]
+        assert not {"VIIRS_AOD", "CERES_SSF", "CLDPIX", "ERA5_Pressure"} & FMATCH_MODE_READERS[mode]
 
     def test_era5_pressure_levels_are_radiometer_timescale_only(self):
         """``ERA5_Pressure`` contributes to FMATCH-IMAGER but not to FMATCH-IMAGER-CAMTIME.
@@ -497,7 +460,9 @@ class TestDuplicateKey:
 
         class _First(StaticReader):
             READER_KEY = "_registry_test_duplicate"
+            PRODUCT_ID = DataProductIdentifier.anc_era5_single_level
             INSTRUMENT = "FAKE"
+            GRANULE_DATE_WINDOW = None
             RESOLUTION_KM = 1.0
             TIME_MATCH = TimeMatch.DAILY
             VARIABLES = (_SPEC,)
@@ -510,7 +475,9 @@ class TestDuplicateKey:
 
             class _Second(StaticReader):
                 READER_KEY = "_registry_test_duplicate"
+                PRODUCT_ID = DataProductIdentifier.anc_era5_single_level
                 INSTRUMENT = "FAKE"
+                GRANULE_DATE_WINDOW = None
                 RESOLUTION_KM = 1.0
                 TIME_MATCH = TimeMatch.DAILY
                 VARIABLES = (_SPEC,)
@@ -519,6 +486,32 @@ class TestDuplicateKey:
                     raise NotImplementedError
 
         assert ReaderRegistry.get("_registry_test_duplicate") is _First
+
+    @pytest.mark.parametrize(
+        "product_id", [None, "ERA5-SINGLE-LEVEL", DataProductIdentifier.l1b_rad], ids=["absent", "string", "not-anc"]
+    )
+    def test_product_id_must_be_an_ancillary_product(self, monkeypatch, product_id):
+        """The runner hands a reader the manifest's files of its PRODUCT_ID, so a reader without a DataLevel.ANC
+        product fails at definition, not when a run looks its granules up."""
+        monkeypatch.setattr(ReaderRegistry, "_registry", dict(ReaderRegistry._registry))
+        attributes = {} if product_id is None else {"PRODUCT_ID": product_id}
+
+        with pytest.raises(TypeError, match="READER_KEY='_registry_test_product'.*must set PRODUCT_ID"):
+            type(
+                "_NoProduct",
+                (StaticReader,),
+                {
+                    "READER_KEY": "_registry_test_product",
+                    "INSTRUMENT": "FAKE",
+                    "GRANULE_DATE_WINDOW": None,
+                    "RESOLUTION_KM": 1.0,
+                    "TIME_MATCH": TimeMatch.DAILY,
+                    "VARIABLES": (_SPEC,),
+                    "_load_native": lambda self: None,
+                    **attributes,
+                },
+            )
+        assert "_registry_test_product" not in ReaderRegistry._registry
 
 
 # The shipped FMATCH product definition of each operational mode.

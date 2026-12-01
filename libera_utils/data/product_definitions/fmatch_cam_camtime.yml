@@ -5,7 +5,12 @@
 attributes:
   ProductID: FMATCH-CAM-CAMTIME
   algorithm_version: null
-  InputGranules: null # TODO[LIBSDC-869]: Update once umm-g writer is implemented
+  InputGranules: null # TODO[LIBSDC-869]: set by write_libera_data_product once it takes the input granules
+  # TODO[LIBSDC-943]: remove once CF-CAM-CAMTIME carries the camera ephemeris and this product is matched.
+  Matching_Status: >-
+    Not matched: the camera pseudo-footprints carry no spacecraft ephemeris, so no point spread function could
+    be sized. Every external variable and PSF_Coverage_Fraction is fill, and every footprint has the not_matched
+    Quality_Flag bit set.
 
 coordinates:
   # 2-D (CAMERA_TIME, PSEUDOFOOTPRINT) grid: each pseudo-footprint (image subsection) is identified by its image time
@@ -171,86 +176,6 @@ variables:
     attributes:
       _FillValue: -1
       long_name: Third most common IGBP surface type in footprint (MODIS)
-  # --- source reader: NISE (resolution 25.0 km) ---
-  NISE_Sea_Ice_Concentration:
-    dtype: float32
-    dimensions: ["CAMERA_TIME", "PSEUDOFOOTPRINT"]
-    attributes:
-      long_name: Sea ice concentration over the footprint (fraction) (AMSR2)
-  NISE_Sea_Ice_Concentration_Standard_Deviation:
-    dtype: float32
-    dimensions: ["CAMERA_TIME", "PSEUDOFOOTPRINT"]
-    attributes:
-      long_name: Standard deviation of sea ice concentration (fraction), PSF-weighted over within-footprint values (AMSR2)
-  NISE_Snow_Free_Land:
-    dtype: float32
-    dimensions: ["CAMERA_TIME", "PSEUDOFOOTPRINT"]
-    attributes:
-      long_name: Fraction of footprint covered by snow-free land (NISE code 0) (AMSR2)
-  NISE_Snow_Free_Land_Standard_Deviation:
-    dtype: float32
-    dimensions: ["CAMERA_TIME", "PSEUDOFOOTPRINT"]
-    attributes:
-      long_name: Standard deviation of fraction of footprint covered by snow-free land (NISE code 0), PSF-weighted over within-footprint values (AMSR2)
-  NISE_Permanent_Ice:
-    dtype: float32
-    dimensions: ["CAMERA_TIME", "PSEUDOFOOTPRINT"]
-    attributes:
-      long_name: Fraction of footprint covered by permanent ice (NISE code 101) (AMSR2)
-  NISE_Permanent_Ice_Standard_Deviation:
-    dtype: float32
-    dimensions: ["CAMERA_TIME", "PSEUDOFOOTPRINT"]
-    attributes:
-      long_name: Standard deviation of fraction of footprint covered by permanent ice (NISE code 101), PSF-weighted over within-footprint values (AMSR2)
-  NISE_Snow_On_Land:
-    dtype: float32
-    dimensions: ["CAMERA_TIME", "PSEUDOFOOTPRINT"]
-    attributes:
-      long_name: Fraction of footprint covered by snow on land (NISE codes 103-104) (AMSR2)
-  NISE_Snow_On_Land_Standard_Deviation:
-    dtype: float32
-    dimensions: ["CAMERA_TIME", "PSEUDOFOOTPRINT"]
-    attributes:
-      long_name: Standard deviation of fraction of footprint covered by snow on land (NISE codes 103-104), PSF-weighted over within-footprint values (AMSR2)
-  NISE_Open_Ocean:
-    dtype: float32
-    dimensions: ["CAMERA_TIME", "PSEUDOFOOTPRINT"]
-    attributes:
-      long_name: Fraction of footprint covered by ocean (NISE code 255) (AMSR2)
-  NISE_Open_Ocean_Standard_Deviation:
-    dtype: float32
-    dimensions: ["CAMERA_TIME", "PSEUDOFOOTPRINT"]
-    attributes:
-      long_name: Standard deviation of fraction of footprint covered by ocean (NISE code 255), PSF-weighted over within-footprint values (AMSR2)
-  # --- source reader: VIIRS_CLDPROP_D3 (resolution 111.0 km) ---
-  # valid_min/valid_max are the CLDPROP_D3_VIIRS_NOAA20 Cloud_Optical_Thickness_Combined group's
-  #     valid_min/valid_max. A PSF-weighted mean of in-range cells stays in that range; the reader
-  #     masks only the source _FillValue and does not reject out-of-range cells.
-  VIIRS_CLDPROP_D3_Cloud_Optical_Thickness:
-    dtype: float32
-    dimensions: ["CAMERA_TIME", "PSEUDOFOOTPRINT"]
-    attributes:
-      long_name: Cloud optical thickness for combined phase clouds (primary retrieval for cloudy scenes), daily L3 mean (NOAA20)
-      valid_min: 0.0
-      valid_max: 150.0
-  VIIRS_CLDPROP_D3_Cloud_Optical_Thickness_Standard_Deviation:
-    dtype: float32
-    dimensions: ["CAMERA_TIME", "PSEUDOFOOTPRINT"]
-    attributes:
-      long_name: Standard deviation of cloud optical thickness for combined phase clouds (primary retrieval for cloudy scenes), PSF-weighted over within-footprint daily L3 means (NOAA20)
-  VIIRS_CLDPROP_D3_Cloud_Top_Pressure:
-    dtype: float32
-    dimensions: ["CAMERA_TIME", "PSEUDOFOOTPRINT"]
-    attributes:
-      long_name: Cloud top pressure (NOAA20)
-      units: "hPa"
-  VIIRS_CLDPROP_D3_Cloud_Top_Pressure_Standard_Deviation:
-    dtype: float32
-    dimensions: ["CAMERA_TIME", "PSEUDOFOOTPRINT"]
-    attributes:
-      long_name: Standard deviation of cloud top pressure, PSF-weighted over within-footprint values (NOAA20)
-      units: "hPa"
-
   # ---------------------------------------------------------------------------
   # Libera WFOV CAM algorithm outputs: passed through from Libera's CF-CAM
   #     product, already one value per footprint (NOT from external readers).
@@ -305,7 +230,7 @@ variables:
     attributes:
       long_name: Quality flags (bitwise)
       # CF flag metadata. Quality_Flag ORs CameraFootprintQualityFlag (masks 1, 2) with
-      # FmatchCoverageFlag (masks 1, 4, 8, 16); both enums use mask 1 for partial coverage.
+      # FmatchCoverageFlag (masks 1, 4, 8, 16, 32); both enums use mask 1 for partial coverage.
       # flag_masks/flag_meanings let a consumer decode each bit without reading source:
       #   1 = partial_coverage           (some -- not all -- block corners were off-Earth, or
       #                                    75% <= PSF-energy coverage < 95%)
@@ -315,5 +240,8 @@ variables:
       #   8 = limb_truncated             (bounding box clipped at the Earth's limb)
       #  16 = off_limb                   (view centroid off the limb; no Earth footprint,
       #                                    external variables left at fill)
-      flag_masks: [1, 2, 4, 8, 16]
-      flag_meanings: "partial_coverage center_pixel_substituted insufficient_coverage limb_truncated off_limb"
+      #  32 = not_matched                (not matched to any external source: an input the PSF is
+      #                                    sized from is missing; external variables and
+      #                                    PSF_Coverage_Fraction left at fill)
+      flag_masks: [1, 2, 4, 8, 16, 32]
+      flag_meanings: "partial_coverage center_pixel_substituted insufficient_coverage limb_truncated off_limb not_matched"

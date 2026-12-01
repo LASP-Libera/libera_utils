@@ -15,9 +15,9 @@ from libera_utils.footprint_matching.sources import build_sources
 from libera_utils.footprint_matching.types import BoundingBox, OperationalMode
 from tests.plugins.footprint_matching_fixtures import ERA5_FIXTURE_TIME
 
-MODE = OperationalMode.CAM
-INACTIVE_SOURCE = "CLDPIX"
-"""A registered source the CAM product does not use."""
+MODE = OperationalMode.IMAGER_CAMTIME
+INACTIVE_SOURCE = "ERA5_Pressure"
+"""A registered source the IMAGER-CAMTIME product does not use."""
 
 
 def _placeholder_paths(tmp_path: Path) -> dict[str, list[Path]]:
@@ -44,43 +44,43 @@ class TestBuildSources:
     def test_opens_no_granule_until_the_first_samples_in(self, tmp_path):
         readers = build_sources(MODE, _placeholder_paths(tmp_path))
         with pytest.raises(OSError, match="Unknown file format"):
-            readers["VIIRS_CLDPROP_D3"].samples_in(BoundingBox(0.5, 1.5, 10.5, 11.5), ERA5_FIXTURE_TIME)
+            readers["VIIRS_AOD"].samples_in(BoundingBox(0.5, 1.5, 10.5, 11.5), ERA5_FIXTURE_TIME)
 
 
 class TestBuildSourcesRejects:
     def test_missing_active_source_raises_keyerror(self, tmp_path):
         paths = _placeholder_paths(tmp_path)
-        del paths["VIIRS_CLDPROP_D3"]
-        with pytest.raises(KeyError, match=r"source_file_paths has no entry for active sources \['VIIRS_CLDPROP_D3'\]"):
+        del paths["VIIRS_AOD"]
+        with pytest.raises(KeyError, match=r"source_file_paths has no entry for active sources \['VIIRS_AOD'\]"):
             build_sources(MODE, paths)
 
     def test_unused_source_raises_keyerror(self, tmp_path):
         paths = _placeholder_paths(tmp_path)
-        paths[INACTIVE_SOURCE] = [tmp_path / "cldpix.nc"]
-        with pytest.raises(KeyError, match=r"keys \['CLDPIX'\] that mode 'FMATCH-CAM' does not use"):
+        paths[INACTIVE_SOURCE] = [tmp_path / "era5_pressure.nc"]
+        with pytest.raises(KeyError, match=r"keys \['ERA5_Pressure'\] that mode 'FMATCH-IMAGER-CAMTIME' does not use"):
             build_sources(MODE, paths)
 
     def test_misspelled_key_is_reported_as_itself(self, tmp_path):
         """The unexpected-key check runs before the missing-key check, so a typo names itself."""
         paths = _placeholder_paths(tmp_path)
-        paths["VIIRS_CLDPRP_D3"] = paths.pop("VIIRS_CLDPROP_D3")
-        with pytest.raises(KeyError, match=r"keys \['VIIRS_CLDPRP_D3'\]"):
+        paths["VIIRS_AD"] = paths.pop("VIIRS_AOD")
+        with pytest.raises(KeyError, match=r"keys \['VIIRS_AD'\]"):
             build_sources(MODE, paths)
 
     def test_single_path_entry_raises_typeerror(self, tmp_path):
         paths = _placeholder_paths(tmp_path)
-        paths["VIIRS_CLDPROP_D3"] = paths["VIIRS_CLDPROP_D3"][0]
+        paths["VIIRS_AOD"] = paths["VIIRS_AOD"][0]
         with pytest.raises(TypeError, match="Wrap it in a list"):
             build_sources(MODE, paths)
 
     def test_empty_entry_raises_valueerror(self, tmp_path):
         paths = _placeholder_paths(tmp_path)
-        paths["VIIRS_CLDPROP_D3"] = []
+        paths["VIIRS_AOD"] = []
         with pytest.raises(ValueError, match="at least one staged granule"):
             build_sources(MODE, paths)
 
     def test_missing_granule_raises_filenotfounderror(self, tmp_path):
         paths = _placeholder_paths(tmp_path)
-        paths["VIIRS_CLDPROP_D3"] = [tmp_path / "absent.nc"]
-        with pytest.raises(FileNotFoundError, match="VIIRSCldpropD3Reader .* not existing files"):
+        paths["VIIRS_AOD"] = [tmp_path / "absent.nc"]
+        with pytest.raises(FileNotFoundError, match="VIIRSAODReader .* not existing files"):
             build_sources(MODE, paths)
