@@ -7,15 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- `FmatchCoverageFlag.NOT_MATCHED` (bit 5, mask 32, `not_matched`) in `Quality_Flag` of FMATCH-CAM-CAMTIME and FMATCH-IMAGER-CAMTIME, and a `Matching_Status` global attribute on both products, saying why they are not matched.
-
-### Changed
-
-- The camera-timescale FMATCH runs write an unmatched product instead of raising `ValueError`, until CF-CAM-CAMTIME carries the camera ephemeris (LIBSDC-943). The CF-CAM-CAMTIME pass-through variables, `Sunglint_Angle` and `Cloud_Fraction_Camera` are real; every external variable and `PSF_Coverage_Fraction` is fill; and every footprint is flagged `NOT_MATCHED`. The manifest must still list each reader's granule and each is still date-checked, but none is read or listed in `InputGranules`.
-- `assemble_fmatch_dataset` and `write_fmatch_product` write a camera-timescale mode unmatched without `allow_placeholders`, and raise `ValueError` if given `sources`, `source_file_paths` or `weigher` for one.
-
 ## [5.29.0] - 2026-12-01
 
 _Note:_ The changes below to `libera_utils.footprint_matching` are not breaking: no operational processing step
@@ -26,11 +17,13 @@ uses them yet, so this is a minor release that existing `5.x` dependency specifi
 - `libera_utils.footprint_matching.footprint_match_algorithm`, one runner for the four FMATCH products, run as `libera-utils fmatch <manifest>` from the `libera-utils-fmatch` Docker target. The manifest's `configuration["processing_step_id"]` or `--processing_step_id` picks the product. (#92)
   - It reads L1B RAD-4CH, or CF-CAM-CAMTIME for the camera-timescale products, and FMATCH-CAM also reads CF-CAM `Cloud_Fraction` (percent), matched to the footprints by exact `radiometer_time`. Every input, the ancillary granules included, is picked out of the manifest's `files` by the product its name parses to, and each reader is given the granules of its `PRODUCT_ID`; a file whose name does not parse as a Libera or ancillary product raises `FmatchInputError`. A version archive (`AncillaryVersionArchiveFilename`), such as IGBP's, is unpacked to its product's files once per run.
   - It raises `FmatchInputError` for a missing or unusable input, including an ancillary granule dated more than its reader's `GRANULE_DATE_WINDOW` from the footprints or a version archive that is not the reader's only granule, holds a file in its product's form whose fields do not parse, or does not hold one release of its product's files, and `CloudFractionTimeMismatchError` when CF-CAM rows do not line up with the L1B times.
-  - The camera-timescale products raise `ValueError` at aggregation until CF-CAM-CAMTIME carries the camera ephemeris (LIBSDC-943).
+  - The camera-timescale products are written unmatched until CF-CAM-CAMTIME carries the camera ephemeris (LIBSDC-943): the CF-CAM-CAMTIME pass-through variables, `Sunglint_Angle` and `Cloud_Fraction_Camera` are real, every external variable and `PSF_Coverage_Fraction` is fill, and every footprint is flagged `NOT_MATCHED`. The manifest must still list each reader's granule and each is still date-checked, but none is read or listed in `InputGranules`.
+- `FmatchCoverageFlag.NOT_MATCHED` (bit 5, mask 32, `not_matched`) in `Quality_Flag` of FMATCH-CAM-CAMTIME and FMATCH-IMAGER-CAMTIME, and a `Matching_Status` global attribute on both products, saying why they are not matched. (#92)
 - The FMATCH user guide, `doc/source/user-docs/fmatch.md`. (#92)
 
 ### Changed
 
+- `assemble_fmatch_dataset` and `write_fmatch_product` write a camera-timescale mode unmatched without `allow_placeholders`, and raise `ValueError` if given `sources`, `source_file_paths` or `weigher` for one. (#92)
 - Every `AncillaryReader` sets `PRODUCT_ID`, the `DataLevel.ANC` product it reads; a reader without one raises `TypeError` when defined. (#92)
 - `AncillaryReader.granule_span(path)` is public (was `PassReader._granule_span`), and `GRANULE_DATE_WINDOW` is a class attribute, one day by default and `None` for IGBP. A reader with a window and no `granule_span` raises `TypeError` when defined. (#92)
 - The NISE and VIIRS AOD readers, which read one daily granule, set `GRANULE_DATE_WINDOW` to 0 days, so FMATCH accepts only the granule of the input's own day for them and raises `FmatchInputError` for one of an adjacent day. (#92)
