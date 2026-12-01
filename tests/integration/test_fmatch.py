@@ -21,7 +21,6 @@ import xarray as xr
 from cloudpathlib import S3Path
 
 from libera_utils import cli
-from libera_utils.constants import DataProductIdentifier
 from libera_utils.footprint_matching.footprint_match_algorithm import (
     L1B_TIME_VARIABLE,
     RUNNER_CONFIGS,
@@ -32,7 +31,7 @@ from libera_utils.io.filenaming import MANIFEST_FILE_REGEX, LiberaDataProductFil
 from libera_utils.io.manifest import Manifest, ManifestType
 from libera_utils.io.smart_open import smart_copy_file
 from libera_utils.version import version
-from tests.plugins.manifest_fixtures import FMATCH_STAGED_GRANULE_NAMES, FMATCH_STAGED_IGBP_TILE_NAME
+from tests.plugins.manifest_fixtures import FMATCH_STAGED_GRANULE_NAMES
 
 pytestmark = pytest.mark.integration
 
@@ -120,18 +119,13 @@ def test_radiometer_timescale_run_writes_product_and_output_manifest(
     # Copied to local disk because xarray opens a file, not an S3 object.
     local_product = smart_copy_file(product_path, tmp_path / Path(product_path).name)
     with xr.open_dataset(local_product) as product, xr.open_dataset(l1b_file) as l1b:
-        # Provenance names the L1B input and any CF-CAM input, then every listed granule, so each active reader was
-        # handed its file.
+        # Provenance names the L1B input and any CF-CAM input, then every listed granule under its manifest name, so
+        # each active reader was handed its file. IGBP's is its version archive, not the tile unpacked from it.
         input_granules = product.attrs["InputGranules"].split(",")
         assert input_granules[: len(input_files)] == [path.name for path in input_files]
         assert sorted(input_granules[len(input_files) :]) == sorted(
-            FMATCH_STAGED_IGBP_TILE_NAME
-            if product_id is DataProductIdentifier.anc_modis_igbp
-            else FMATCH_STAGED_GRANULE_NAMES[product_id]
-            for product_id in (
-                ReaderRegistry.get(reader_key).PRODUCT_ID
-                for reader_key in ReaderRegistry.get_readers_for_mode(config.mode)
-            )
+            FMATCH_STAGED_GRANULE_NAMES[ReaderRegistry.get(reader_key).PRODUCT_ID]
+            for reader_key in ReaderRegistry.get_readers_for_mode(config.mode)
         )
         assert product.attrs["algorithm_version"] == version()
 

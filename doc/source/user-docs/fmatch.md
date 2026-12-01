@@ -288,6 +288,7 @@ A variant needs:
    external variables;
 3. a `ProcessingStepIdentifier` member for the step that writes it, with the product it writes;
 4. an `FmatchRunnerConfig` (the mode, its Libera input product, its cloud-fraction input or `None`, its log label
-   and, for a camera-timescale mode, its footprint loader) added to `RUNNER_CONFIGS` under that step.
+   and, for a camera-timescale mode, whether it reads the cloud fraction from its CF-CAM-CAMTIME input) added to
+   `RUNNER_CONFIGS` under that step.
 
 The `--processing_step_id` choices and the steps `run_algorithm` accepts follow `RUNNER_CONFIGS`.

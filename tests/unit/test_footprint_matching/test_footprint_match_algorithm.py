@@ -1,7 +1,6 @@
 """Unit tests for ``footprint_match_algorithm``: the processing step dispatch, the input selection, the
 camera-timescale inputs and the manifest-driven runner."""
 
-import dataclasses
 import functools
 import logging
 import re
@@ -18,15 +17,12 @@ from cloudpathlib import S3Path
 from libera_utils.constants import DataProductIdentifier, ProcessingStepIdentifier
 from libera_utils.footprint_matching import footprint_match_algorithm, product
 from libera_utils.footprint_matching.footprint_match_algorithm import (
-    CAM_CAMTIME_CONFIG,
     PROCESSING_STEP_ID_CONFIGURATION_KEY,
     RUNNER_CONFIGS,
     CloudFractionTimeMismatchError,
     ProcessingStepIdMismatchError,
     RadiometerCloudFraction,
-    _ancillary_source_file_paths,
-    _load_cam_camtime_footprints,
-    _load_imager_camtime_footprints,
+    _load_camtime_footprints,
     _materialize_ancillary_inputs,
     ancillary_inputs_by_reader,
     check_ancillary_granule_dates,
@@ -134,7 +130,7 @@ class TestCameraTimescaleInputs:
     ):
         cf_file = cf_cam_camtime_file_factory(n_images=2, n_pixels_x=2, n_pixels_y=2, n_padded=3)
 
-        footprints, cloud_fraction = _load_cam_camtime_footprints(cf_file)
+        footprints, cloud_fraction = _load_camtime_footprints(cf_file, with_cloud_fraction=True)
 
         assert len(footprints) == 5
         expected = cf_cam_camtime_dataset_factory(n_images=2, n_pixels_x=2, n_pixels_y=2)["Cloud_Fraction"].values
@@ -143,7 +139,7 @@ class TestCameraTimescaleInputs:
     def test_imager_camtime_loader_reads_no_cloud_fraction(self, cf_cam_camtime_file_factory):
         cf_file = cf_cam_camtime_file_factory(n_images=1)
 
-        footprints, cloud_fraction = _load_imager_camtime_footprints(cf_file)
+        footprints, cloud_fraction = _load_camtime_footprints(cf_file, with_cloud_fraction=False)
 
         assert len(footprints) == 9
         assert cloud_fraction is None
@@ -152,14 +148,20 @@ class TestCameraTimescaleInputs:
         cf_file = cf_cam_camtime_file_factory(with_cloud_fraction=False)
 
         with pytest.raises(FmatchInputError, match="Cloud_Fraction"):
-            _load_cam_camtime_footprints(cf_file)
+            _load_camtime_footprints(cf_file, with_cloud_fraction=True)
 
-    def test_camera_timescale_config_without_loader_raises(self, cf_cam_camtime_file_factory):
-        cf_file = cf_cam_camtime_file_factory()
-        config = dataclasses.replace(CAM_CAMTIME_CONFIG, camera_footprint_loader=None)
+    @pytest.mark.parametrize("step", list(RUNNER_CONFIGS))
+    def test_only_cam_camtime_reads_the_camtime_cloud_fraction(self, step):
+        assert RUNNER_CONFIGS[step].reads_camtime_cloud_fraction is (step is CAM_CAMTIME)
 
-        with pytest.raises(ValueError, match="camera_footprint_loader"):
-            run_footprint_matching(cf_file, config)
+    @pytest.mark.parametrize("step", [CAM_CAMTIME, IMAGER_CAMTIME])
+    def test_run_reads_the_cloud_fraction_as_its_config_says(self, step, cf_cam_camtime_file_factory):
+        cf_file = cf_cam_camtime_file_factory(n_images=1)
+
+        footprints, cloud_fraction = run_footprint_matching(cf_file, RUNNER_CONFIGS[step])
+
+        assert len(footprints) == 9
+        assert (cloud_fraction is not None) is RUNNER_CONFIGS[step].reads_camtime_cloud_fraction
 
     @pytest.mark.usefixtures("fake_aggregation")
     @pytest.mark.parametrize("step", [CAM_CAMTIME, IMAGER_CAMTIME])
@@ -175,7 +177,9 @@ class TestCameraTimescaleInputs:
         )
 
         with pytest.raises(ValueError, match="Camera pseudo-footprints carry no L1B ephemeris"):
-            create_and_write_data_product(cf_file, tmp_path, config, ancillary_inputs)
+            create_and_write_data_product(
+                cf_file, tmp_path, config, ancillary_inputs, ancillary_granule_names=[p.name for p in staged.values()]
+            )
 
     def test_input_missing_pseudofootprint_variables_fails_the_run(self, tmp_path, cf_cam_camtime_dataset_factory):
         dataset = cf_cam_camtime_dataset_factory().drop_vars("PSF_Bbox_Flags")
@@ -183,28 +187,9 @@ class TestCameraTimescaleInputs:
         dataset.to_netcdf(cf_file)
 
         with pytest.raises(FmatchInputError, match="PSF_Bbox_Flags"):
-            create_and_write_data_product(cf_file, tmp_path, RUNNER_CONFIGS[CAM_CAMTIME], {})
-
-
-class TestAncillarySourceFilePaths:
-    """The staged inventory reaches assembly only as local granules for every reader."""
-
-    def test_empty_inventory_raises(self):
-        with pytest.raises(ValueError, match="No ancillary inputs"):
-            _ancillary_source_file_paths({})
-
-    def test_reader_without_granule_raises(self):
-        with pytest.raises(ValueError, match="ERA5_Surface"):
-            _ancillary_source_file_paths({"ERA5_Surface": []})
-
-    def test_s3_granule_raises(self):
-        granule = S3Path("s3://bucket/igbp/tile.hdf")
-        with pytest.raises(ValueError, match="'IGBP' is still in S3"):
-            _ancillary_source_file_paths({"IGBP": [granule]})
-
-    def test_local_granules_pass_through(self, tmp_path):
-        granules = [tmp_path / "a.nc", tmp_path / "b.nc"]
-        assert _ancillary_source_file_paths({"ERA5_Surface": granules}) == {"ERA5_Surface": granules}
+            create_and_write_data_product(
+                cf_file, tmp_path, RUNNER_CONFIGS[CAM_CAMTIME], {}, ancillary_granule_names=[]
+            )
 
 
 class TestAncillaryInputsByReader:
@@ -312,7 +297,15 @@ class TestUnpackVersionArchives:
         assert local == {"IGBP": [local_dir / "IGBP" / tile_name]}
         assert (local_dir / "IGBP" / tile_name).read_bytes() == tile_bytes
         assert sorted(p.name for p in (local_dir / "IGBP").iterdir()) == [tile_name]
-        assert archive.exists()
+
+    def test_local_archive_is_not_deleted(self, tmp_path, igbp_tile):
+        tile_name, tile_bytes = igbp_tile
+        archive = _write_zip(tmp_path / IGBP_ARCHIVE_NAME, {tile_name: tile_bytes})
+
+        _materialize_ancillary_inputs({"IGBP": [archive]}, tmp_path / "local")
+
+        with zipfile.ZipFile(archive) as zip_file:
+            assert zip_file.namelist() == [tile_name]
 
     def test_unpacked_tile_reads_as_the_sample(self, tmp_path, igbp_tile, fmatch_real_ancillary_granules):
         tile_name, tile_bytes = igbp_tile
@@ -530,7 +523,11 @@ class TestRunAlgorithm:
         with xr.open_dataset(product_path) as written:
             granules = written.attrs["InputGranules"].split(",")
         assert granules[: len(manifest_files)] == [path.name for path in manifest_files]
-        assert len(granules) == len(manifest_files) + len(ReaderRegistry.get_readers_for_mode(config.mode))
+        # The ancillary granules follow under their manifest names, IGBP's version archive rather than its tile.
+        assert granules[len(manifest_files) :] == [
+            FMATCH_STAGED_GRANULE_NAMES[ReaderRegistry.get(reader_key).PRODUCT_ID]
+            for reader_key in sorted(ReaderRegistry.get_readers_for_mode(config.mode))
+        ]
 
     @pytest.mark.usefixtures("fake_aggregation", "dropbox")
     def test_cam_writes_cf_cam_cloud_fraction_matched_by_time(
@@ -762,7 +759,14 @@ class TestCheckAncillaryGranuleDates:
         monkeypatch.setattr(footprint_match_algorithm, "write_fmatch_product", pytest.fail)
 
         with pytest.raises(FmatchInputError, match="dated outside"):
-            create_and_write_data_product(input_file, tmp_path, config, ancillary_inputs, cloud_fraction=cloud_fraction)
+            create_and_write_data_product(
+                input_file,
+                tmp_path,
+                config,
+                ancillary_inputs,
+                cloud_fraction=cloud_fraction,
+                ancillary_granule_names=[path.name for path in staged.values()],
+            )
         assert checked["source_file_paths"] == ancillary_inputs
         np.testing.assert_array_equal(np.unique(checked["footprint_time"]), expected_times)
 
@@ -969,7 +973,9 @@ class TestCreateAndWriteCloudFractionInput:
 
     def test_cam_without_cloud_fraction_raises(self, tmp_path, l1b_radiometer_file_factory):
         with pytest.raises(ValueError, match="requires the CF-CAM cloud fraction"):
-            create_and_write_data_product(l1b_radiometer_file_factory(), tmp_path, RUNNER_CONFIGS[CAM], {})
+            create_and_write_data_product(
+                l1b_radiometer_file_factory(), tmp_path, RUNNER_CONFIGS[CAM], {}, ancillary_granule_names=[]
+            )
 
     def test_imager_with_cloud_fraction_raises(self, tmp_path, l1b_radiometer_file_factory, cf_cam_file_factory):
         l1b_file = l1b_radiometer_file_factory()
@@ -977,4 +983,11 @@ class TestCreateAndWriteCloudFractionInput:
         cloud_fraction = load_cf_cam_cloud_fraction([cf_cam_file_factory(times)])
 
         with pytest.raises(ValueError, match="takes no CF-CAM input"):
-            create_and_write_data_product(l1b_file, tmp_path, RUNNER_CONFIGS[IMAGER], {}, cloud_fraction=cloud_fraction)
+            create_and_write_data_product(
+                l1b_file,
+                tmp_path,
+                RUNNER_CONFIGS[IMAGER],
+                {},
+                cloud_fraction=cloud_fraction,
+                ancillary_granule_names=[],
+            )

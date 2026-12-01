@@ -59,13 +59,7 @@ from libera_utils.logutil import configure_task_logging
 from libera_utils.version import version
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from libera_utils.footprint_matching.types import PseudoFootprint
-
-    # A camera-timescale footprint loader turns one CF-CAM-CAMTIME file, local or in S3, into this mode's
-    # pseudo-footprints and, for modes that carry it, the per-footprint Camera Cloud Fraction.
-    CameraFootprintLoader = Callable[[str | Path | S3Path], tuple[list[PseudoFootprint], np.ndarray | None]]
 
 logger = logging.getLogger(__name__)
 
@@ -215,18 +209,16 @@ class FmatchRunnerConfig:
         (FMATCH-CAM-CAMTIME's cloud fraction is bundled in ``input_product_id``) and the IMAGER modes.
     log_prefix : str
         Short label used in task-log filenames (e.g. ``fmatch_cam``).
-    camera_footprint_loader : CameraFootprintLoader or None
-        For camera-timescale modes, the callable that turns one local input file into
-        ``(pseudo-footprints, cloud_fraction_camera_or_None)``. Both read CF-CAM-CAMTIME;
-        FMATCH-CAM-CAMTIME's also returns the cloud fraction. ``None`` (and unused) for
-        radiometer-timescale modes.
+    reads_camtime_cloud_fraction : bool
+        Whether the run reads ``Cloud_Fraction`` from its CF-CAM-CAMTIME input along with the pseudo-footprints and
+        writes it as ``cloud_fraction_camera``. True for FMATCH-CAM-CAMTIME only.
     """
 
     mode: OperationalMode
     input_product_id: DataProductIdentifier
     cloud_fraction_product_id: DataProductIdentifier | None
     log_prefix: str
-    camera_footprint_loader: CameraFootprintLoader | None = None
+    reads_camtime_cloud_fraction: bool = False
 
     @property
     def is_camera_timescale(self) -> bool:
@@ -239,72 +231,46 @@ class FmatchRunnerConfig:
         return fmatch_time_variable(self.mode)
 
 
-# --- Camera-timescale footprint loaders ----------------------------------------------------------------------------
-#
-# Each camera-timescale config points its camera_footprint_loader at one of these. Both read the pseudo-footprints
-# from a CF-CAM-CAMTIME file; they differ only in whether the mode carries the Camera Cloud Fraction.
+def _load_camtime_footprints(
+    input_path: str | Path | S3Path, *, with_cloud_fraction: bool
+) -> tuple[list[PseudoFootprint], np.ndarray | None]:
+    """Read the pseudo-footprints, and optionally their cloud fraction, from a CF-CAM-CAMTIME file.
 
-
-def _load_cam_camtime_footprints(input_path: str | Path | S3Path) -> tuple[list[PseudoFootprint], np.ndarray]:
-    """Read pseudo-footprints and cloud fraction from a CF-CAM-CAMTIME file.
-
-    The camera-timescale footprint loader for FMATCH-CAM-CAMTIME. The cloud fraction is flattened with
-    the same real-cell mask as the footprints, so it aligns 1:1 with them.
+    The cloud fraction is flattened with the same real-cell mask as the footprints, so it aligns 1:1 with them.
 
     Parameters
     ----------
     input_path : str | pathlib.Path | cloudpathlib.S3Path
         Path to a CF-CAM-CAMTIME NetCDF file, local or in S3.
+    with_cloud_fraction : bool
+        Whether to read ``Cloud_Fraction`` as well (FMATCH-CAM-CAMTIME); otherwise it is left unread.
 
     Returns
     -------
-    tuple[list[PseudoFootprint], numpy.ndarray]
-        The pseudo-footprints and their per-footprint ``cloud_fraction_camera`` values.
+    tuple[list[PseudoFootprint], numpy.ndarray | None]
+        The pseudo-footprints and their per-footprint ``cloud_fraction_camera`` values, or ``None`` when
+        ``with_cloud_fraction`` is false.
 
     Raises
     ------
     FmatchInputError
-        If the file lacks a variable needed to read the pseudo-footprints, or has no ``Cloud_Fraction`` variable.
+        If the file lacks a variable needed to read the pseudo-footprints, or ``with_cloud_fraction`` is true and the
+        file has no ``Cloud_Fraction`` variable.
     """
     with smart_open(input_path) as handle, xr.open_dataset(handle, engine="h5netcdf") as cf_dataset:
-        cf_dataset = cf_dataset.load()
-    footprints = pseudofootprints_from_camtime_dataset(cf_dataset)
-    if CF_CAM_CLOUD_FRACTION_VARIABLE not in cf_dataset:
-        raise FmatchInputError(
-            f"CF-CAM-CAMTIME input {AnyPath(input_path).name} has no {CF_CAM_CLOUD_FRACTION_VARIABLE} variable, which "
-            "FMATCH-CAM-CAMTIME writes as cloud_fraction_camera. Regenerate the input with the Camera Cloud Fraction "
-            f"algorithm so it carries {CF_CAM_CLOUD_FRACTION_VARIABLE}."
-        )
-    # Boolean-mask indexing returns row-major order, matching the reconstruction order.
-    mask = camtime_real_cell_mask(cf_dataset)
-    cloud_fraction_camera = np.asarray(cf_dataset[CF_CAM_CLOUD_FRACTION_VARIABLE].values, dtype=np.float32)[mask]
+        footprints = pseudofootprints_from_camtime_dataset(cf_dataset)
+        if not with_cloud_fraction:
+            return footprints, None
+        if CF_CAM_CLOUD_FRACTION_VARIABLE not in cf_dataset:
+            raise FmatchInputError(
+                f"CF-CAM-CAMTIME input {AnyPath(input_path).name} has no {CF_CAM_CLOUD_FRACTION_VARIABLE} variable, "
+                "which FMATCH-CAM-CAMTIME writes as cloud_fraction_camera. Regenerate the input with the Camera Cloud "
+                f"Fraction algorithm so it carries {CF_CAM_CLOUD_FRACTION_VARIABLE}."
+            )
+        # Boolean-mask indexing returns row-major order, matching the reconstruction order.
+        mask = camtime_real_cell_mask(cf_dataset)
+        cloud_fraction_camera = np.asarray(cf_dataset[CF_CAM_CLOUD_FRACTION_VARIABLE].values, dtype=np.float32)[mask]
     return footprints, cloud_fraction_camera
-
-
-def _load_imager_camtime_footprints(input_path: str | Path | S3Path) -> tuple[list[PseudoFootprint], None]:
-    """Read pseudo-footprints from a CF-CAM-CAMTIME file, without its cloud fraction.
-
-    The camera-timescale footprint loader for FMATCH-IMAGER-CAMTIME, which takes its cloud information
-    from the imager readers and declares no ``cloud_fraction_camera``.
-
-    Parameters
-    ----------
-    input_path : str | pathlib.Path | cloudpathlib.S3Path
-        Path to a CF-CAM-CAMTIME NetCDF file, local or in S3.
-
-    Returns
-    -------
-    tuple[list[PseudoFootprint], None]
-        The pseudo-footprints and ``None`` (no cloud fraction).
-
-    Raises
-    ------
-    FmatchInputError
-        If the file lacks a variable needed to read the pseudo-footprints.
-    """
-    with smart_open(input_path) as handle, xr.open_dataset(handle, engine="h5netcdf") as cf_dataset:
-        footprints = pseudofootprints_from_camtime_dataset(cf_dataset.load())
-    return footprints, None
 
 
 # --- Per-variant runner configs ------------------------------------------------------------------------------------
@@ -324,13 +290,13 @@ CAM_CONFIG = FmatchRunnerConfig(
 )
 
 # FMATCH-CAM-CAMTIME (camera timescale): the camera-timescale near-real-time product. Its input is CF-CAM-CAMTIME,
-# which carries the pseudo-footprints and the cloud fraction; _load_cam_camtime_footprints reads both.
+# which carries the pseudo-footprints and the cloud fraction, and the run reads both.
 CAM_CAMTIME_CONFIG = FmatchRunnerConfig(
     mode=OperationalMode.CAM_CAMTIME,
     input_product_id=DataProductIdentifier.l2_cf_cam_camtime,
     cloud_fraction_product_id=None,  # bundled in input_product_id (CF-CAM-CAMTIME)
     log_prefix="fmatch_cam_camtime",
-    camera_footprint_loader=_load_cam_camtime_footprints,
+    reads_camtime_cloud_fraction=True,
 )
 
 # FMATCH-IMAGER (radiometer timescale): the RBSP Climate Quality product -- the highest latency rank of the
@@ -346,14 +312,13 @@ IMAGER_CONFIG = FmatchRunnerConfig(
 # FMATCH-IMAGER-CAMTIME (camera timescale): the RBSP Climate Quality camera-timescale product; requires RBSP inputs so
 # it does not run during the first operational year, and is produced from mission start by reprocessing once they
 # exist. Like CAM-CAMTIME it reads its pseudo-footprints from
-# CF-CAM-CAMTIME, but it declares no cloud_fraction_camera (cloud info comes from the imager readers), so
-# _load_imager_camtime_footprints leaves the cloud fraction unread.
+# CF-CAM-CAMTIME, but it declares no cloud_fraction_camera (cloud info comes from the imager readers), so the run
+# leaves the cloud fraction unread.
 IMAGER_CAMTIME_CONFIG = FmatchRunnerConfig(
     mode=OperationalMode.IMAGER_CAMTIME,
     input_product_id=DataProductIdentifier.l2_cf_cam_camtime,
     cloud_fraction_product_id=None,
     log_prefix="fmatch_imager_camtime",
-    camera_footprint_loader=_load_imager_camtime_footprints,
 )
 
 # Registry of every FMATCH runner, keyed by the processing step that writes its product. The input manifest's
@@ -496,14 +461,9 @@ def run_algorithm(
     logger.info("Step 2: Locating ancillary inputs")
     files_by_product = manifest_files_by_product_id(input_manifest)
     ancillary_inputs = ancillary_inputs_by_reader(files_by_product, config.mode)
-    logger.info(
-        {
-            "msg": "Ancillary inputs",
-            "granules": {
-                key: [AnyPath(path).name for path in paths] for key, paths in sorted(ancillary_inputs.items())
-            },
-        }
-    )
+    granule_names_by_reader = {key: [AnyPath(path).name for path in paths] for key, paths in ancillary_inputs.items()}
+    logger.info({"msg": "Ancillary inputs", "granules": granule_names_by_reader})
+    ancillary_granule_names = [name for names in granule_names_by_reader.values() for name in names]
 
     # Step 3: Collect the input file(s) from the manifest.
     input_label = config.input_product_id.value
@@ -533,6 +493,7 @@ def run_algorithm(
                 config=config,
                 cloud_fraction=cloud_fraction,
                 ancillary_inputs=local_ancillary_inputs,
+                ancillary_granule_names=ancillary_granule_names,
             )
             output_data_file_paths.append(output_file)
 
@@ -672,7 +633,9 @@ def _materialize_ancillary_inputs(
     Local granules are passed through unchanged; each S3 granule is copied to ``local_dir/<reader key>/<name>``. A
     version archive (:class:`~libera_utils.io.filenaming.AncillaryVersionArchiveFilename`, the zip holding every
     file of one version of IGBP or the land/ocean mask) is replaced by the product's files it holds, unpacked to
-    ``local_dir/<reader key>/`` (see :func:`_unpack_version_archive`). An archive must be its reader's only granule.
+    ``local_dir/<reader key>/`` (see :func:`_unpack_version_archive`); the local copy of an S3 archive is deleted once
+    unpacked. An archive must be its reader's only granule, which is checked for every reader before any granule is
+    copied.
 
     Parameters
     ----------
@@ -693,28 +656,36 @@ def _materialize_ancillary_inputs(
         If a reader is given a version archive alongside any other granule, or an archive cannot be unpacked to one
         version's files (see :func:`_unpack_version_archive`).
     """
+    archive_readers: set[str] = set()
+    for reader_key, granules in ancillary_inputs.items():
+        archives = [archive.path.name for archive in map(_version_archive, granules) if archive is not None]
+        if archives and len(granules) > 1:
+            raise FmatchInputError(
+                f"Ancillary source {reader_key!r} is given version archive(s) {archives} among {len(granules)} "
+                "granules, but an archive holds every file of one version and must be the reader's only granule. List "
+                "one archive for it."
+            )
+        if archives:
+            archive_readers.add(reader_key)
+
     local_inputs: dict[str, list[Path]] = {}
     for reader_key, granules in ancillary_inputs.items():
-        archives = [archive for archive in map(_version_archive, granules) if archive is not None]
-        if archives:
-            if len(granules) > 1:
-                raise FmatchInputError(
-                    f"Ancillary source {reader_key!r} is given version archive(s) "
-                    f"{[archive.path.name for archive in archives]} among {len(granules)} granules, but an archive "
-                    "holds every file of one version and must be the reader's only granule. List one archive for it."
-                )
-            local_inputs[reader_key] = _unpack_version_archive(archives[0], local_dir / reader_key)
-            continue
+        reader_dir = local_dir / reader_key
         local_granules: list[Path] = []
         for granule in granules:
             if is_s3(granule):
-                local_granule = local_dir / reader_key / AnyPath(granule).name
-                local_granule.parent.mkdir(parents=True, exist_ok=True)
+                local_granule = reader_dir / AnyPath(granule).name
+                reader_dir.mkdir(parents=True, exist_ok=True)
                 smart_copy_file(granule, local_granule)
-                local_granules.append(local_granule)
             else:
-                local_granules.append(Path(str(granule)))
-        local_inputs[reader_key] = local_granules
+                local_granule = Path(str(granule))
+            local_granules.append(local_granule)
+        if reader_key in archive_readers:
+            local_inputs[reader_key] = _unpack_version_archive(
+                local_granules[0], reader_dir, delete_after=is_s3(granules[0])
+            )
+        else:
+            local_inputs[reader_key] = local_granules
     return local_inputs
 
 
@@ -737,20 +708,23 @@ def _version_archive(granule: Path | S3Path) -> AncillaryVersionArchiveFilename 
         return None
 
 
-def _unpack_version_archive(archive: AncillaryVersionArchiveFilename, out_dir: Path) -> list[Path]:
-    """Unpack the product's files from a version archive into one directory.
+def _unpack_version_archive(local_archive: Path, out_dir: Path, *, delete_after: bool) -> list[Path]:
+    """Unpack the product's files from a local version archive into one directory.
 
-    An S3 archive is copied to ``out_dir`` first and deleted once unpacked, so the run holds one local copy of the
-    files. A file in the archive is unpacked when its name, wherever it sits in the zip, is one of the product's
+    A file in the archive is unpacked when its name, wherever it sits in the zip, is one of the product's
     (:meth:`~libera_utils.io.filenaming.AncillaryVersionArchiveFilename.member_filename`), and is written under
     that name alone, never its path in the zip. Any other file, such as a README or a browse image, is skipped.
 
     Parameters
     ----------
-    archive : libera_utils.io.filenaming.AncillaryVersionArchiveFilename
-        The archive, local or in S3.
+    local_archive : pathlib.Path
+        The archive on local disk, named as
+        :class:`~libera_utils.io.filenaming.AncillaryVersionArchiveFilename` accepts.
     out_dir : pathlib.Path
         Directory the files are unpacked into. It is created if missing.
+    delete_after : bool
+        Whether to delete ``local_archive`` once it is unpacked, or fails to unpack: true for the run's own copy of an
+        S3 archive, so the run holds one local copy of the files, and false for an archive the run was given locally.
 
     Returns
     -------
@@ -764,12 +738,8 @@ def _unpack_version_archive(archive: AncillaryVersionArchiveFilename, out_dir: P
         fields do not parse, holds two of the product's files with one name, or holds files of more than one release
         (collection, or map year where the name gives one).
     """
+    archive = AncillaryVersionArchiveFilename(local_archive)
     out_dir.mkdir(parents=True, exist_ok=True)
-    local_archive = out_dir / archive.path.name
-    if is_s3(archive.path):
-        smart_copy_file(archive.path, local_archive)
-    else:
-        local_archive = Path(str(archive.path))
     try:
         with zipfile.ZipFile(local_archive) as zip_file:
             members = {}
@@ -821,7 +791,7 @@ def _unpack_version_archive(archive: AncillaryVersionArchiveFilename, out_dir: P
             "as ingested."
         ) from err
     finally:
-        if is_s3(archive.path):
+        if delete_after:
             local_archive.unlink(missing_ok=True)
     logger.info(
         {
@@ -861,17 +831,15 @@ def run_footprint_matching(
     Raises
     ------
     ValueError
-        If a camera-timescale mode has no ``camera_footprint_loader`` configured, or if a
-        radiometer-timescale L1B file has no usable footprints (raised by
-        :func:`load_l1b_radiometer_inputs`).
+        If a radiometer-timescale L1B file has no usable footprints (raised by :func:`load_l1b_radiometer_inputs`).
     FmatchInputError
         If a camera-timescale input lacks a variable needed to read the pseudo-footprints, or a FMATCH-CAM-CAMTIME
         input has no ``Cloud_Fraction``.
     """
     if config.is_camera_timescale:
-        if config.camera_footprint_loader is None:
-            raise ValueError(f"Camera-timescale mode {config.mode.value} has no camera_footprint_loader configured.")
-        footprints, cloud_fraction_camera = config.camera_footprint_loader(input_file_path)
+        footprints, cloud_fraction_camera = _load_camtime_footprints(
+            input_file_path, with_cloud_fraction=config.reads_camtime_cloud_fraction
+        )
         logger.info("Loaded %d camera pseudo-footprints", len(footprints))
         return footprints, cloud_fraction_camera
 
@@ -879,52 +847,6 @@ def run_footprint_matching(
     l1b_inputs = load_l1b_radiometer_inputs(input_file_path)
     logger.info("Read %d radiometer footprints", len(l1b_inputs[config.time_variable]))
     return l1b_inputs, None
-
-
-def _ancillary_source_file_paths(
-    ancillary_inputs: dict[str, list[Path | S3Path]],
-) -> dict[str, list[Path]]:
-    """Reduce the ancillary inventory to the per-reader local granule lists assembly needs.
-
-    :func:`ancillary_inputs_by_reader` gives a *list* of granules per reader, and each reader takes the
-    granule(s) of its source for the period (a reader that reads one granule per period raises when handed more).
-    This keeps every granule as a local path.
-
-    Parameters
-    ----------
-    ancillary_inputs : dict[str, list[pathlib.Path | cloudpathlib.S3Path]]
-        Reader key to its local granules, as :func:`run_algorithm` hands them on.
-
-    Returns
-    -------
-    dict[str, list[pathlib.Path]]
-        Reader-key -> local granule(s).
-
-    Raises
-    ------
-    ValueError
-        If the inventory is empty, if a reader has no granule, or if a granule is still in S3.
-    """
-    if not ancillary_inputs:
-        raise ValueError(
-            "No ancillary inputs were given, so the external variables cannot be computed. List the granules of "
-            "each active reader's product in the input manifest's files."
-        )
-    source_file_paths: dict[str, list[Path]] = {}
-    for reader_key, files in ancillary_inputs.items():
-        if not files:
-            raise ValueError(
-                f"Ancillary source {reader_key!r} has no granule. List at least one granule of its product in the input "
-                "manifest's files."
-            )
-        remote = [f for f in files if is_s3(f)]
-        if remote:
-            raise ValueError(
-                f"Ancillary source {reader_key!r} is still in S3 ({remote[0]}), but the readers need local files. "
-                "Run through run_algorithm, which copies S3 granules to local disk, or pass local paths."
-            )
-        source_file_paths[reader_key] = [Path(str(f)) for f in files]
-    return source_file_paths
 
 
 def _format_utc(time: np.datetime64) -> str:
@@ -997,8 +919,10 @@ def create_and_write_data_product(
     input_file_path: str | Path | S3Path,
     output_path: str | Path | S3Path,
     config: FmatchRunnerConfig,
-    ancillary_inputs: dict[str, list[Path | S3Path]],
+    ancillary_inputs: dict[str, list[Path]],
     cloud_fraction: RadiometerCloudFraction | None = None,
+    *,
+    ancillary_granule_names: list[str],
 ) -> LiberaDataProductFilename:
     """Run footprint matching on one input file and write the FMATCH data product.
 
@@ -1011,13 +935,16 @@ def create_and_write_data_product(
         Directory / prefix in the processing dropbox where the product file is written.
     config : FmatchRunnerConfig
         Runner parameters supplying the mode and input products.
-    ancillary_inputs : dict[str, list[pathlib.Path | cloudpathlib.S3Path]]
-        Reader key to its granules, from :func:`ancillary_inputs_by_reader`: at least one local granule for
-        every reader active for the mode.
+    ancillary_inputs : dict[str, list[pathlib.Path]]
+        Reader key to its local granules, with any S3 granule copied to local disk and any version archive unpacked:
+        at least one granule for every reader active for the mode.
     cloud_fraction : RadiometerCloudFraction, optional
         The CF-CAM cloud fraction from :func:`load_cf_cam_cloud_fraction`. Required when
         ``config.cloud_fraction_product_id`` is set (FMATCH-CAM), and must be ``None`` otherwise; the
         camera-timescale modes read their cloud fraction from ``input_file_path`` instead.
+    ancillary_granule_names : list[str]
+        Names of the ancillary granules as the input manifest lists them, a version archive under its own name rather
+        than the files unpacked from it. They are recorded in the product's provenance after the input file names.
 
     Returns
     -------
@@ -1034,11 +961,9 @@ def create_and_write_data_product(
         :meth:`RadiometerCloudFraction.values_for`).
     ValueError
         If ``cloud_fraction`` is given for a mode that takes no CF-CAM input, or is ``None`` for a mode that requires
-        it; if ``ancillary_inputs``
-        is empty, a reader in it has no granule, or a granule is still in S3; for a camera-timescale mode,
-        whose pseudo-footprints carry no ephemeris to size the PSF from (``TODO[LIBSDC-943]``); or for
-        any condition :func:`run_footprint_matching` raises it for; or if an ancillary granule's metadata does not give
-        its span (see :func:`check_ancillary_granule_dates`).
+        it; for a camera-timescale mode, whose pseudo-footprints carry no ephemeris to size the PSF from
+        (``TODO[LIBSDC-943]``); for any condition :func:`run_footprint_matching` raises it for; or if an ancillary
+        granule's metadata does not give its span (see :func:`check_ancillary_granule_dates`).
 
     Notes
     -----
@@ -1072,14 +997,13 @@ def create_and_write_data_product(
         )
         provenance.extend(cloud_fraction.file_names)
 
-    source_file_paths = _ancillary_source_file_paths(ancillary_inputs)
     if config.is_camera_timescale:
         footprint_time = np.array([footprint.time for footprint in inputs], dtype="datetime64[ns]")
     else:
         footprint_time = inputs[FMATCH_RADIOMETER_TIME_COORDINATE]
-    check_ancillary_granule_dates(source_file_paths, footprint_time)
-    provenance.extend(path.name for paths in source_file_paths.values() for path in paths)
-    logger.info("Aggregating external variables from %d ancillary source(s)", len(source_file_paths))
+    check_ancillary_granule_dates(ancillary_inputs, footprint_time)
+    provenance.extend(ancillary_granule_names)
+    logger.info("Aggregating external variables from %d ancillary source(s)", len(ancillary_inputs))
 
     logger.info("Writing %s data product for input %s", config.mode.value, input_file_name)
     output_file_path = write_fmatch_product(
@@ -1089,7 +1013,7 @@ def create_and_write_data_product(
         algorithm_version=version(),
         input_files=",".join(provenance),
         cloud_fraction_camera=cloud_fraction_camera,
-        source_file_paths=source_file_paths,
+        source_file_paths=ancillary_inputs,
     )
     logger.info("Wrote %s data product to %s", output_file_path.data_product_id.value, output_file_path.path)
     return output_file_path
