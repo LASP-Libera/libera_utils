@@ -9,17 +9,23 @@ conformant NetCDF file, for all four operational modes.
 What the product carries
 ------------------------
 Assembly and writing are wired for **every** operational mode, and each declared
-variable is filled by one of three routes:
+variable is filled by one of four routes:
 
 * **Input pass-through** - the geolocation and viewing angles come straight from
   the L1B Daily inputs (``L1B_PASSTHROUGH_VARIABLES`` for the radiometer modes) or
   from the camera pseudo-footprints (``real_columns`` in ``_assemble_camtime_dataset``).
   Each footprint's PSF bounding box (``PSF_Bbox_*``) comes from its ray-traced box.
 * **Computed** - the derived viewing geometry (``Sunglint_Angle``, via
-  :func:`compute_derived_viewing_geometry`) is always calculated, and the external
-  aggregated variables (:func:`aggregate_external_variables`) plus the coverage/QA
-  variables (``PSF_Coverage_Fraction`` / ``Quality_Flag``) are calculated whenever staged
+  :func:`compute_derived_viewing_geometry`) is always calculated, and for the
+  radiometer-timescale modes the external aggregated variables
+  (:func:`aggregate_external_variables`) plus the coverage/QA variables
+  (``PSF_Coverage_Fraction`` / ``Quality_Flag``) are calculated whenever staged
   ancillary inputs are supplied - the PSF aggregation of each source's native samples.
+* **Unmatched** - the camera-timescale modes are not aggregated, because the camera
+  pseudo-footprints carry no spacecraft ephemeris to size the PSF from: every external
+  variable and ``PSF_Coverage_Fraction`` is fill, every footprint carries the
+  ``NOT_MATCHED`` ``Quality_Flag`` bit, and the ``Matching_Status`` global attribute
+  says why (see ``_merge_unmatched_variables``).
 * **Placeholders** - a declared variable no input produced, when the caller opts in
   with ``allow_placeholders=True``: the external variables when no ancillary data is
   staged, a reader's variables when its source is not supplied, and
@@ -320,8 +326,8 @@ def _footprint_geometry(footprint: RadiometerFootprint | PseudoFootprint) -> _Fo
         # TODO[LIBSDC-943]: read the camera record's ephemeris once CF-CAM-CAMTIME carries it.
         raise ValueError(
             "Camera pseudo-footprints carry no L1B ephemeris (subsatellite point and satellite radius), so "
-            "their PSF cannot be sized: aggregate the camera-timescale modes once camera segmentation carries "
-            "the ephemeris, or assemble them with allow_placeholders=True and no ancillary inputs."
+            "their PSF cannot be sized: write the camera-timescale products with write_fmatch_product and no "
+            "ancillary inputs, which writes them unmatched, until camera segmentation carries the ephemeris."
         )
     if not isinstance(footprint, RadiometerFootprint):
         raise TypeError(
@@ -720,6 +726,63 @@ def _available_memory_bytes(cgroup_root: Path, meminfo: Path) -> int | None:
     return min(figures) if figures else None
 
 
+def _reader_product_variables(
+    mode: OperationalMode, key: str, reader_cls: type[AncillaryReader]
+) -> list[tuple[str, str, VariableSpec, int | None]]:
+    """List the product variables one reader writes in ``mode``.
+
+    A spec that belongs to no stack is one variable; a stack of specs (e.g. ERA5's pressure levels) is one variable
+    with a trailing stacked dimension. A spec is skipped when ``mode`` is not in its ``modes``, since a reader may
+    declare variables only some products carry (e.g. the extended CERES SSF fields are FMATCH-IMAGER only). Each
+    variable is named ``<READER_KEY>_<name>``, the name the product definition declares; the definition carries the
+    reader's ``INSTRUMENT`` in the variable's ``long_name``.
+
+    Parameters
+    ----------
+    mode : OperationalMode
+        The operational mode being written.
+    key : str
+        The reader's registry key, the prefix of each variable name.
+    reader_cls : type[AncillaryReader]
+        The reader class, whose specs and stacks name the variables.
+
+    Returns
+    -------
+    list[tuple[str, str, VariableSpec, int | None]]
+        For each variable: its product name, the bare spec or stack name the reader reports values under, the spec
+        giving its dtype (a stack's first member), and the stack width, or ``None`` for an unstacked spec.
+    """
+    specs = {spec.name: spec for spec in reader_cls.product_variable_specs()}
+    stacks = reader_cls.product_stacks()
+    stacked_members = {member for stack in stacks for member in stack.members}
+    variables: list[tuple[str, VariableSpec, int | None]] = [
+        (name, spec, None) for name, spec in specs.items() if name not in stacked_members
+    ]
+    for stack in stacks:
+        variables.append((stack.name, specs[stack.members[0]], len(stack.members)))
+    return [(f"{key}_{name}", name, spec, width) for name, spec, width in variables if mode in spec.modes]
+
+
+def _external_variable_names(mode: OperationalMode) -> list[str]:
+    """Name every external variable the readers active in ``mode`` write, as :func:`aggregate_external_variables` does.
+
+    Parameters
+    ----------
+    mode : OperationalMode
+        The operational mode whose active readers to list.
+
+    Returns
+    -------
+    list[str]
+        The ``<READER_KEY>_<name>`` product names, in reader-key order.
+    """
+    return [
+        variable_name
+        for key, reader_cls in sorted(ReaderRegistry.get_readers_for_mode(mode).items())
+        for variable_name, _, _, _ in _reader_product_variables(mode, key, reader_cls)
+    ]
+
+
 def _aggregate_footprints(
     mode: OperationalMode,
     footprints: list[RadiometerFootprint | PseudoFootprint],
@@ -756,25 +819,8 @@ def _aggregate_footprints(
     outputs: dict[str, np.ndarray] = {}
     plan: dict[str, list[tuple[str, str]]] = {}
     for key, reader_cls in reader_classes.items():
-        specs = {spec.name: spec for spec in reader_cls.product_variable_specs()}
-        stacks = reader_cls.product_stacks()
-        stacked_members = {member for stack in stacks for member in stack.members}
-        variables: list[tuple[str, VariableSpec, int | None]] = [
-            (name, spec, None) for name, spec in specs.items() if name not in stacked_members
-        ]
-        for stack in stacks:
-            variables.append((stack.name, specs[stack.members[0]], len(stack.members)))
         entries: list[tuple[str, str]] = []
-        for name, spec, width in variables:
-            # Per-spec mode gating: a reader may declare variables that only some of its
-            # products carry (e.g. the extended CERES SSF cloud/aerosol/albedo fields are
-            # FMATCH-IMAGER only), so skip specs whose modes exclude this one.
-            if mode not in spec.modes:
-                continue
-            # Variable name is ``<READER_KEY>_<name>`` (no instrument token), the name the
-            # product definition declares; the definition carries the reader's
-            # INSTRUMENT in the variable's long_name.
-            variable_name = f"{key}_{name}"
+        for variable_name, name, spec, width in _reader_product_variables(mode, key, reader_cls):
             dtype = np.dtype(spec.dtype)
             if not np.issubdtype(dtype, np.floating):
                 dtype = np.dtype(np.float64)
@@ -1084,9 +1130,8 @@ def _merge_computed_variables(
     sources: dict[str, AncillaryReader] | None,
     weigher: PixelWeigher | None,
     allow_placeholders: bool = False,
-    to_grid: Callable[[Any, np.dtype, Any], np.ndarray] | None = None,
 ) -> None:
-    """Merge the *computed* (non-input) product variables into ``data`` in place.
+    """Merge the *computed* (non-input) variables of a radiometer-timescale product into ``data`` in place.
 
     Fills the two families of variable the footprint-matching engine owns, so they
     carry real values instead of placeholders:
@@ -1112,8 +1157,7 @@ def _merge_computed_variables(
     mode : OperationalMode
         Operational mode selecting the active readers/specs.
     footprints : Sequence[Any]
-        Footprint objects (camera ``PseudoFootprint`` or ``RadiometerFootprint``) each
-        exposing ``bbox`` and the geometry the weigher reads.
+        The ``RadiometerFootprint`` objects, each exposing ``bbox`` and the geometry the weigher reads.
     solar_zenith_angle, viewing_zenith_angle, relative_azimuth_angle : np.ndarray
         Per-footprint geolocation angles (degrees) for the sun-glint calculation.
     source_file_paths : dict[str, Sequence[Path]] or None
@@ -1129,10 +1173,6 @@ def _merge_computed_variables(
         When ``True`` and neither ``sources`` nor ``source_file_paths`` is given,
         skip the external aggregation and leave those variables as placeholders. Defaults
         to ``False``.
-    to_grid : callable, optional
-        Scatter ``(values, dtype, fill_value) -> ndarray`` mapping a flat per-footprint variable onto the 2-D
-        ``(CAMERA_TIME, PSEUDOFOOTPRINT)`` grid, supplied by the camera-timescale assembly. When ``None`` (the
-        radiometer-timescale products) each computed variable is stored 1-D as-is.
 
     Raises
     ------
@@ -1144,22 +1184,7 @@ def _merge_computed_variables(
         in ``mode``.
     """
 
-    # The engine computes one value per footprint (flat). For the camera-timescale products the caller passes a
-    # ``to_grid`` scatter so each computed variable lands on the 2-D (CAMERA_TIME, PSEUDOFOOTPRINT) grid (padded cells taking
-    # the declared fill); the radiometer products keep the 1-D variable as-is. Integer variables arrive as float with NaN
-    # where a footprint had no usable data, and take the integer fill there.
-    def _place(name: str, values: np.ndarray) -> np.ndarray:
-        dtype, fill_value = _fill_value_for(name, definition.variables[name])
-        if np.issubdtype(dtype, np.integer):
-            values = np.where(np.isnan(values), fill_value, values)
-        return np.asarray(values, dtype=dtype) if to_grid is None else to_grid(values, dtype, fill_value)
-
-    # Derived geometry is always computable from the real angle variables.
-    if "Sunglint_Angle" in definition.variables and "Sunglint_Angle" not in data:
-        sunglint = compute_derived_viewing_geometry(solar_zenith_angle, viewing_zenith_angle, relative_azimuth_angle)[
-            "Sunglint_Angle"
-        ]
-        data["Sunglint_Angle"] = _place("Sunglint_Angle", sunglint)
+    _merge_derived_geometry(data, definition, solar_zenith_angle, viewing_zenith_angle, relative_azimuth_angle)
 
     # External aggregation needs staged ancillary data. Without it the product would carry
     # placeholder external variables and an unflagged Quality_Flag, so only an explicit opt-in
@@ -1183,8 +1208,76 @@ def _merge_computed_variables(
     )
     for name, values in aggregated.items():
         if name in definition.variables:
-            data[name] = _place(name, values)
-    _merge_coverage_qa(data, definition, coverage, footprints, to_grid=to_grid)
+            data[name] = _place_computed(name, values, definition, to_grid=None)
+    _merge_coverage_qa(data, definition, coverage, footprints)
+
+
+def _place_computed(
+    name: str,
+    values: np.ndarray,
+    definition: LiberaDataProductDefinition,
+    to_grid: Callable[[Any, np.dtype, Any], np.ndarray] | None,
+) -> np.ndarray:
+    """Cast one flat per-footprint computed variable to its declared dtype and place it on the record axes.
+
+    The engine computes one value per footprint. For the camera-timescale products ``to_grid`` scatters it onto the
+    2-D ``(CAMERA_TIME, PSEUDOFOOTPRINT)`` grid, padded cells taking the declared fill; the radiometer products keep
+    it 1-D. An integer variable arrives as float with NaN where a footprint had no usable data, and takes the integer
+    fill there.
+
+    Parameters
+    ----------
+    name : str
+        The declared product name.
+    values : numpy.ndarray
+        One value (or one row, for a stacked variable) per footprint.
+    definition : LiberaDataProductDefinition
+        The product definition declaring ``name``.
+    to_grid : collections.abc.Callable or None
+        The camera-timescale scatter ``(values, dtype, fill_value) -> ndarray``, or ``None`` for the radiometer
+        products.
+
+    Returns
+    -------
+    numpy.ndarray
+        The variable in its declared dtype, on the product's record axes.
+    """
+    dtype, fill_value = _fill_value_for(name, definition.variables[name])
+    if np.issubdtype(dtype, np.integer):
+        values = np.where(np.isnan(values), fill_value, values)
+    return np.asarray(values, dtype=dtype) if to_grid is None else to_grid(values, dtype, fill_value)
+
+
+def _merge_derived_geometry(
+    data: dict[str, np.ndarray],
+    definition: LiberaDataProductDefinition,
+    solar_zenith_angle: np.ndarray,
+    viewing_zenith_angle: np.ndarray,
+    relative_azimuth_angle: np.ndarray,
+    *,
+    to_grid: Callable[[Any, np.dtype, Any], np.ndarray] | None = None,
+) -> None:
+    """Merge ``Sunglint_Angle`` into ``data`` in place, from the footprints' real viewing angles.
+
+    The derived geometry needs no ancillary input and no ephemeris, so every FMATCH product carries it. Only a
+    definition that declares ``Sunglint_Angle`` gets it, and a value already in ``data`` is kept.
+
+    Parameters
+    ----------
+    data : dict[str, numpy.ndarray]
+        The variable arrays assembled so far; mutated in place.
+    definition : LiberaDataProductDefinition
+        The product definition.
+    solar_zenith_angle, viewing_zenith_angle, relative_azimuth_angle : numpy.ndarray
+        Per-footprint surface angles in degrees, in footprint order.
+    to_grid : collections.abc.Callable, optional
+        The camera-timescale scatter, as in :func:`_place_computed`.
+    """
+    if "Sunglint_Angle" in definition.variables and "Sunglint_Angle" not in data:
+        sunglint = compute_derived_viewing_geometry(solar_zenith_angle, viewing_zenith_angle, relative_azimuth_angle)[
+            "Sunglint_Angle"
+        ]
+        data["Sunglint_Angle"] = _place_computed("Sunglint_Angle", sunglint, definition, to_grid)
 
 
 def _merge_coverage_qa(
@@ -1277,8 +1370,12 @@ def assemble_fmatch_dataset(
       the camera pseudo-footprints segmented by the Camera Cloud Fraction algorithm
       and read from its CF-CAM-CAMTIME product.
       ``inputs`` is that sequence of
-      :class:`~libera_utils.footprint_matching.types.PseudoFootprint` objects. See
-      ``_assemble_camtime_dataset``.
+      :class:`~libera_utils.footprint_matching.types.PseudoFootprint` objects. The
+      pseudo-footprints carry no spacecraft ephemeris to size the PSF from, so these
+      products are written unmatched: the pass-through variables are real, while every
+      external variable and ``PSF_Coverage_Fraction`` is fill and every footprint carries
+      the ``NOT_MATCHED`` ``Quality_Flag`` bit. Pass no ``sources``,
+      ``source_file_paths`` or ``weigher``. See ``_assemble_camtime_dataset``.
     * **Radiometer-timescale** (``CAM``, ``IMAGER``) - assembled
       from the L1B pass-through arrays produced by
       :func:`libera_utils.footprint_matching.footprint_match_algorithm.load_l1b_radiometer_inputs`.
@@ -1352,9 +1449,10 @@ def assemble_fmatch_dataset(
         footprint, or has a finite value outside ``[0, 100]``; if any other declared
         variable no input produced is left without ``allow_placeholders``; if a footprint
         has no finite viewing zenith angle, or no usable cone-angle rate under the default
-        weigher; if a camera-timescale mode is aggregated, since camera pseudo-footprints
-        carry no L1B ephemeris; if a footprint's time is NaT and a source selects by time;
-        or if assembly produces a variable the definition does not declare.
+        weigher; if ``sources``, ``source_file_paths`` or ``weigher`` is given for a
+        camera-timescale mode, whose pseudo-footprints are written unmatched; if a footprint's
+        time is NaT and a source selects by time; or if assembly produces a variable the
+        definition does not declare.
     KeyError
         If the keys of ``sources`` or ``source_file_paths`` are not exactly the readers active
         in ``mode``.
@@ -1556,8 +1654,31 @@ def _fill_placeholder_variables(
             "mode's readers use (sources or source_file_paths) and, for a CAM mode, cloud_fraction_camera, or pass "
             "allow_placeholders=True to write them as fill values."
         )
+    _fill_variables(data, definition, missing, shape)
+
+
+def _fill_variables(
+    data: dict[str, np.ndarray],
+    definition: LiberaDataProductDefinition,
+    names: Sequence[str],
+    shape: int | tuple[int, ...],
+) -> None:
+    """Write each named variable into ``data`` as all fill, in its declared dtype and shape.
+
+    Parameters
+    ----------
+    data : dict[str, numpy.ndarray]
+        The variable arrays assembled so far; mutated in place. It must hold the coordinate of every dimension a
+        named variable is declared on beyond the record axes.
+    definition : LiberaDataProductDefinition
+        The product definition declaring every name in ``names``.
+    names : collections.abc.Sequence[str]
+        The declared variables to write as fill.
+    shape : int or tuple of int
+        Shape of the record axes, as in :func:`_fill_placeholder_variables`.
+    """
     record_shape = (shape,) if isinstance(shape, int) else tuple(shape)
-    for name in missing:
+    for name in names:
         variable_definition = definition.variables[name]
         further = variable_definition.dimensions[len(record_shape) :]
         placeholder_shape = record_shape + tuple(len(data[dimension]) for dimension in further)
@@ -1755,10 +1876,12 @@ def _assemble_camtime_dataset(
     Builds the per-footprint variable arrays declared by the mode's product
     definition. The center-pixel geolocation/geometry, the corner-derived PSF
     bounding box, and the QA flags come straight from the pseudo-footprints (the
-    ``real_columns`` built below). The derived ``Sunglint_Angle`` is computed from the
-    geolocation angles, and (when ``source_file_paths`` or ``sources`` is supplied) the
-    external aggregated variables and coverage/QA variables are computed via
-    :func:`_merge_computed_variables`.
+    ``real_columns`` built below), and the derived ``Sunglint_Angle`` is computed from the
+    geolocation angles. The pseudo-footprints carry no spacecraft ephemeris to size the PSF
+    from, so the product is written unmatched: every external variable and
+    ``PSF_Coverage_Fraction`` is fill and every footprint carries the
+    :attr:`~libera_utils.footprint_matching.types.FmatchCoverageFlag.NOT_MATCHED` bit (see
+    ``_merge_unmatched_variables``).
 
     Parameters
     ----------
@@ -1772,8 +1895,10 @@ def _assemble_camtime_dataset(
         Per-footprint Camera Cloud Fraction values (Libera WFOV), in percent, in footprint order.
         ``CAM_CAMTIME`` declares this variable and ``IMAGER_CAMTIME`` does not; see
         :func:`assemble_fmatch_dataset`.
-    source_file_paths, sources, weigher, allow_placeholders
-        Aggregation inputs, as in :func:`assemble_fmatch_dataset`.
+    source_file_paths, sources, weigher
+        Aggregation inputs, which must all be ``None``: nothing is aggregated.
+    allow_placeholders
+        As in :func:`assemble_fmatch_dataset`; it governs ``Cloud_Fraction_Camera`` only.
 
     Returns
     -------
@@ -1783,16 +1908,23 @@ def _assemble_camtime_dataset(
     Raises
     ------
     ValueError
-        If ``mode`` is not a camera-timescale mode, or ``footprints`` is empty (there
-        would be no time axis to write); as :func:`_merge_cloud_fraction_camera` or
-        :func:`_merge_computed_variables` raises; or if a declared variable no input
-        produced is left without ``allow_placeholders`` (see
+        If ``mode`` is not a camera-timescale mode; if ``sources``, ``source_file_paths``
+        or ``weigher`` is given; if ``footprints`` is empty (there would be no time axis to
+        write); as :func:`_merge_cloud_fraction_camera` raises; or if a declared variable
+        no input produced is left without ``allow_placeholders`` (see
         :func:`_fill_placeholder_variables`).
     """
     if mode not in _CAMERA_TIMESCALE_MODES:
         raise ValueError(
             f"{mode.value} is not a camera-timescale mode; camera pseudo-footprints only assemble "
             f"{', '.join(sorted(m.value for m in _CAMERA_TIMESCALE_MODES))}."
+        )
+
+    if sources is not None or source_file_paths is not None or weigher is not None:
+        raise ValueError(
+            f"{mode.value} pseudo-footprints carry no spacecraft ephemeris, so no PSF can be sized and the product "
+            "is written unmatched, with its external variables as fill: pass no sources, source_file_paths or "
+            "weigher for a camera-timescale mode."
         )
 
     footprints = list(footprints)
@@ -1855,6 +1987,7 @@ def _assemble_camtime_dataset(
     data: dict[str, np.ndarray] = {
         time_variable: np.array(unique_times, dtype="datetime64[ns]"),
         "PSEUDOFOOTPRINT": np.arange(n_footprints_per_image, dtype=footprint_dtype),
+        **_stack_coordinates(mode, definition),
     }
 
     # Camera pixel-block provenance as four separate inclusive-bound coordinates on the 2-D
@@ -1892,25 +2025,64 @@ def _assemble_camtime_dataset(
         to_grid=to_grid,
     )
 
-    # Computed variables: derived geometry (always) and, when ancillary inputs are
-    # supplied, the external aggregated variables + coverage/QA (OR-ed into Quality_Flag).
-    _merge_computed_variables(
+    _merge_derived_geometry(
         data,
         definition,
-        mode,
-        footprints,
-        solar_zenith_angle=np.asarray(real_columns["Solar_Zenith_Surface"], dtype=float),
-        viewing_zenith_angle=np.asarray(real_columns["Viewing_Zenith_Surface"], dtype=float),
-        relative_azimuth_angle=np.asarray(real_columns["Relative_Azimuth_Surface"], dtype=float),
-        source_file_paths=source_file_paths,
-        sources=sources,
-        weigher=weigher,
-        allow_placeholders=allow_placeholders,
+        np.asarray(real_columns["Solar_Zenith_Surface"], dtype=float),
+        np.asarray(real_columns["Viewing_Zenith_Surface"], dtype=float),
+        np.asarray(real_columns["Relative_Azimuth_Surface"], dtype=float),
         to_grid=to_grid,
     )
 
+    # TODO[LIBSDC-943]: aggregate the external variables with _merge_computed_variables once CF-CAM-CAMTIME carries
+    #  the camera ephemeris the PSF is sized from.
+    _merge_unmatched_variables(data, definition, mode, footprints, grid_shape, to_grid=to_grid)
+
     _fill_placeholder_variables(data, definition, grid_shape, allow_placeholders=allow_placeholders)
     return data
+
+
+def _merge_unmatched_variables(
+    data: dict[str, np.ndarray],
+    definition: LiberaDataProductDefinition,
+    mode: OperationalMode,
+    footprints: Sequence[PseudoFootprint],
+    grid_shape: tuple[int, int],
+    *,
+    to_grid: Callable[[Any, np.dtype, Any], np.ndarray],
+) -> None:
+    """Write the PSF-dependent variables of unmatched camera pseudo-footprints as fill, and flag every footprint.
+
+    The camera pseudo-footprints carry no spacecraft ephemeris, so no PSF can be sized and nothing is aggregated.
+    Every external variable the mode's readers would write and ``PSF_Coverage_Fraction`` are written as fill, and
+    :attr:`FmatchCoverageFlag.NOT_MATCHED` is OR-ed into ``Quality_Flag`` of every real cell, padded cells keeping
+    no flag. No coverage bit is set, since no coverage was measured; ``LIMB_TRUNCATED`` is still set from the
+    pass-through bounding box, as :func:`_merge_coverage_qa` sets it for a matched product.
+
+    Parameters
+    ----------
+    data : dict[str, numpy.ndarray]
+        The variable arrays assembled so far, holding the camera segmentation ``Quality_Flag`` and the stacked
+        coordinates; mutated in place.
+    definition : LiberaDataProductDefinition
+        The mode's product definition.
+    mode : OperationalMode
+        The camera-timescale mode, which selects the readers whose variables are written as fill.
+    footprints : collections.abc.Sequence[PseudoFootprint]
+        The pseudo-footprints, in the order ``to_grid`` scatters them.
+    grid_shape : tuple[int, int]
+        The ``(CAMERA_TIME, PSEUDOFOOTPRINT)`` grid shape.
+    to_grid : collections.abc.Callable
+        The scatter ``(values, dtype, fill_value) -> ndarray`` onto the grid.
+    """
+    unmeasured = np.full(len(footprints), np.nan)
+    _merge_coverage_qa(data, definition, unmeasured, footprints, to_grid=to_grid)
+    if "Quality_Flag" in definition.variables:
+        not_matched = to_grid(np.full(len(footprints), int(FmatchCoverageFlag.NOT_MATCHED)), np.dtype(np.int64), 0)
+        flags = np.asarray(data["Quality_Flag"], dtype=np.int64) | not_matched
+        data["Quality_Flag"] = flags.astype(np.dtype(definition.variables["Quality_Flag"].dtype))
+    external = [name for name in _external_variable_names(mode) if name in definition.variables]
+    _fill_variables(data, definition, external, grid_shape)
 
 
 def _merge_cloud_fraction_camera(
@@ -2202,7 +2374,7 @@ def write_fmatch_product(
         unexpected, wrong-length or out-of-range ``cloud_fraction_camera``, any other
         declared variable no input produced without ``allow_placeholders``, a footprint with
         no viewing zenith angle or no usable cone-angle rate under the default weigher,
-        camera pseudo-footprints aggregated without ephemeris, a footprint whose time is NaT
+        ancillary inputs or a weigher given for a camera-timescale mode, a footprint whose time is NaT
         when a source selects by time, an assembled variable the definition does not
         declare), or if the assembled Dataset does not conform to the product definition.
     KeyError

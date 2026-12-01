@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `FmatchCoverageFlag.NOT_MATCHED` (bit 5, mask 32, `not_matched`) in `Quality_Flag` of FMATCH-CAM-CAMTIME and FMATCH-IMAGER-CAMTIME, and a `Matching_Status` global attribute on both products, saying why they are not matched.
+
+### Changed
+
+- The camera-timescale FMATCH runs write an unmatched product instead of raising `ValueError`, until CF-CAM-CAMTIME carries the camera ephemeris (LIBSDC-943). The CF-CAM-CAMTIME pass-through variables, `Sunglint_Angle` and `Cloud_Fraction_Camera` are real; every external variable and `PSF_Coverage_Fraction` is fill; and every footprint is flagged `NOT_MATCHED`. The manifest must still list each reader's granule and each is still date-checked, but none is read or listed in `InputGranules`.
+- `assemble_fmatch_dataset` and `write_fmatch_product` write a camera-timescale mode unmatched without `allow_placeholders`, and raise `ValueError` if given `sources`, `source_file_paths` or `weigher` for one.
+
 ## [5.29.0] - 2026-12-01
 
 _Note:_ The changes below to `libera_utils.footprint_matching` are not breaking: no operational processing step

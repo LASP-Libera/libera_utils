@@ -39,7 +39,8 @@ start by reprocessing.
 
 The camera-timescale products read their camera pseudo-footprints from the `CF-CAM-CAMTIME` product the Camera
 Cloud Fraction algorithm writes. Those pseudo-footprints do not yet carry the spacecraft ephemeris the PSF is sized
-from, so a camera-timescale run stops with a `ValueError` before it writes a product (LIBSDC-943).
+from (LIBSDC-943), so a camera-timescale run writes an unmatched product: see
+[Unmatched camera-timescale products](#unmatched-camera-timescale-products).
 
 ## Running FMATCH
 
@@ -219,9 +220,26 @@ flagged rather than discarded: coverage from 75% to below 95% sets
 `LIMB_TRUNCATED`, and a view off the Earth's limb sets `OFF_LIMB` (`types.FmatchCoverageFlag`).
 
 The product's `InputGranules` attribute names the L1B `RAD-4CH` or `CF-CAM-CAMTIME` input, FMATCH-CAM's CF-CAM input,
-and every ancillary granule under the name the input manifest lists it by, so IGBP's version archive rather than the
-tiles unpacked from it. FMATCH builds that attribute itself until `write_libera_data_product` sets `InputGranules` from
+and, for a radiometer-timescale product, every ancillary granule under the name the input manifest lists it by, so
+IGBP's version archive rather than the tiles unpacked from it. FMATCH builds that attribute itself until `write_libera_data_product` sets `InputGranules` from
 the input granules it is given (LIBSDC-869).
+
+### Unmatched camera-timescale products
+
+FMATCH-CAM-CAMTIME and FMATCH-IMAGER-CAMTIME are written unmatched until `CF-CAM-CAMTIME` carries the spacecraft
+ephemeris the PSF is sized from (LIBSDC-943). Without the ephemeris no PSF can be sized, so nothing is aggregated. The
+run still writes a product, with an output manifest naming it:
+
+- Everything that needs no PSF is real: the `CF-CAM-CAMTIME` pass-through variables and coordinates, `Sunglint_Angle`
+  and, in FMATCH-CAM-CAMTIME, `Cloud_Fraction_Camera`.
+- Every external variable and `PSF_Coverage_Fraction` is fill.
+- Every real cell of `Quality_Flag` has the `not_matched` bit (32, `FmatchCoverageFlag.NOT_MATCHED`) set, along with
+  its camera segmentation bits and `LIMB_TRUNCATED`. No coverage bit is set, since no coverage was measured.
+- The `Matching_Status` global attribute says why the product is not matched.
+
+The input manifest must still list a granule for every reader the mode uses, and each granule is checked against its
+reader's date window, so the manifest a run is given does not change when matching starts. The granules are not read,
+so `InputGranules` names only the `CF-CAM-CAMTIME` input, and the run logs a warning that the product is unmatched.
 
 ## Extending FMATCH
 

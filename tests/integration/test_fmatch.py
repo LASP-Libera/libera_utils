@@ -28,6 +28,7 @@ from libera_utils.footprint_matching.footprint_match_algorithm import (
 )
 from libera_utils.footprint_matching.product import L1B_PASSTHROUGH_VARIABLES
 from libera_utils.footprint_matching.readers.registry import ReaderRegistry
+from libera_utils.footprint_matching.types import FmatchCoverageFlag
 from libera_utils.io.filenaming import MANIFEST_FILE_REGEX, LiberaDataProductFilename
 from libera_utils.io.manifest import Manifest, ManifestType
 from libera_utils.io.smart_open import smart_copy_file
@@ -150,19 +151,39 @@ def test_radiometer_timescale_run_writes_product_and_output_manifest(
 
 
 @pytest.mark.parametrize("step", CAMERA_TIMESCALE_STEPS)
-def test_camera_timescale_run_stops_before_writing(
+def test_camera_timescale_run_writes_unmatched_product_and_output_manifest(
     step, tmp_path, processing_area, fmatch_environment, cf_cam_camtime_file_factory
 ):
-    """A CF-CAM-CAMTIME manifest runs through the entrypoint and stops before writing, leaving the dropbox empty."""
-    # TODO[LIBSDC-943]: assert the written product and output manifest once CF-CAM-CAMTIME carries the camera
-    #  ephemeris, as the radiometer-timescale test does.
+    """A CF-CAM-CAMTIME manifest runs through the entrypoint to one unmatched FMATCH product and its output manifest.
+
+    The pseudo-footprints carry no spacecraft ephemeris, so the product passes the CF-CAM-CAMTIME values through and
+    writes every external variable as fill, with every footprint flagged not matched.
+    """
+    # TODO[LIBSDC-943]: assert the aggregated columns, as the radiometer-timescale test does, once CF-CAM-CAMTIME
+    #  carries the camera ephemeris.
+    config = RUNNER_CONFIGS[step]
     _, dropbox = processing_area
     generated = tmp_path / "generated"
     generated.mkdir()
     cf_cam_camtime_file = cf_cam_camtime_file_factory(n_images=2, directory=generated)
     manifest_path = fmatch_environment(step, cf_cam_camtime_file)
 
-    with pytest.raises(ValueError, match="Camera pseudo-footprints carry no L1B ephemeris"):
-        cli.main(["fmatch", str(manifest_path)])
+    cli.main(["fmatch", str(manifest_path)])
 
-    assert not list(dropbox.iterdir())
+    written = list(dropbox.iterdir())
+    output_manifest_paths = [path for path in written if MANIFEST_FILE_REGEX.match(path.name)]
+    assert len(output_manifest_paths) == 1
+    output_manifest = Manifest.from_file(output_manifest_paths[0])
+    assert len(output_manifest.files) == 1
+    product_path = output_manifest.files[0]
+    assert LiberaDataProductFilename.from_file_path(product_path).data_product_id.value == config.mode.value
+
+    local_product = smart_copy_file(product_path, tmp_path / Path(product_path).name)
+    with xr.open_dataset(local_product) as product, xr.open_dataset(cf_cam_camtime_file) as cf_dataset:
+        # The ancillary granules were checked but not read, so provenance names the CF-CAM-CAMTIME input alone.
+        assert product.attrs["InputGranules"] == cf_cam_camtime_file.name
+        assert product.attrs["Matching_Status"].startswith("Not matched")
+        real = np.isfinite(product["Latitude"].values)
+        np.testing.assert_allclose(product["Latitude"].values[real], cf_dataset["Latitude"].values[real], rtol=1e-6)
+        assert (product["Quality_Flag"].values[real] & int(FmatchCoverageFlag.NOT_MATCHED)).all()
+        assert np.isnan(product["PSF_Coverage_Fraction"].values).all()

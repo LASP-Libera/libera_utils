@@ -926,6 +926,11 @@ def create_and_write_data_product(
 ) -> LiberaDataProductFilename:
     """Run footprint matching on one input file and write the FMATCH data product.
 
+    A camera-timescale product is written unmatched: its pseudo-footprints carry no spacecraft ephemeris to size the
+    PSF from, so the ancillary granules are date-checked but not read, every external variable and
+    ``PSF_Coverage_Fraction`` is fill, and every footprint carries the ``NOT_MATCHED`` ``Quality_Flag`` bit (see
+    :func:`~libera_utils.footprint_matching.product.write_fmatch_product`).
+
     Parameters
     ----------
     input_file_path : str | pathlib.Path | cloudpathlib.S3Path
@@ -944,7 +949,8 @@ def create_and_write_data_product(
         camera-timescale modes read their cloud fraction from ``input_file_path`` instead.
     ancillary_granule_names : list[str]
         Names of the ancillary granules as the input manifest lists them, a version archive under its own name rather
-        than the files unpacked from it. They are recorded in the product's provenance after the input file names.
+        than the files unpacked from it. A radiometer-timescale product records them in its provenance after the input
+        file names; a camera-timescale product, which does not read them, does not.
 
     Returns
     -------
@@ -961,15 +967,14 @@ def create_and_write_data_product(
         :meth:`RadiometerCloudFraction.values_for`).
     ValueError
         If ``cloud_fraction`` is given for a mode that takes no CF-CAM input, or is ``None`` for a mode that requires
-        it; for a camera-timescale mode, whose pseudo-footprints carry no ephemeris to size the PSF from
-        (``TODO[LIBSDC-943]``); for any condition :func:`run_footprint_matching` raises it for; or if an ancillary
+        it; for any condition :func:`run_footprint_matching` raises it for; or if an ancillary
         granule's metadata does not give its span (see :func:`check_ancillary_granule_dates`).
 
     Notes
     -----
     The external-reader aggregates (``igbp_surface_type``, ``era5_*``, ``ceres_ssf_*``,
     ``cldpix_*``, ...) and the ``psf_coverage_fraction`` and ``q_flags`` columns are computed by
-    the PSF aggregation engine from ``ancillary_inputs``. FMATCH-CAM's ``Cloud_Fraction_Camera``
+    the PSF aggregation engine from ``ancillary_inputs`` for the radiometer-timescale modes. FMATCH-CAM's ``Cloud_Fraction_Camera``
     is the CF-CAM value of each footprint, fill where CF-CAM has none; the camera-timescale modes
     carry the cloud fraction from their CF-CAM-CAMTIME input.
     """
@@ -1002,8 +1007,19 @@ def create_and_write_data_product(
     else:
         footprint_time = inputs[FMATCH_RADIOMETER_TIME_COORDINATE]
     check_ancillary_granule_dates(ancillary_inputs, footprint_time)
-    provenance.extend(ancillary_granule_names)
-    logger.info("Aggregating external variables from %d ancillary source(s)", len(ancillary_inputs))
+    if config.is_camera_timescale:
+        # TODO[LIBSDC-943]: aggregate the ancillary granules once CF-CAM-CAMTIME carries the camera ephemeris.
+        source_file_paths = None
+        logger.warning(
+            "Writing %s unmatched: the camera pseudo-footprints carry no spacecraft ephemeris to size the PSF from, so "
+            "every external variable and PSF_Coverage_Fraction is fill and every footprint is flagged NOT_MATCHED. "
+            "The ancillary granules were checked but not read.",
+            config.mode.value,
+        )
+    else:
+        source_file_paths = ancillary_inputs
+        provenance.extend(ancillary_granule_names)
+        logger.info("Aggregating external variables from %d ancillary source(s)", len(ancillary_inputs))
 
     logger.info("Writing %s data product for input %s", config.mode.value, input_file_name)
     output_file_path = write_fmatch_product(
@@ -1013,7 +1029,7 @@ def create_and_write_data_product(
         algorithm_version=version(),
         input_files=",".join(provenance),
         cloud_fraction_camera=cloud_fraction_camera,
-        source_file_paths=ancillary_inputs,
+        source_file_paths=source_file_paths,
     )
     logger.info("Wrote %s data product to %s", output_file_path.data_product_id.value, output_file_path.path)
     return output_file_path

@@ -36,7 +36,7 @@ from libera_utils.footprint_matching.footprint_match_algorithm import (
 )
 from libera_utils.footprint_matching.product import FmatchInputError
 from libera_utils.footprint_matching.readers.registry import ReaderRegistry
-from libera_utils.footprint_matching.types import OperationalMode
+from libera_utils.footprint_matching.types import FmatchCoverageFlag, OperationalMode
 from libera_utils.io.filenaming import LiberaDataProductFilename
 from libera_utils.io.manifest import Manifest, ManifestType
 from tests.plugins.manifest_fixtures import FMATCH_STAGED_GRANULE_NAMES, FMATCH_STAGED_IGBP_TILE_NAME
@@ -163,23 +163,38 @@ class TestCameraTimescaleInputs:
         assert len(footprints) == 9
         assert (cloud_fraction is not None) is RUNNER_CONFIGS[step].reads_camtime_cloud_fraction
 
-    @pytest.mark.usefixtures("fake_aggregation")
     @pytest.mark.parametrize("step", [CAM_CAMTIME, IMAGER_CAMTIME])
-    def test_camtime_product_raises_until_pseudofootprints_carry_ephemeris(
-        self, tmp_path, step, cf_cam_camtime_file_factory, stage_fmatch_ancillary_granules
+    def test_camtime_product_is_written_unmatched(
+        self, tmp_path, step, caplog, monkeypatch, cf_cam_camtime_file_factory, stage_fmatch_ancillary_granules
     ):
-        # TODO[LIBSDC-943]: write the product once CF-CAM-CAMTIME carries the camera ephemeris.
-        cf_file = cf_cam_camtime_file_factory(n_images=2)
+        # TODO[LIBSDC-943]: assert the aggregated product once CF-CAM-CAMTIME carries the camera ephemeris.
+        checked = []
+        monkeypatch.setattr(
+            footprint_match_algorithm, "check_ancillary_granule_dates", lambda *args: checked.append(args)
+        )
+        cf_file = cf_cam_camtime_file_factory(n_images=2, n_padded=1)
         config = RUNNER_CONFIGS[step]
         staged = stage_fmatch_ancillary_granules(tmp_path / "ancillary", config.mode, empty=True)
         ancillary_inputs = ancillary_inputs_by_reader(
             {product_id: [str(path)] for product_id, path in staged.items()}, config.mode
         )
 
-        with pytest.raises(ValueError, match="Camera pseudo-footprints carry no L1B ephemeris"):
-            create_and_write_data_product(
+        with caplog.at_level(logging.WARNING):
+            written = create_and_write_data_product(
                 cf_file, tmp_path, config, ancillary_inputs, ancillary_granule_names=[p.name for p in staged.values()]
             )
+
+        # The ancillary granules are still date-checked, but not read or recorded as inputs.
+        assert [args[0] for args in checked] == [ancillary_inputs]
+        assert any("unmatched" in record.getMessage() for record in caplog.records)
+        with xr.open_dataset(written.path) as dataset:
+            assert dataset.attrs["InputGranules"] == Path(cf_file).name
+            real = np.isfinite(dataset["Latitude"].values)
+            assert not real.all()  # the padded cell
+            flags = dataset["Quality_Flag"].values
+            assert (flags[real] & int(FmatchCoverageFlag.NOT_MATCHED)).all()
+            assert not flags[~real].any()
+            assert np.isnan(dataset["PSF_Coverage_Fraction"].values).all()
 
     def test_input_missing_pseudofootprint_variables_fails_the_run(self, tmp_path, cf_cam_camtime_dataset_factory):
         dataset = cf_cam_camtime_dataset_factory().drop_vars("PSF_Bbox_Flags")

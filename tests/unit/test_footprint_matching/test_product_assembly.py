@@ -2,13 +2,15 @@
 
 Covers the assembly entry points (``assemble_fmatch_dataset`` / ``write_fmatch_product``) for both
 timescales: the L1B pass-through columns and PSF bounding box, ``cloud_fraction_camera`` and its percent
-check, their failure paths, the placeholder raise, the integer fill, the derived sun glint angle, the
+check, their failure paths, the placeholder raise, the unmatched camera-timescale products, the integer fill, the derived sun glint angle, the
 footprint geometry the PSF weighers read, the coverage QA bits, assembly with the real ERA5 surface and
 pressure-level readers (including the stacked ``PRESSURE_LEVEL`` variables), and the small helpers whose
 edge cases decide a product value (longitude wrapping, the viewing zenith angle read).
 """
 
 from __future__ import annotations
+
+import dataclasses
 
 import numpy as np
 import pytest
@@ -21,6 +23,7 @@ from libera_utils.footprint_matching.product import (
     CAMTIME_BBOX_TRUNCATED_BIT,
     CAMTIME_BBOX_WRAPS_DATELINE_BIT,
     CAMTIME_PSEUDOFOOTPRINT_VARIABLES,
+    FMATCH_INTEGER_FILL_VALUE,
     L1B_PASSTHROUGH_VARIABLES,
     FmatchInputError,
     _assemble_camtime_dataset,
@@ -55,6 +58,7 @@ from libera_utils.footprint_matching.types import (
     TimeMatch,
     VariableSpec,
 )
+from libera_utils.footprint_matching.weighting import RadialWeigher
 from libera_utils.io.product_definition import LiberaVariableDefinition
 from tests.plugins.footprint_matching_fixtures import (
     ERA5_FIXTURE_TIME,
@@ -69,6 +73,7 @@ _PARTIAL = int(FmatchCoverageFlag.PARTIAL_COVERAGE)
 _INSUFFICIENT = int(FmatchCoverageFlag.INSUFFICIENT_COVERAGE)
 _TRUNCATED = int(FmatchCoverageFlag.LIMB_TRUNCATED)
 _OFF_LIMB = int(FmatchCoverageFlag.OFF_LIMB)
+_NOT_MATCHED = int(FmatchCoverageFlag.NOT_MATCHED)
 
 # CF-CAM values, in percent, for the three footprints of _l1b_inputs and _pseudo_footprints.
 _CLOUD_FRACTION = np.array([0.0, 50.0, 100.0])
@@ -315,6 +320,69 @@ class TestCamtimeAssemblyRaises:
             _assemble_camtime_dataset(
                 _pseudo_footprints(), mode=OperationalMode.CAM, definition=load_fmatch_definition(OperationalMode.CAM)
             )
+
+    @pytest.mark.parametrize("argument", ["sources", "source_file_paths", "weigher"])
+    def test_aggregation_inputs_raise(self, argument, fake_sources, tmp_path):
+        value = {
+            "sources": fake_sources,
+            "source_file_paths": {"IGBP": [tmp_path / "igbp.hdf"]},
+            "weigher": RadialWeigher(),
+        }[argument]
+        with pytest.raises(ValueError, match="no spacecraft ephemeris"):
+            assemble_fmatch_dataset(
+                OperationalMode.CAM_CAMTIME,
+                _pseudo_footprints(),
+                cloud_fraction_camera=_CLOUD_FRACTION,
+                **{argument: value},
+            )
+
+
+class TestUnmatchedCamtime:
+    """A camera-timescale product passes its pseudo-footprints through and writes every PSF-dependent variable as fill."""
+
+    @staticmethod
+    def _assemble(mode: OperationalMode, footprints: list[PseudoFootprint] | None = None) -> xr.Dataset:
+        cloud_fraction = _CLOUD_FRACTION if mode is OperationalMode.CAM_CAMTIME else None
+        return assemble_fmatch_dataset(mode, footprints or _pseudo_footprints(), cloud_fraction_camera=cloud_fraction)
+
+    @pytest.mark.parametrize("mode", [OperationalMode.CAM_CAMTIME, OperationalMode.IMAGER_CAMTIME])
+    def test_every_external_variable_is_fill(self, mode):
+        dataset = self._assemble(mode)
+
+        external = product._external_variable_names(mode)
+        assert external
+        for name in external:
+            values = dataset[name].values
+            if np.issubdtype(values.dtype, np.floating):
+                assert np.isnan(values).all(), name
+            else:
+                assert (values == FMATCH_INTEGER_FILL_VALUE).all(), name
+        assert np.isnan(dataset["PSF_Coverage_Fraction"].values).all()
+
+    @pytest.mark.parametrize("mode", [OperationalMode.CAM_CAMTIME, OperationalMode.IMAGER_CAMTIME])
+    def test_every_real_cell_is_flagged_not_matched(self, mode):
+        dataset = self._assemble(mode)
+
+        # Row 1's second cell is padding and carries no flag.
+        np.testing.assert_array_equal(dataset["Quality_Flag"].values, [[_NOT_MATCHED, _NOT_MATCHED], [_NOT_MATCHED, 0]])
+        assert dataset.attrs["Matching_Status"].startswith("Not matched")
+
+    def test_pass_through_and_flags_are_kept(self):
+        footprints = _pseudo_footprints()
+        footprints[0] = dataclasses.replace(
+            footprints[0],
+            q_flags=CameraFootprintQualityFlag.CENTER_PIXEL_SUBSTITUTED,
+            bbox=BoundingBox(0.2, 0.8, 0.2, 0.8, truncated=True),
+        )
+
+        dataset = self._assemble(OperationalMode.CAM_CAMTIME, footprints)
+
+        substituted = int(CameraFootprintQualityFlag.CENTER_PIXEL_SUBSTITUTED)
+        assert dataset["Quality_Flag"].values[0, 0] == substituted | _TRUNCATED | _NOT_MATCHED
+        np.testing.assert_allclose(dataset["Cloud_Fraction_Camera"].values, [[0.0, 50.0], [100.0, np.nan]])
+        sunglint = dataset["Sunglint_Angle"].values
+        assert np.isfinite(sunglint[[0, 0, 1], [0, 1, 0]]).all()
+        assert np.isnan(sunglint[1, 1])
 
 
 class TestAncillaryInputs:
@@ -590,18 +658,6 @@ class TestIntegerAggregatePlacement:
         )
         assert dataset["IGBP_Surface_Type"].dtype == np.int16
         np.testing.assert_array_equal(dataset["IGBP_Surface_Type"].values, [-1, 3, 3])
-
-    def test_camtime_grid(self, fake_sources, monkeypatch):
-        self._aggregate_with_one_gap(monkeypatch)
-        dataset = assemble_fmatch_dataset(
-            OperationalMode.CAM_CAMTIME,
-            _pseudo_footprints(),
-            sources=fake_sources,
-            cloud_fraction_camera=_CLOUD_FRACTION,
-            allow_placeholders=True,
-        )
-        # The first footprint's gap and the padded cell both take -1.
-        np.testing.assert_array_equal(dataset["IGBP_Surface_Type"].values, [[-1, 3], [3, -1]])
 
 
 class TestWriteFmatchProduct:

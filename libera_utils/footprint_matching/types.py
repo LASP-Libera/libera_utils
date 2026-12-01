@@ -72,12 +72,18 @@ class FmatchCoverageFlag(enum.IntFlag):
         record is retained for index alignment but its external variables are left at
         their fill sentinel and its coverage is forced to zero -- it must never be
         scored as a real observation. Bit 4.
+    NOT_MATCHED
+        The footprint was not matched to any external source because an input the PSF
+        is sized from is missing: camera pseudo-footprints carry no spacecraft ephemeris
+        yet. Its external variables and ``PSF_Coverage_Fraction`` are fill, and no
+        coverage bit is set, since no coverage was measured. Bit 5.
     """
 
     PARTIAL_COVERAGE = 0b0001
     INSUFFICIENT_COVERAGE = 0b0100
     LIMB_TRUNCATED = 0b1000
     OFF_LIMB = 0b10000
+    NOT_MATCHED = 0b100000
 
 
 class BoundingBox(NamedTuple):
