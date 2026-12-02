@@ -5,14 +5,11 @@ These are pure-logic tests that need no real data or product write — e.g. the 
 The full manifest-in / product-out behavior is covered by the integration tests in ``tests/integration/test_scene_id.py``.
 """
 
-from datetime import UTC, datetime
-
 import numpy as np
 import pytest
 import xarray as xr
 
 from libera_utils.constants import DataProductIdentifier, ProcessingStepIdentifier
-from libera_utils.io.filenaming import LiberaDataProductFilename
 from libera_utils.io.manifest import (
     PROCESSING_STEP_ID_CONFIGURATION_KEY,
     Manifest,
@@ -26,22 +23,13 @@ from libera_utils.scene_identification.scene_id_algorithm import (
     collect_input_files,
     resolve_runner_config,
 )
+from tests.plugins.manifest_fixtures import libera_product_filename
 
 CAM = ProcessingStepIdentifier.aux_scene_id_cam
 IMAGER = ProcessingStepIdentifier.aux_scene_id_imager
 
-# A CERES SSF filename: not a Libera product name, so it is skipped.
+# A CERES SSF filename: not a Libera product name, so selecting SCENE-ID inputs from it raises.
 SSF_INPUT_NAME = "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_101103.2023010100.nc"
-
-
-def _libera_product_name(product_id: DataProductIdentifier) -> str:
-    """Build a valid Libera data-product filename string for the given product id."""
-    return LiberaDataProductFilename.from_filename_parts(
-        product_name=product_id,
-        version="V1-0-0",
-        utc_start=datetime(2023, 1, 1, tzinfo=UTC),
-        utc_end=datetime(2023, 1, 1, 23, 59, 59, tzinfo=UTC),
-    ).path.name
 
 
 class TestCollectInputFiles:
@@ -55,44 +43,49 @@ class TestCollectInputFiles:
         return Manifest(manifest_type=ManifestType.INPUT, files=[f"{self._INPUT_DIR}/{name}" for name in filenames])
 
     # Built once: a Libera filename carries its creation time as the revision, so a second call names another file.
-    _CAM_CAMTIME = _libera_product_name(DataProductIdentifier.aux_fmatch_cam_camtime)
-    _CAM = _libera_product_name(DataProductIdentifier.aux_fmatch_cam)
-    _IMAGER = _libera_product_name(DataProductIdentifier.aux_fmatch_imager)
-    _IMAGER_CAMTIME = _libera_product_name(DataProductIdentifier.aux_fmatch_imager_camtime)
-    _OTHER = _libera_product_name(DataProductIdentifier.l1b_rad)
+    _CAM_CAMTIME = libera_product_filename(DataProductIdentifier.aux_fmatch_cam_camtime)
+    _CAM = libera_product_filename(DataProductIdentifier.aux_fmatch_cam)
+    _IMAGER = libera_product_filename(DataProductIdentifier.aux_fmatch_imager)
+    _IMAGER_CAMTIME = libera_product_filename(DataProductIdentifier.aux_fmatch_imager_camtime)
+    _OTHER = libera_product_filename(DataProductIdentifier.l1b_rad)
 
     @pytest.mark.parametrize(
         ("product_id", "filenames", "expected"),
         [
             pytest.param(
                 DataProductIdentifier.aux_fmatch_cam_camtime,
-                [_CAM_CAMTIME, _OTHER, SSF_INPUT_NAME],
+                [_CAM_CAMTIME, _OTHER],
                 [_CAM_CAMTIME],
                 id="mixed",
             ),
-            pytest.param(DataProductIdentifier.aux_fmatch_cam, [SSF_INPUT_NAME, _OTHER, _CAM], [_CAM], id="cam-mixed"),
+            pytest.param(DataProductIdentifier.aux_fmatch_cam, [_OTHER, _CAM], [_CAM], id="cam-mixed"),
             pytest.param(
                 DataProductIdentifier.aux_fmatch_imager_camtime,
-                [_IMAGER_CAMTIME, _IMAGER, SSF_INPUT_NAME],
+                [_IMAGER_CAMTIME, _IMAGER],
                 [_IMAGER_CAMTIME],
                 id="imager-camtime-mixed",
             ),
             pytest.param(DataProductIdentifier.aux_fmatch_cam_camtime, [_OTHER], [], id="another-libera-product-only"),
-            pytest.param(
-                DataProductIdentifier.aux_fmatch_cam_camtime,
-                [SSF_INPUT_NAME, "not_a_libera_file.txt"],
-                [],
-                id="unparsable-names-only",
-            ),
         ],
     )
     def test_keeps_only_matching_product(self, product_id, filenames, expected):
-        """Only files with the configured product id are kept, and unparsable names are skipped."""
+        """Only files with the configured product id are kept; files of other Libera products are skipped."""
         manifest = self._manifest(*filenames)
 
         selected = collect_input_files(manifest, product_id)
 
         assert selected == [f"{self._INPUT_DIR}/{name}" for name in expected]
+
+    @pytest.mark.parametrize("unparsable", [SSF_INPUT_NAME, "not_a_libera_file.txt"])
+    def test_unparsable_name_raises(self, unparsable):
+        """A manifest file whose name is not a Libera product filename raises, naming the file.
+
+        Skipping it would drop a misnamed input from the run and report only that no input was found.
+        """
+        manifest = self._manifest(self._CAM, unparsable)
+
+        with pytest.raises(ValueError, match=f"{unparsable} does not parse as a Libera data product filename"):
+            collect_input_files(manifest, DataProductIdentifier.aux_fmatch_cam)
 
 
 def _manifest_naming(step: str | None) -> Manifest:

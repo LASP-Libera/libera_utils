@@ -11,7 +11,6 @@ import pathlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-import netCDF4 as nc
 import numpy as np
 import xarray as xr
 from cloudpathlib import S3Path
@@ -299,9 +298,10 @@ def map_cldpix_phase_to_trmm(cldpix_phase: NDArray) -> NDArray[np.floating]:
     ``Cloud_Particle_Phase`` integer code: the PSF-weighted mode over the footprint's cloudy pixels (codes 1 and 2),
     or fill when it has none. This is a code remap: each CLDPIX code is looked up and collapsed onto {1, 2}.
 
-    Any code that is not a liquid/ice value (fill/NaN, or any other CLDPIX code; see :class:`CLDPIXCloudPhase`) is
-    mapped to ``NaN``. A ``NaN`` classification value leaves the footprint unmatched
-    (scene ID 0) for any scene that bounds ``Cloud_Phase`` -- exactly the desired behavior when the phase is unknown.
+    Fill (``NaN``), a footprint with no cloudy pixel, maps to ``NaN``, which leaves the footprint unmatched (scene ID 0)
+    for any scene that bounds ``Cloud_Phase``. Any other finite code (see :class:`CLDPIXCloudPhase`) raises: an
+    FMATCH-IMAGER product written before the phase was taken over cloudy pixels only carries ``no_cloud_retrieval`` (3)
+    and ``clear`` (4), and reading those as unknown would silently leave its partly cloudy footprints unmatched.
 
     Parameters
     ----------
@@ -311,10 +311,23 @@ def map_cldpix_phase_to_trmm(cldpix_phase: NDArray) -> NDArray[np.floating]:
     Returns
     -------
     ndarray of float
-        ``Cloud_Phase`` values (1.0 = liquid, 2.0 = ice, NaN = unknown), as ``float32`` so NaN is representable.
+        ``Cloud_Phase`` values (1.0 = liquid, 2.0 = ice, NaN = no cloudy pixel), as ``float32`` so NaN is
+        representable.
+
+    Raises
+    ------
+    ValueError
+        If a finite code is neither ``water_cloud`` (1) nor ``ice_cloud`` (2).
     """
-    # Compare against the liquid and ice codes and build a float result so every other code can be NaN.
     phase = np.asarray(cldpix_phase, dtype=np.float32)
+    unexpected = np.isfinite(phase) & (phase != CLDPIXCloudPhase.LIQUID) & (phase != CLDPIXCloudPhase.ICE)
+    if unexpected.any():
+        codes = sorted({int(code) for code in phase[unexpected]})
+        raise ValueError(
+            f"{np.count_nonzero(unexpected)} CLDPIX phase value(s) are codes {codes}, not water_cloud (1) or "
+            "ice_cloud (2); FMATCH-IMAGER takes the phase over cloudy pixels only, so regenerate the FMATCH-IMAGER "
+            "product with this release of libera_utils."
+        )
     result = np.full(phase.shape, np.nan, dtype=np.float32)
     result[phase == CLDPIXCloudPhase.LIQUID] = 1.0
     result[phase == CLDPIXCloudPhase.ICE] = 2.0
@@ -426,7 +439,8 @@ def calculate_trmm_surface_type(igbp_surface_type: float | NDArray[np.number]) -
     >>> calculate_trmm_surface_type(np.array([1, 17, np.nan]))  # 17 = WATER_BODIES -> OCEAN (0)
     array([ 1.,  0., nan])
     >>> calculate_trmm_surface_type(999)
-    ValueError: Cannot convert IGBP surface type value to TRMM surface type: [999]
+    ValueError: Cannot convert IGBP surface type value to TRMM surface type: [999]. IGBP codes are whole numbers 1
+    to 20; check the IGBP granules the FMATCH product was matched from.
     """
     max_igbp = max(surface.value for surface in IGBPSurfaceType)
     lookup = np.full(max_igbp + 1, np.nan)
@@ -442,7 +456,10 @@ def calculate_trmm_surface_type(igbp_surface_type: float | NDArray[np.number]) -
         failed_values = [
             int(value) if np.isfinite(value) and value == np.round(value) else float(value) for value in failed_values
         ]
-        raise ValueError(f"Cannot convert IGBP surface type value to TRMM surface type: {failed_values}")
+        raise ValueError(
+            f"Cannot convert IGBP surface type value to TRMM surface type: {failed_values}. IGBP codes are whole "
+            f"numbers 1 to {max_igbp}; check the IGBP granules the FMATCH product was matched from."
+        )
 
     result = np.where(valid, lookup[np.where(valid, igbp, 0).astype(int)], np.nan)
     return float(result) if np.ndim(result) == 0 else result
@@ -515,8 +532,8 @@ class FootprintVariables(enum.StrEnum):
 class CalculationSpec:
     """Specification for calculating a derived variable.
 
-    Defines the parameters needed to calculate a derived variable from input data, including the calculation function,
-    required inputs, and any dependencies on other calculated variables.
+    Defines the parameters needed to calculate a derived variable from input data: the calculation function and its
+    required inputs.
 
     Attributes
     ----------
@@ -528,9 +545,6 @@ class CalculationSpec:
         List of input variable names required by the function
     output_datatype : type
         Expected data type of the output (e.g., float, int)
-    dependent_calculations : list of str or None, optional
-        List of other calculated variables that must be computed first, or None if no dependencies exist.
-        Default is None.
 
     Examples
     --------
@@ -546,7 +560,6 @@ class CalculationSpec:
     function: Callable
     input_vars: list[str]
     output_datatype: type
-    dependent_calculations: list[str] | None = None
 
 
 _CALCULATED_VARIABLE_MAP = {
@@ -575,7 +588,7 @@ _CALCULATED_VARIABLE_MAP = {
 
 @dataclass(frozen=True)
 class _FmatchColumn:
-    """How one FMATCH source variable becomes one standardized :class:`FootprintVariables` classification column.
+    """How one FMATCH source variable becomes one standardized :class:`FootprintVariables` classification variable.
 
     The radiometer- and camera-timescale FMATCH products all share a flat, one-value-per-footprint layout but draw
     their classification inputs from *different* source variables (the CAM camera cloud fraction, the imager CERES SSF
@@ -589,7 +602,7 @@ class _FmatchColumn:
         Name of the source variable in the FMATCH product (its reader's ``<READER_KEY>_<spec_name>``, or an L1B
         pass-through name).
     dtype : type
-        NumPy dtype the emitted column is cast to (also what the SCENE-ID product definition declares).
+        NumPy dtype the emitted variable is cast to (also what the SCENE-ID product definition declares).
     transform : Callable or None, optional
         Elementwise transform applied to the source array (e.g. a code remap). Defaults to None.
     """
@@ -635,9 +648,9 @@ def _check_cloud_fraction(
     source_variable: str,
     source_input: str,
 ) -> None:
-    """Check that the percent column an FMATCH reader takes its cloud fraction from can classify the footprints.
+    """Check that the percent variable an FMATCH reader takes its cloud fraction from can classify the footprints.
 
-    The column is ``Cloud_Fraction_Camera`` in the CAM products and ``CERES_SSF_Clear_Coverage`` in the IMAGER
+    The variable is ``Cloud_Fraction_Camera`` in the CAM products and ``CERES_SSF_Clear_Coverage`` in the IMAGER
     products, both in percent, [0, 100], as their FMATCH product definitions declare (``units: percent``). Every
     scene each SCENE-ID product classifies bounds cloud fraction, so a product with no finite value would classify
     no footprint.
@@ -649,7 +662,7 @@ def _check_cloud_fraction(
     fmatch_path : str | pathlib.Path | cloudpathlib.S3Path
         The FMATCH product the data was read from, named in the error.
     column : FootprintVariables
-        The extracted column to check.
+        The extracted variable to check.
     source_variable : str
         The FMATCH product variable ``column`` was read from, named in the error.
     source_input : str
@@ -823,7 +836,8 @@ class FootprintData:
         ValueError
             If the file lacks a variable this reader reads, for example a FMATCH-CAM file, which has no
             CERES SSF or CLDPIX variables; if no footprint has an ``IGBP_Surface_Type`` (every value is fill); or if a
-            finite ``CERES_SSF_Clear_Coverage`` lies outside [0, 100] percent or no footprint has a finite one.
+            finite ``CERES_SSF_Clear_Coverage`` lies outside [0, 100] percent or no footprint has a finite one; or if
+            a finite ``CLDPIX_Cloud_Particle_Phase`` is neither 1 nor 2.
         """
         extracted_data = cls._extract_data_from_fmatch(
             fmatch_path,
@@ -877,7 +891,8 @@ class FootprintData:
         ValueError
             If the file lacks a variable this reader reads, for example a FMATCH-CAM-CAMTIME file, which has no
             CERES SSF or CLDPIX variables; if no footprint has an ``IGBP_Surface_Type`` (every value is fill); or if
-            a finite ``CERES_SSF_Clear_Coverage`` lies outside [0, 100] percent or no footprint has a finite one.
+            a finite ``CERES_SSF_Clear_Coverage`` lies outside [0, 100] percent or no footprint has a finite one; or
+            if a finite ``CLDPIX_Cloud_Particle_Phase`` is neither 1 nor 2.
         """
         extracted_data = cls._extract_data_from_fmatch(
             fmatch_path,
@@ -907,14 +922,14 @@ class FootprintData:
         """Extract the classification inputs (and any pass-through identifiers) from a FMATCH product.
 
         The radiometer-timescale FMATCH products (CAM, IMAGER) carry a flat one-value-per-footprint
-        (1-D ``RADIOMETER_TIME``) layout; the camera-timescale product (CAM-CAMTIME) carries a 2-D
-        ``(CAMERA_TIME, PSEUDOFOOTPRINT)`` grid. Each classification column is emitted on its FMATCH source variable's own
-        dimensions, so both layouts flow through unchanged. This helper is driven by a declarative ``column_map``
-        supplied by each concrete reader:
-        it reads each mapped source variable, applies its dtype/transform, and emits it under the standardized
-        :class:`FootprintVariables` name the scene classifier consumes. Some emitted columns are *raw inputs* to the
+        (1-D ``RADIOMETER_TIME``) layout; the camera-timescale products (CAM-CAMTIME, IMAGER-CAMTIME) carry a 2-D
+        ``(CAMERA_TIME, PSEUDOFOOTPRINT)`` grid. Each classification variable is emitted on its FMATCH source
+        variable's own dimensions, so both layouts flow through unchanged. This helper is driven by a declarative
+        ``column_map`` supplied by each concrete reader: it reads each mapped source variable, applies its
+        dtype/transform, and emits it under the standardized :class:`FootprintVariables` name the scene classifier
+        consumes. Some emitted variables are *raw inputs* to the
         derived-variable calculators (e.g. ``clear_area`` -> ``Cloud_Fraction``, ``surface_wind_u``/``_v`` ->
-        ``Surface_Wind``, ``IGBP_Surface_Type`` -> ``Surface_Type``) rather than final classification columns; those
+        ``Surface_Wind``, ``IGBP_Surface_Type`` -> ``Surface_Type``) rather than final classification variables; those
         are derived later by :meth:`identify_scenes`.
 
         The time coordinate is carried as a plain ``time_variable`` data variable so it rides along through scene
@@ -927,11 +942,11 @@ class FootprintData:
         time_variable : str
             Name of the datetime time coordinate, read from the FMATCH file and emitted under the same name (it is
             the SCENE-ID product's declared time-coordinate name): ``RADIOMETER_TIME`` for SCENE-ID-CAM and
-            SCENE-ID-IMAGER, or ``CAMERA_TIME`` for SCENE-ID-CAM-CAMTIME. Carried as a plain data variable so
-            it rides through scene identification; the runner promotes it to a coordinate via
+            SCENE-ID-IMAGER, or ``CAMERA_TIME`` for SCENE-ID-CAM-CAMTIME and SCENE-ID-IMAGER-CAMTIME. Carried as a
+            plain data variable so it rides through scene identification; the runner promotes it to a coordinate via
             :meth:`to_time_product` before writing.
         column_map : dict[FootprintVariables, _FmatchColumn]
-            Mapping of standardized output column -> FMATCH source column spec (FMATCH variable name, dtype,
+            Mapping of standardized output variable -> FMATCH source variable spec (FMATCH variable name, dtype,
             transform).
         expected_product : DataProductIdentifier
             The FMATCH product this reader reads, named in the missing-variable error.
@@ -951,26 +966,24 @@ class FootprintData:
         ValueError
             If the file lacks a variable the reader reads, most often a FMATCH file of another product. If the
             reader reads ``IGBP_Surface_Type`` and no footprint has one (every value is fill, or the product has no
-            footprints).
+            footprints). If a column's transform rejects its source values, such as a CLDPIX phase code other than
+            1 or 2.
         """
         logger.info("Reading FMATCH product %s", fmatch_path)
-        # netCDF4 opens only a filesystem path or an in-memory buffer, so the bytes are read through smart_open (local,
-        # S3 or gzip) and handed to xarray as an in-memory netCDF4 dataset, which xarray closes with the store.
         try:
-            with smart_open(fmatch_path) as file_handle:
-                fmatch_bytes = file_handle.read()
+            file_handle = smart_open(fmatch_path)
         except FileNotFoundError as err:
             raise FileNotFoundError(f"Unable to open input file: {fmatch_path}") from err
-        store = xr.backends.NetCDF4DataStore(nc.Dataset(pathlib.Path(str(fmatch_path)).name, memory=fmatch_bytes))
         names = [*(column.source_name for column in column_map.values()), *passthrough_variables, time_variable]
-        with xr.open_dataset(store) as opened_dataset:
+        # Read through smart_open (local, S3 or gzip) with the h5netcdf engine, which reads a file object, as FMATCH
+        # reads its Libera inputs; only the variables the reader uses are decoded.
+        with file_handle, xr.open_dataset(file_handle, engine="h5netcdf") as opened_dataset:
             missing = [name for name in names if name not in opened_dataset.variables]
             if missing:
                 raise ValueError(
                     f"{fmatch_path} is missing required variable(s) {missing}; check that the manifest's input is a "
                     f"{expected_product.value} file"
                 )
-            # Decode only the variables the reader uses, not the whole product.
             fmatch_dataset = opened_dataset[names].load()
 
         data_variables: dict[str, tuple[list[str], NDArray]] = {}
@@ -979,11 +992,14 @@ class FootprintData:
             values = source_variable.to_numpy()
             # A transform (a code remap such as CLDPIX phase -> {liquid, ice}) is applied on the raw source values.
             if column.transform is not None:
-                values = column.transform(values)
+                try:
+                    values = column.transform(values)
+                except ValueError as err:
+                    raise ValueError(f"{fmatch_path}: {column.source_name}: {err}") from err
             # Emit on the source variable's own dimensions so radiometer inputs stay 1-D (RADIOMETER_TIME) while
-            # camera-timescale inputs keep their 2-D (CAMERA_TIME, PSEUDOFOOTPRINT) grid. Cast last so the emitted column
-            # always matches the dtype the SCENE-ID product definition declares (np.where in a transform can widen to
-            # float64).
+            # camera-timescale inputs keep their 2-D (CAMERA_TIME, PSEUDOFOOTPRINT) grid. Cast last so the emitted
+            # variable always matches the dtype the SCENE-ID product definition declares (np.where in a transform can
+            # widen to float64).
             data_variables[target] = (list(source_variable.dims), np.asarray(values).astype(column.dtype, copy=False))
 
         # The FMATCH time coordinate is decoded to datetime64[ns] by xarray; carry it on its own dimension(s) -- the
@@ -1083,8 +1099,7 @@ class FootprintData:
     def _calculate_required_fields(self, result_fields: list[str]):
         """Calculate necessary derived fields on data from input FootprintVariables.
 
-        Computes derived atmospheric variables needed for scene identification, handling dependencies between
-        calculated fields automatically.
+        Computes the derived variables needed for scene identification, each from its spec's input variables.
 
         Parameters
         ----------
@@ -1094,58 +1109,21 @@ class FootprintData:
         Raises
         ------
         ValueError
-            If an unknown field is requested or if circular dependencies exist
+            If an unknown field is requested, or a field's input variables are not in the data.
 
         Notes
         -----
-        This method modifies self._data in place to conserve memory. It automatically
-        resolves dependencies between calculated fields declared in a spec's
-        ``dependent_calculations``.
-
-        The calculation order is determined by dependency analysis and may require
-        multiple passes. A maximum of 30 iterations is allowed to prevent infinite
-        loops from circular dependencies.
-
+        This method modifies self._data in place to conserve memory. A field already in the data is not recalculated.
         Available calculated fields are defined in _CALCULATED_VARIABLE_MAP.
         """
-        # We could copy _data here, but instead we are modifying in place to save memory
-
-        # Track calculated fields to handle dependencies
         calculated = set(self._data.variables)
-
-        # Keep calculating until all requested fields are done
-        remaining = set(result_fields) - calculated
-
-        loop_check = 0
-        while remaining:
-            field_calculated = False
-
-            for field in list(remaining):
-                if field not in _CALCULATED_VARIABLE_MAP:
-                    raise ValueError(f"Unknown calculated field: {field}")
-
-                calc_spec = _CALCULATED_VARIABLE_MAP[field]
-                if calc_spec.dependent_calculations:
-                    for dependency in calc_spec.dependent_calculations:
-                        if dependency not in calculated:
-                            # Dependency needed to be calculated first
-                            dependency_spec = _CALCULATED_VARIABLE_MAP[dependency]
-                            self._calculate_single_field_from_spec(dependency_spec, calculated)
-                            calculated.add(dependency)
-                            if dependency in remaining:
-                                remaining.remove(dependency)
-
-                # Now calculate the target field
-                self._calculate_single_field_from_spec(calc_spec, calculated)
-                calculated.add(field)
-                if field in remaining:
-                    remaining.remove(field)
-                field_calculated = True
-            loop_check += 1
-            if not field_calculated and remaining:
-                raise ValueError(f"Cannot calculate fields {remaining} - missing dependencies")
-            if loop_check > 30:
-                raise ValueError(f"Cannot calculate fields {remaining} - dependencies not found")
+        for field in result_fields:
+            if field in calculated:
+                continue
+            if field not in _CALCULATED_VARIABLE_MAP:
+                raise ValueError(f"Unknown calculated field: {field}")
+            self._calculate_single_field_from_spec(_CALCULATED_VARIABLE_MAP[field], calculated)
+            calculated.add(field)
 
     def _calculate_single_field_from_spec(self, spec: CalculationSpec, calculated: set[str]):
         """Calculate a single field from input FootprintVariables.
@@ -1184,11 +1162,11 @@ class FootprintData:
 
         The radiometer-timescale scene-ID products (CAM/IMAGER) contain exactly one footprint per observation
         time and are written on the same 1-D time dimension as their upstream product, so downstream consumers can
-        align scene IDs to the upstream records positionally. The camera-timescale product (CAM-CAMTIME) is instead
-        written on a 2-D ``(CAMERA_TIME, PSEUDOFOOTPRINT)`` grid: one entry per image subsection. :class:`FootprintData`
-        already carries data on the correct dimensions, so this method only promotes the time variable to a
-        coordinate so the result is ready to hand to :func:`libera_utils.io.netcdf.write_libera_data_product` with
-        the matching ``time_variable``.
+        align scene IDs to the upstream records positionally. The camera-timescale products (CAM-CAMTIME,
+        IMAGER-CAMTIME) are instead written on a 2-D ``(CAMERA_TIME, PSEUDOFOOTPRINT)`` grid: one entry per image
+        subsection. :class:`FootprintData` already carries data on the correct dimensions, so this method only
+        promotes the time variable to a coordinate so the result is ready to hand to
+        :func:`libera_utils.io.netcdf.write_libera_data_product` with the matching ``time_variable``.
 
         Parameters
         ----------

@@ -1,4 +1,4 @@
-"""Integration tests for the SCENE-ID CAM-family runner and product write path.
+"""Integration tests for the SCENE-ID runners, their FMATCH readers and the product write path.
 
 These exercise the manifest/dropbox plumbing in
 ``libera_utils.scene_identification.scene_id_algorithm`` and its concrete runner configs, including the actual product
@@ -13,6 +13,7 @@ import xarray as xr
 
 from libera_utils.constants import ProcessingStepIdentifier
 from libera_utils.footprint_matching.product import FMATCH_INTEGER_FILL_VALUE, OperationalMode
+from libera_utils.io.manifest import PROCESSING_STEP_ID_CONFIGURATION_KEY
 from libera_utils.scene_identification import FootprintData
 from libera_utils.scene_identification.scene_definitions import SCENE_ID_INTEGER_FILL_VALUE
 from libera_utils.scene_identification.scene_id import (
@@ -26,6 +27,7 @@ from libera_utils.scene_identification.scene_id_algorithm import (
     CAM_CAMTIME_CONFIG,
     RUNNER_CONFIGS,
     create_and_write_data_product,
+    run_algorithm,
     run_scene_identification,
 )
 
@@ -68,6 +70,35 @@ def create_and_write_data_product_imager(footprint_data, input_file_name, output
 def create_and_write_data_product_imager_camtime(footprint_data, input_file_name, output_path):
     """Write a SCENE-ID-IMAGER-CAMTIME product."""
     return create_and_write_data_product(footprint_data, input_file_name, output_path, RUNNER_CONFIGS[IMAGER_CAMTIME])
+
+
+class TestRunAlgorithm:
+    """``run_algorithm`` stops with an error naming the fix before it reads an input it cannot use."""
+
+    def test_raises_without_processing_path(
+        self, monkeypatch, generate_input_manifest_local, fmatch_product_file_factory
+    ):
+        monkeypatch.delenv("PROCESSING_PATH", raising=False)
+        manifest_path = generate_input_manifest_local(
+            fmatch_product_file_factory(OperationalMode.CAM),
+            configuration={PROCESSING_STEP_ID_CONFIGURATION_KEY: str(CAM)},
+        )
+
+        with pytest.raises(ValueError, match="PROCESSING_PATH"):
+            run_algorithm(manifest_path)
+
+    def test_raises_when_manifest_has_no_input(
+        self, monkeypatch, tmp_path, generate_input_manifest_local, fmatch_product_file_factory
+    ):
+        """A SCENE-ID-IMAGER manifest that lists only an FMATCH-CAM product names the missing input and the fix."""
+        monkeypatch.setenv("PROCESSING_PATH", str(tmp_path / "dropbox"))
+        manifest_path = generate_input_manifest_local(
+            fmatch_product_file_factory(OperationalMode.CAM),
+            configuration={PROCESSING_STEP_ID_CONFIGURATION_KEY: str(IMAGER)},
+        )
+
+        with pytest.raises(ValueError, match="lists no FMATCH-IMAGER file, which scene_id_imager reads"):
+            run_algorithm(manifest_path)
 
 
 class TestToTimeProduct:
@@ -312,6 +343,28 @@ class TestFmatchReaders:
         assert str(input_path) in str(raised.value)
         assert f"check the {source} input" in str(raised.value)
 
+    @pytest.mark.parametrize(
+        ("reader", "mode"),
+        [
+            pytest.param("from_fmatch_imager", OperationalMode.IMAGER, id="imager"),
+            pytest.param("from_fmatch_imager_camtime", OperationalMode.IMAGER_CAMTIME, id="imager-camtime"),
+        ],
+    )
+    def test_imager_reader_rejects_a_clear_phase_code(self, fmatch_product_file_factory, reader, mode):
+        """An FMATCH-IMAGER product whose phase holds ``clear`` (4), as one written before the phase was taken over
+        cloudy pixels does, raises naming the file and the variable instead of leaving the footprint unmatched."""
+        input_path = fmatch_product_file_factory(mode, n_footprints=4)
+        with netCDF4.Dataset(input_path, "a") as dataset:
+            values = dataset["CLDPIX_Cloud_Particle_Phase"][:]
+            values.flat[0] = 4
+            dataset["CLDPIX_Cloud_Particle_Phase"][:] = values
+
+        with pytest.raises(
+            ValueError, match=r"CLDPIX_Cloud_Particle_Phase: 1 CLDPIX phase value\(s\) are codes \[4\]"
+        ) as raised:
+            getattr(FootprintData, reader)(input_path)
+        assert str(input_path) in str(raised.value)
+
 
 def _assert_imager_sources(dataset: xr.Dataset) -> None:
     """Assert each IMAGER classification input came from its own FMATCH source variable.
@@ -333,8 +386,8 @@ def _synthetic_camtime_footprint_data() -> FootprintData:
     """Build a small CAM-CAMTIME FootprintData on the 2-D ``(CAMERA_TIME, PSEUDOFOOTPRINT)`` grid.
 
     Mirrors the raw inputs the FMATCH-CAM-CAMTIME reader supplies: the scene-property inputs the
-    pipeline derives ``surface_type``/``cloud_fraction`` from, the viewing angles, the boresight geolocation + PSF
-    bbox passthroughs, and the four inclusive ``camera_pixel_{x,y}_{min,max}`` pixel-block bounds.
+    pipeline derives ``Surface_Type``/``Cloud_Fraction`` from, the viewing angles, the boresight geolocation + PSF
+    bbox passthroughs, and the four inclusive ``Camera_Pixel_{X,Y}_{Min,Max}`` pixel-block bounds.
 
     The grid is two images (two distinct ``CAMERA_TIME`` values) each segmented into two subsections (``PSEUDOFOOTPRINT``
     of size 2). The pixel blocks deliberately OVERLAP within an image (e.g. x = 0..2000 and 1000..2047) -- exactly
@@ -508,7 +561,7 @@ class TestSceneIdImagerCamtimeWrite:
 
 
 def _with_missing_igbp(fmatch_path, tmp_path, cell):
-    """Copy an FMATCH fixture with FMATCH's integer fill written into ``igbp_surface_type`` at ``cell``."""
+    """Copy an FMATCH fixture with FMATCH's integer fill written into ``IGBP_Surface_Type`` at ``cell``."""
     with xr.open_dataset(fmatch_path) as opened:
         dataset = opened.load()
     dataset["IGBP_Surface_Type"].values[cell] = FMATCH_INTEGER_FILL_VALUE

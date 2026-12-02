@@ -11,13 +11,13 @@ aggregation runs through the fake readers
 """
 
 import argparse
-from datetime import UTC, datetime
 
 import netCDF4
 import pytest
 import xarray as xr
 
 from libera_utils.constants import DataProductIdentifier, ProcessingStepIdentifier
+from libera_utils.footprint_matching import product
 from libera_utils.footprint_matching.footprint_match_algorithm import (
     RUNNER_CONFIGS as FMATCH_RUNNER_CONFIGS,
 )
@@ -40,6 +40,7 @@ from libera_utils.scene_identification.scene_id_algorithm import (
     run_scene_identification,
 )
 from tests.plugins.footprint_matching_fixtures import FakeCatReader, FakeMeanReader
+from tests.plugins.manifest_fixtures import libera_product_filename
 
 pytestmark = pytest.mark.integration
 
@@ -76,16 +77,6 @@ def run_cli(stage_fmatch_ancillary_granules):
     return _run
 
 
-def _libera_product_name(product_id: DataProductIdentifier) -> str:
-    """Build a valid Libera data-product filename string for the given product id."""
-    return LiberaDataProductFilename.from_filename_parts(
-        product_name=product_id,
-        version="V1-0-0",
-        utc_start=datetime(2026, 6, 11, tzinfo=UTC),
-        utc_end=datetime(2026, 6, 11, 23, 59, 59, tzinfo=UTC),
-    ).path.name
-
-
 @pytest.fixture
 def stage_cam_inputs(l1b_radiometer_file_factory, cf_cam_file_factory):
     """Write an L1B RAD-4CH file and the CF-CAM file FMATCH-CAM requires, covering every footprint L1B keeps.
@@ -119,8 +110,6 @@ def imager_uses_fake_readers(monkeypatch, set_mode_readers, fake_sources, era5_p
     The ERA5 pressure-level reader is the one whose stacks declare the ``PRESSURE_LEVEL`` dimension FMATCH-IMAGER
     carries, so it runs for real over the plugin's ERA5 fixture; the fake readers stand in for the rest.
     """
-    from libera_utils.footprint_matching import product  # noqa: PLC0415
-
     era5_reader = ERA5PressureLevelReader([era5_pressure_file_factory()])
     set_mode_readers(
         OperationalMode.IMAGER,
@@ -200,8 +189,8 @@ class TestManifestInputSelection:
         return Manifest(manifest_type=ManifestType.INPUT, files=[f"{self._INPUT_DIR}/{name}" for name in filenames])
 
     def test_radiometer_runner_keeps_only_l1b_rad(self):
-        wanted = _libera_product_name(DataProductIdentifier.l1b_rad)
-        other = _libera_product_name(DataProductIdentifier.l1b_cam)
+        wanted = libera_product_filename(DataProductIdentifier.l1b_rad)
+        other = libera_product_filename(DataProductIdentifier.l1b_cam)
         manifest = self._manifest(wanted, other, self._ANCILLARY_NAME)
 
         selected = manifest_files_by_product_id(manifest).get(CAM_CONFIG.input_product_id, [])
@@ -210,8 +199,8 @@ class TestManifestInputSelection:
 
     def test_camera_runner_keeps_only_its_cf_cam_camtime_input(self):
         """FMATCH-CAM-CAMTIME's primary input is the CF-CAM-CAMTIME product, not the raw L1B camera file."""
-        wanted = _libera_product_name(DataProductIdentifier.l2_cf_cam_camtime)
-        other = _libera_product_name(DataProductIdentifier.l1b_cam)
+        wanted = libera_product_filename(DataProductIdentifier.l2_cf_cam_camtime)
+        other = libera_product_filename(DataProductIdentifier.l1b_cam)
         manifest = self._manifest(other, wanted, self._ANCILLARY_NAME)
 
         selected = manifest_files_by_product_id(manifest).get(CAM_CAMTIME_CONFIG.input_product_id, [])
@@ -220,8 +209,8 @@ class TestManifestInputSelection:
 
     def test_cam_runner_also_selects_the_cloud_fraction_product(self):
         """FMATCH-CAM takes a CF-CAM input alongside its L1B input."""
-        cloud_fraction = _libera_product_name(DataProductIdentifier.l2_cf_cam)
-        manifest = self._manifest(_libera_product_name(DataProductIdentifier.l1b_rad), cloud_fraction)
+        cloud_fraction = libera_product_filename(DataProductIdentifier.l2_cf_cam)
+        manifest = self._manifest(libera_product_filename(DataProductIdentifier.l1b_rad), cloud_fraction)
 
         selected = manifest_files_by_product_id(manifest).get(CAM_CONFIG.cloud_fraction_product_id, [])
 
@@ -230,7 +219,7 @@ class TestManifestInputSelection:
     def test_fmatch_product_in_manifest_is_not_mistaken_for_an_input(self, fmatch_product_file_factory):
         """A FMATCH product staged alongside the inputs must not be re-ingested as one."""
         fmatch_product = fmatch_product_file_factory(OperationalMode.CAM).name
-        manifest = self._manifest(fmatch_product, _libera_product_name(DataProductIdentifier.l1b_rad))
+        manifest = self._manifest(fmatch_product, libera_product_filename(DataProductIdentifier.l1b_rad))
 
         selected = manifest_files_by_product_id(manifest).get(DataProductIdentifier.l1b_rad, [])
 

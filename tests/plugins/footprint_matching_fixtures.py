@@ -40,6 +40,7 @@ CERES CLDPIX (NetCDF4, imager-pixel swath):
     Example filename: CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2020041015.nc
 """
 
+import functools
 import shutil
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -52,11 +53,19 @@ import pytest
 import xarray as xr
 
 from libera_utils.constants import DataProductIdentifier
-from libera_utils.footprint_matching.footprint_match_algorithm import L1B_TIME_VARIABLE
+from libera_utils.footprint_matching import footprint_match_algorithm, product
+from libera_utils.footprint_matching.footprint_match_algorithm import (
+    L1B_TIME_VARIABLE,
+    RUNNER_CONFIGS,
+    run_footprint_matching,
+)
 from libera_utils.footprint_matching.product import (
     L1B_CONE_ANGLE_RATE_VARIABLE,
     L1B_PASSTHROUGH_VARIABLES,
     L1B_SCAN_REFERENCE_VARIABLES,
+    assemble_fmatch_dataset,
+    fmatch_time_variable,
+    load_fmatch_definition,
 )
 from libera_utils.footprint_matching.readers.base import AncillaryReader, StaticReader
 from libera_utils.footprint_matching.readers.era5_pressure import (
@@ -73,6 +82,7 @@ from libera_utils.footprint_matching.types import (
     VariableSpec,
 )
 from libera_utils.io.filenaming import LiberaDataProductFilename
+from libera_utils.io.netcdf import write_libera_data_product
 from libera_utils.time import dt64_to_utc_datetime
 
 # Constant fill values for the five non-wind ERA5 single-level variables written
@@ -108,19 +118,20 @@ not a granule of any source, so a test that reads it fails.
 
 # The day of the synthetic L1B input (``l1b_radiometer_file_factory``), which every shortened real granule covers except
 # CLDPIX: no CLDPIX granule of that day is available, so ``stage_fmatch_ancillary_granules`` dates the 2020-04-10 cut
-# onto it with ``write_cldpix_on_day``.
+# onto it with ``cldpix_on_day_file_factory``.
 L1B_DAY = np.datetime64("2026-06-11", "D")
 
 
-def write_cldpix_on_day(source: Path, destination: Path, day: np.datetime64) -> Path:
-    """Copy a CLDPIX granule to ``destination``, dated onto ``day`` and otherwise unchanged.
+@pytest.fixture
+def cldpix_on_day_file_factory() -> Callable[..., Path]:
+    """Factory copying a CLDPIX granule, dated onto another day and otherwise unchanged.
 
     CLDPIX dates its fractional-hour ``Observation_Time`` from the ``time_coverage_start`` global attribute, so moving
     the date in ``time_coverage_start``, ``time_coverage_end``, ``Year`` and ``JDay`` moves every pixel to the same
-    time of day on ``day``. Every other attribute and every value is copied unchanged.
+    time of day on the new day. Every other attribute and every value is copied unchanged.
 
-    Parameters
-    ----------
+    The returned writer takes:
+
     source : pathlib.Path
         The CLDPIX granule to copy.
     destination : pathlib.Path
@@ -128,20 +139,21 @@ def write_cldpix_on_day(source: Path, destination: Path, day: np.datetime64) -> 
     day : numpy.datetime64
         The UTC day to date the copy on.
 
-    Returns
-    -------
-    pathlib.Path
-        ``destination``.
+    and returns ``destination``.
     """
-    shutil.copyfile(source, destination)
-    new_day = np.datetime64(day, "D")
-    with netCDF4.Dataset(destination, "r+") as ds:
-        for name in ("time_coverage_start", "time_coverage_end"):
-            _, time_of_day = ds.getncattr(name).split("T", 1)
-            ds.setncattr(name, f"{new_day}T{time_of_day}")
-        ds.Year = np.int32(new_day.astype(object).year)
-        ds.JDay = np.int32((new_day - new_day.astype("datetime64[Y]")).astype(int) + 1)
-    return destination
+
+    def _write(source: Path, destination: Path, day: np.datetime64) -> Path:
+        shutil.copyfile(source, destination)
+        new_day = np.datetime64(day, "D")
+        with netCDF4.Dataset(destination, "r+") as ds:
+            for name in ("time_coverage_start", "time_coverage_end"):
+                _, time_of_day = ds.getncattr(name).split("T", 1)
+                ds.setncattr(name, f"{new_day}T{time_of_day}")
+            ds.Year = np.int32(new_day.astype(object).year)
+            ds.JDay = np.int32((new_day - new_day.astype("datetime64[Y]")).astype(int) + 1)
+        return destination
+
+    return _write
 
 
 ERA5_FIXTURE_TIME = np.datetime64("2026-01-01T00:00:00", "ns")
@@ -1265,14 +1277,11 @@ def fake_sources(tmp_path: Path, set_mode_readers) -> dict[str, AncillaryReader]
 def fake_aggregation(monkeypatch: pytest.MonkeyPatch, fake_sources: dict[str, AncillaryReader]) -> None:
     """Aggregate from the fake readers whatever granules are staged, so a run needs no real ancillary files.
 
-    The fake readers produce only their own columns, so the runner's product write is made to fill the columns of
-    the mode's real readers; the real-granule run in ``tests/integration/test_fmatch.py`` writes every column. The
+    The fake readers produce only their own variables, so the runner's product write is made to fill the variables of
+    the mode's real readers; the real-granule run in ``tests/integration/test_fmatch.py`` writes every variable. The
     staged granules are empty files with no date to read, so the granule date check is skipped
     (``TestCheckAncillaryGranuleDates`` tests it on real granules).
     """
-    import functools  # noqa: PLC0415
-
-    from libera_utils.footprint_matching import footprint_match_algorithm, product  # noqa: PLC0415
 
     monkeypatch.setattr(product, "build_sources", lambda mode, source_file_paths: fake_sources)
     monkeypatch.setattr(footprint_match_algorithm, "check_ancillary_granule_dates", lambda *args: None)
@@ -1617,17 +1626,6 @@ def fmatch_product_file_factory(
             )
         else:
             upstream_file = l1b_radiometer_file_factory(n_footprints, directory=upstream)
-
-        from libera_utils.footprint_matching.footprint_match_algorithm import (  # noqa: PLC0415
-            RUNNER_CONFIGS,
-            run_footprint_matching,
-        )
-        from libera_utils.footprint_matching.product import (  # noqa: PLC0415
-            assemble_fmatch_dataset,
-            fmatch_time_variable,
-            load_fmatch_definition,
-        )
-        from libera_utils.io.netcdf import write_libera_data_product  # noqa: PLC0415
 
         runner_config = next(config for config in RUNNER_CONFIGS.values() if config.mode is mode)
         inputs, cloud_fraction_camera = run_footprint_matching(upstream_file, runner_config)

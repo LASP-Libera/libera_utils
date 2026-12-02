@@ -88,7 +88,7 @@ variables:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
-      long_name: Total cloud fraction over the footprint, in percent as the L2 CF-CAM data product carries it
+      long_name: Total cloud fraction over the footprint, in percent, from FMATCH's Cloud_Fraction_Camera (CF-CAM cloud fraction)
       units: percent
 
   ############

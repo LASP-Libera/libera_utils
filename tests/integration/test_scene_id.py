@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from libera_utils.constants import DataProductIdentifier, ProcessingStepIdentifier
 from libera_utils.footprint_matching.types import OperationalMode
 from libera_utils.io.filenaming import LiberaDataProductFilename
 from libera_utils.io.manifest import PROCESSING_STEP_ID_CONFIGURATION_KEY, Manifest, ManifestType
@@ -27,6 +28,14 @@ from libera_utils.scene_identification.scene_id_algorithm import (
 from libera_utils.version import version
 
 pytestmark = pytest.mark.integration
+
+# The SCENE-ID product each processing step writes.
+EXPECTED_OUTPUT_PRODUCTS = {
+    ProcessingStepIdentifier.aux_scene_id_cam: DataProductIdentifier.aux_scene_id_cam,
+    ProcessingStepIdentifier.aux_scene_id_cam_camtime: DataProductIdentifier.aux_scene_id_cam_camtime,
+    ProcessingStepIdentifier.aux_scene_id_imager: DataProductIdentifier.aux_scene_id_imager,
+    ProcessingStepIdentifier.aux_scene_id_imager_camtime: DataProductIdentifier.aux_scene_id_imager_camtime,
+}
 
 
 class TestSceneIdRunnerEndToEnd:
@@ -81,7 +90,7 @@ class TestSceneIdRunnerEndToEnd:
         # Step 5: the registered product has the variant's Libera filename and carries its provenance.
         product_path = pathlib.Path(output_manifest.files[0])
         assert sorted(dropbox_path.iterdir()) == sorted([pathlib.Path(output_manifest_path), product_path])
-        assert LiberaDataProductFilename.from_file_path(product_path).data_product_id is runner_config.output_product_id
+        assert LiberaDataProductFilename.from_file_path(product_path).data_product_id is EXPECTED_OUTPUT_PRODUCTS[step]
         definition = LiberaDataProductDefinition.from_yaml(runner_config.product_definition_path)
 
         with xr.open_dataset(product_path) as product, xr.open_dataset(fmatch_path) as fmatch:

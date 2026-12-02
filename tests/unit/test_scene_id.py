@@ -60,13 +60,21 @@ class TestIGBPSurfaceType:
 
 
 class TestMapCldpixPhaseToTrmm:
-    """CLDPIX water_cloud/ice_cloud map to 1/2; no_cloud_retrieval, clear and fill map to NaN."""
+    """CLDPIX water_cloud/ice_cloud map to 1/2 and fill to NaN; any other code raises."""
 
     def test_recognized_codes_map_to_one_and_two(self):
-        """The recognized liquid/ice codes map to the classifier's 1/2; unknown codes and NaN map to NaN."""
-        codes = np.array([CLDPIXCloudPhase.LIQUID, CLDPIXCloudPhase.ICE, 3, 0, np.nan], dtype=np.float32)
+        """The liquid/ice codes map to the classifier's 1/2, and fill (NaN, no cloudy pixel) to NaN."""
+        codes = np.array([CLDPIXCloudPhase.LIQUID, CLDPIXCloudPhase.ICE, np.nan], dtype=np.float32)
         result = map_cldpix_phase_to_trmm(codes)
-        np.testing.assert_array_equal(result, np.array([1.0, 2.0, np.nan, np.nan, np.nan], dtype=np.float32))
+        np.testing.assert_array_equal(result, np.array([1.0, 2.0, np.nan], dtype=np.float32))
+
+    @pytest.mark.parametrize("code", [0, 3, 4, 5])
+    def test_other_code_raises(self, code):
+        """A code other than 1 or 2 raises: an FMATCH-IMAGER product with clear (4) or no-retrieval (3) phases was
+        written before the phase was taken over cloudy pixels, and reading those as unknown would silently leave its
+        partly cloudy footprints unmatched."""
+        with pytest.raises(ValueError, match=rf"1 CLDPIX phase value\(s\) are codes \[{code}\]"):
+            map_cldpix_phase_to_trmm(np.array([1, code, np.nan], dtype=np.float32))
 
     def test_result_is_float32(self):
         """The result is float32 so the unknown-phase NaN sentinel is representable."""
@@ -97,17 +105,6 @@ class TestCalculationSpec:
         assert callable(spec.function)
         assert spec.input_vars == ["var1"]
         assert spec.output_datatype is float
-
-    def test_calculation_spec_with_dependencies(self):
-        """Test creating a CalculationSpec with dependencies."""
-        spec = CalculationSpec(
-            output_var="foo",
-            function=lambda x: x * 2,
-            input_vars=["var1"],
-            output_datatype=float,
-            dependent_calculations=["var2"],
-        )
-        assert spec.dependent_calculations == ["var2"]
 
 
 class TestCalculatedVariableMap:
@@ -312,24 +309,6 @@ class TestFootprintDataInstanceMethods:
 
         assert FootprintVariables.CLOUD_FRACTION in footprint_with_data._data.data_vars
         assert FootprintVariables.SURFACE_WIND in footprint_with_data._data.data_vars
-
-    def test_calculate_required_fields_with_dependencies(self):
-        """A field whose spec lists dependent_calculations gets its dependency calculated first."""
-        data = xr.Dataset({FootprintVariables.CLEAR_AREA: (["record"], [60.0])})
-        fp = FootprintData(data)
-        dependent_spec = CalculationSpec(
-            output_var="doubled_cloud_fraction",
-            function=lambda cloud_fraction: cloud_fraction * 2,
-            input_vars=[FootprintVariables.CLOUD_FRACTION],
-            output_datatype=float,
-            dependent_calculations=[FootprintVariables.CLOUD_FRACTION],
-        )
-
-        with patch.dict(_CALCULATED_VARIABLE_MAP, {"doubled_cloud_fraction": dependent_spec}):
-            fp._calculate_required_fields(["doubled_cloud_fraction"])
-
-        np.testing.assert_array_equal(fp._data[FootprintVariables.CLOUD_FRACTION].values, [40.0])
-        np.testing.assert_array_equal(fp._data["doubled_cloud_fraction"].values, [80.0])
 
     def test_calculate_required_fields_unknown_field_error(self, footprint_with_data):
         """Test error when requesting unknown calculated field."""
@@ -890,41 +869,32 @@ class TestSceneIdImagerProductDtypes:
     """Verify the SCENE-ID-IMAGER product definitions declare the TRMM outputs with the intended dtypes."""
 
     @staticmethod
-    def _load(definition_filename):
-        import pathlib
-
-        from libera_utils.io.product_definition import LiberaDataProductDefinition
-
-        definition_path = (
-            pathlib.Path(__import__("libera_utils").__file__).parent
-            / "data"
-            / "product_definitions"
-            / definition_filename
-        )
-        return LiberaDataProductDefinition.from_yaml(definition_path)
+    def _load(definition_key):
+        """Load the shipped product definition the config names under ``definition_key``."""
+        return LiberaDataProductDefinition.from_yaml(config.get(definition_key))
 
     @pytest.mark.parametrize(
-        "definition_filename",
-        ["scene_id_imager.yml", "scene_id_imager_camtime.yml"],
+        "definition_key",
+        ["SCENE_ID_IMAGER_PRODUCT_DEFINITION", "SCENE_ID_IMAGER_CAMTIME_PRODUCT_DEFINITION"],
     )
-    def test_scene_id_trmm_is_uint16(self, definition_filename):
+    def test_scene_id_trmm_is_uint16(self, definition_key):
         """Scene_ID_TRMM is uint16 (not uint8): the TRMM definition assigns IDs up to 650, which overflows a byte."""
-        definition = self._load(definition_filename)
+        definition = self._load(definition_key)
         assert definition.variables["Scene_ID_TRMM"].dtype == "uint16"
         # ERBE/unfiltering IDs stay within a byte. Unfiltering runs on the radiometer timescale only.
         assert definition.variables["Scene_ID_ERBE"].dtype == "uint8"
-        if definition_filename == "scene_id_imager.yml":
+        if definition_key == "SCENE_ID_IMAGER_PRODUCT_DEFINITION":
             assert definition.variables["Scene_ID_Unfiltering"].dtype == "uint8"
         else:
             assert "Scene_ID_Unfiltering" not in definition.variables
 
     @pytest.mark.parametrize(
-        "definition_filename",
-        ["scene_id_imager.yml", "scene_id_imager_camtime.yml"],
+        "definition_key",
+        ["SCENE_ID_IMAGER_PRODUCT_DEFINITION", "SCENE_ID_IMAGER_CAMTIME_PRODUCT_DEFINITION"],
     )
-    def test_trmm_input_and_bin_variables_present(self, definition_filename):
+    def test_trmm_input_and_bin_variables_present(self, definition_key):
         """The extra TRMM inputs and their bin bounds are declared."""
-        definition = self._load(definition_filename)
+        definition = self._load(definition_key)
         for name in ("Surface_Wind", "Cloud_Phase", "Cloud_Optical_Depth"):
             assert name in definition.variables
         assert definition.variables["Scene_Bin_TRMM_Surface_Type_Min"].dtype == "int8"

@@ -43,7 +43,11 @@ from libera_utils.io.product_definition import ALGORITHM_VERSION_ATTRIBUTE, Libe
 from libera_utils.logutil import configure_task_logging
 from libera_utils.scene_identification import FootprintData
 from libera_utils.scene_identification.scene_definitions import SCENE_ID_INTEGER_FILL_VALUE
-from libera_utils.scene_identification.scene_id import standard_scene_definitions
+from libera_utils.scene_identification.scene_id import (
+    CAMERA_TIME_VARIABLE,
+    RADIOMETER_TIME_DIMENSION,
+    standard_scene_definitions,
+)
 from libera_utils.version import version
 
 logger = logging.getLogger(__name__)
@@ -57,11 +61,7 @@ class SceneIdRunnerConfig:
     ----------
     input_product_id : DataProductIdentifier
         The Libera product id that counts as an input for this runner (e.g. ``aux_fmatch_cam`` or
-        ``aux_fmatch_cam_camtime``). Files with any other product id (or unparsable names) are skipped. See
-        :func:`collect_input_files`.
-    output_product_id : DataProductIdentifier
-        The SCENE-ID product this runner emits. Used only for documentation/logging; the written filename's product id
-        is driven by the product definition's ``ProductID`` attribute.
+        ``aux_fmatch_cam_camtime``). Files of any other Libera product are skipped. See :func:`collect_input_files`.
     reader : Callable[[str | Path | S3Path], FootprintData]
         The :class:`~libera_utils.scene_identification.scene_id.FootprintData` factory that reads one input file (e.g. ``FootprintData.from_fmatch_cam`` or
         ``FootprintData.from_fmatch_cam_camtime``).
@@ -76,7 +76,6 @@ class SceneIdRunnerConfig:
     """
 
     input_product_id: DataProductIdentifier
-    output_product_id: DataProductIdentifier
     reader: Callable[[str | Path | S3Path], FootprintData]
     product_definition_path: Path
     time_variable: str
@@ -94,10 +93,9 @@ class SceneIdRunnerConfig:
 # (both keyed off Surface_Type and Cloud_Fraction) but not TRMM, whose classification variables are unavailable.
 CAM_CONFIG = SceneIdRunnerConfig(
     input_product_id=DataProductIdentifier.aux_fmatch_cam,
-    output_product_id=DataProductIdentifier.aux_scene_id_cam,
     reader=FootprintData.from_fmatch_cam,
     product_definition_path=Path(config.get("SCENE_ID_CAM_PRODUCT_DEFINITION")),
-    time_variable="RADIOMETER_TIME",
+    time_variable=RADIOMETER_TIME_DIMENSION,
     scene_types=["erbe", "unfiltering"],
     log_prefix="scene_id_cam",
 )
@@ -107,10 +105,9 @@ CAM_CONFIG = SceneIdRunnerConfig(
 # pixel-block bounds, PSF bounding box, geolocation) through unchanged.
 CAM_CAMTIME_CONFIG = SceneIdRunnerConfig(
     input_product_id=DataProductIdentifier.aux_fmatch_cam_camtime,
-    output_product_id=DataProductIdentifier.aux_scene_id_cam_camtime,
     reader=FootprintData.from_fmatch_cam_camtime,
     product_definition_path=Path(config.get("SCENE_ID_CAM_CAMTIME_PRODUCT_DEFINITION")),
-    time_variable="CAMERA_TIME",
+    time_variable=CAMERA_TIME_VARIABLE,
     scene_types=["erbe"],
     log_prefix="scene_id_cam_camtime",
 )
@@ -122,10 +119,9 @@ CAM_CAMTIME_CONFIG = SceneIdRunnerConfig(
 # file lacking the CERES_SSF/CLDPIX variables (e.g. a FMATCH-CAM product).
 IMAGER_CONFIG = SceneIdRunnerConfig(
     input_product_id=DataProductIdentifier.aux_fmatch_imager,
-    output_product_id=DataProductIdentifier.aux_scene_id_imager,
     reader=FootprintData.from_fmatch_imager,
     product_definition_path=Path(config.get("SCENE_ID_IMAGER_PRODUCT_DEFINITION")),
-    time_variable="RADIOMETER_TIME",
+    time_variable=RADIOMETER_TIME_DIMENSION,
     scene_types=["erbe", "unfiltering", "trmm"],
     log_prefix="scene_id_imager",
 )
@@ -135,10 +131,9 @@ IMAGER_CONFIG = SceneIdRunnerConfig(
 # FMATCH's footprint identifiers through unchanged.
 IMAGER_CAMTIME_CONFIG = SceneIdRunnerConfig(
     input_product_id=DataProductIdentifier.aux_fmatch_imager_camtime,
-    output_product_id=DataProductIdentifier.aux_scene_id_imager_camtime,
     reader=FootprintData.from_fmatch_imager_camtime,
     product_definition_path=Path(config.get("SCENE_ID_IMAGER_CAMTIME_PRODUCT_DEFINITION")),
-    time_variable="CAMERA_TIME",
+    time_variable=CAMERA_TIME_VARIABLE,
     scene_types=["erbe", "trmm"],
     log_prefix="scene_id_imager_camtime",
 )
@@ -204,8 +199,14 @@ def scene_id_cli_handler(parsed_args: argparse.Namespace) -> Path | S3Path:
     ------
     ~libera_utils.io.manifest.ProcessingStepIdMismatchError
         If the manifest and ``--processing_step_id`` name different processing steps.
+    FileNotFoundError
+        If an input file or the product definition does not exist.
     ValueError
-        If neither names a SCENE-ID processing step, or for any condition :func:`run_algorithm` raises it for.
+        If no SCENE-ID processing step is named, if the ``PROCESSING_PATH`` environment variable is not set, if a
+        manifest file's name does not parse as a Libera data product filename, if the manifest lists no input of the
+        runner's product, or if an input cannot be classified: it lacks a variable the reader reads, no footprint has
+        an ``IGBP_Surface_Type``, its cloud-fraction source is all fill or outside [0, 100] percent, its CLDPIX
+        phase holds a code other than 1 or 2, or an ``IGBP_Surface_Type`` is not a whole number 1 to 20.
     """
     return run_algorithm(AnyPath(parsed_args.manifest), parsed_args.processing_step_id)
 
@@ -232,15 +233,26 @@ def run_algorithm(
     ------
     ~libera_utils.io.manifest.ProcessingStepIdMismatchError
         If the manifest and ``processing_step_id`` name different processing steps.
+    FileNotFoundError
+        If an input file or the product definition does not exist.
     ValueError
-        If no SCENE-ID processing step is named, if the ``PROCESSING_PATH`` environment variable is not set, or if the
-        manifest references no usable inputs.
+        If no SCENE-ID processing step is named, if the ``PROCESSING_PATH`` environment variable is not set, if a
+        manifest file's name does not parse as a Libera data product filename, if the manifest lists no input of the
+        runner's product, or if an input cannot be classified: it lacks a variable the reader reads, no footprint has
+        an ``IGBP_Surface_Type``, its cloud-fraction source is all fill or outside [0, 100] percent, its CLDPIX
+        phase holds a code other than 1 or 2, or an ``IGBP_Surface_Type`` is not a whole number 1 to 20.
     """
     # Step 1: Read the input manifest and select the runner it is for.
     input_manifest = Manifest.from_file(AnyPath(manifest_path))
     config = resolve_runner_config(input_manifest, processing_step_id)
     configure_task_logging(f"{config.log_prefix}_{datetime.now(UTC)}")
-    logger.info("Step 1: Read the input manifest with %d files for %s", len(input_manifest.files), config.log_prefix)
+    logger.info(
+        {
+            "msg": "Step 1: Read the input manifest",
+            "runner": config.log_prefix,
+            "manifest": input_manifest.model_dump(mode="json"),
+        }
+    )
 
     dropbox_path = os.getenv("PROCESSING_PATH")
     if not dropbox_path:
@@ -251,7 +263,10 @@ def run_algorithm(
     logger.info("Step 2: Collecting %s input files from the manifest", input_label)
     input_file_paths = collect_input_files(input_manifest, config.input_product_id)
     if not input_file_paths:
-        raise ValueError(f"No {input_label} input files found in the input manifest")
+        raise ValueError(
+            f"The input manifest lists no {input_label} file, which {config.log_prefix} reads. Add the {input_label} "
+            "file(s) of the run to the input manifest's files."
+        )
 
     # Step 3: Run scene identification and write data product.
     logger.info("Step 3: Running scene identification and writing data products")
@@ -271,13 +286,18 @@ def run_algorithm(
     output_manifest = Manifest.output_manifest_from_input_manifest(input_manifest)
 
     # Step 5: Register the written data product file(s) on the output manifest.
-    logger.info(f"Step 5: Adding {len(output_data_file_paths)} data file(s) to the output manifest")
+    logger.info(
+        {
+            "msg": "Step 5: Adding data files to the output manifest",
+            "files": [str(output_file.path) for output_file in output_data_file_paths],
+        }
+    )
     output_manifest.add_files(*[output_file.path for output_file in output_data_file_paths])
 
     # Step 6: Write the output manifest to the dropbox.
     logger.info("Step 6: Writing the output manifest")
     output_manifest_filepath = output_manifest.write(dropbox_path)
-    logger.info(f"Output manifest written to: {output_manifest_filepath}")
+    logger.info({"msg": "Output manifest written", "path": str(output_manifest_filepath)})
 
     return output_manifest_filepath
 
@@ -286,8 +306,8 @@ def collect_input_files(input_manifest: Manifest, input_product_id: DataProductI
     """Select the input files referenced by a manifest for a runner.
 
     Keeps exactly the manifest files whose Libera product id equals ``input_product_id`` (e.g. ``aux_fmatch_cam`` or
-    ``aux_fmatch_cam_camtime``). Files with any other product id, and files whose names do not parse as a
-    ``LiberaDataProductFilename``, are skipped.
+    ``aux_fmatch_cam_camtime``), and skips files of any other Libera product. A file whose name does not parse as a
+    ``LiberaDataProductFilename`` raises, so a misnamed input is not dropped from the run unnoticed.
 
     Parameters
     ----------
@@ -300,16 +320,23 @@ def collect_input_files(input_manifest: Manifest, input_product_id: DataProductI
     -------
     list[str]
         The manifest filenames identified as inputs, in manifest order.
+
+    Raises
+    ------
+    ValueError
+        If a manifest file's name does not parse as a Libera data product filename.
     """
     input_label = input_product_id.value
     input_file_paths: list[str] = []
     for filename in input_manifest.files:
         try:
             libera_filename = LiberaDataProductFilename(filename)
-        except ValueError:
-            # Not a Libera product name, so it cannot be an FMATCH input.
-            logger.info("Skipping non-Libera-product file (not a %s input): %s", input_label, filename)
-            continue
+        except ValueError as err:
+            raise ValueError(
+                f"Input manifest file {filename} does not parse as a Libera data product filename, so SCENE-ID cannot "
+                f"tell whether it is the {input_label} input. List each input under its Libera product filename, and "
+                "only the files of this run."
+            ) from err
         # Parsed as a Libera product; keep it only if it is the configured input product.
         if libera_filename.data_product_id is input_product_id:
             logger.info("Recording %s input file: %s", input_label, filename)
@@ -339,6 +366,15 @@ def run_scene_identification(fmatch_file_path: str | Path | S3Path, config: Scen
     FootprintData
         The processed footprint data, with derived variables and scene IDs added, plus the observation-time variable
         used as the product's time axis.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``fmatch_file_path`` does not exist.
+    ValueError
+        If the reader cannot classify the input: it lacks a variable the reader reads, no footprint has an
+        ``IGBP_Surface_Type``, its cloud-fraction source is all fill or outside [0, 100] percent, its CLDPIX phase
+        holds a code other than 1 or 2, or an ``IGBP_Surface_Type`` is not a whole number 1 to 20.
 
     Notes
     -----
@@ -460,7 +496,6 @@ def create_and_write_data_product(
     product_dataset.attrs["InputGranules"] = input_file_name
     product_dataset.attrs[ALGORITHM_VERSION_ATTRIBUTE] = version()
 
-    logger.info("Writing %s data product for input %s", config.output_product_id.value, input_file_name)
     output_file_path = write_libera_data_product(
         data_product_definition=config.product_definition_path,
         data=product_dataset,
@@ -468,5 +503,11 @@ def create_and_write_data_product(
         time_variable=config.time_variable,
         strict=True,
     )
-    logger.info(f"Wrote data product to {output_file_path.path}")
+    logger.info(
+        {
+            "msg": "Wrote data product",
+            "product": output_file_path.data_product_id.value,
+            "path": str(output_file_path.path),
+        }
+    )
     return output_file_path
