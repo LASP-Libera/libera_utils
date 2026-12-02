@@ -1353,7 +1353,7 @@ ANCILLARY_SAMPLES = [
         "NISE_AMSR2_20260611_subset.HDFEOS",
         filenaming.NsidcNiseFilename,
         DataProductIdentifier.anc_nsidc_ice_snow,
-        None,
+        "1",
         dt.date(2026, 6, 11),
         "NSIDC-ICE-SNOW/2026/06/11",
         id="nise",
@@ -1505,7 +1505,21 @@ def test_era5_name_built_from_sample_round_trips(fmatch_real_data_path, sample, 
             dt.datetime(2026, 6, 11, tzinfo=dt.UTC),
             id="nise-day",
         ),
-        pytest.param("MODIS-IGBP_061_20250724_R20261020T120000000000.zip", None, None, id="version-archive"),
+        pytest.param(
+            "MODIS-IGBP_061_20250724_R20261020T120000000000.zip",
+            dt.datetime(2025, 7, 24, tzinfo=dt.UTC),
+            dt.datetime(2027, 7, 24, tzinfo=dt.UTC),
+            id="version-archive-igbp",
+        ),
+        pytest.param(
+            "MODIS-IGBP_061_20240229_R20261020T120000000000.zip",
+            dt.datetime(2024, 2, 29, tzinfo=dt.UTC),
+            dt.datetime(2026, 3, 1, tzinfo=dt.UTC),
+            id="version-archive-igbp-leap-day",
+        ),
+        pytest.param(
+            "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip", None, None, id="version-archive-mask"
+        ),
         pytest.param(
             "ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250101T230000_R20251028T120000000000.nc",
             dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
@@ -1729,13 +1743,15 @@ def test_ancillary_malformed_names_rejected(name, filename_class):
 
 
 @pytest.mark.parametrize(
-    ("name", "product", "version", "production_date", "archive_prefix"),
+    ("name", "product", "version", "production_date", "utc_start", "utc_end", "archive_prefix"),
     [
         pytest.param(
             "MODIS-IGBP_061_20250724_R20261020T120000000000.zip",
             DataProductIdentifier.anc_modis_igbp,
             "061",
             dt.date(2025, 7, 24),
+            dt.datetime(2025, 7, 24, tzinfo=dt.UTC),
+            dt.datetime(2027, 7, 24, tzinfo=dt.UTC),
             "MODIS-IGBP/061/20250724",
             id="igbp",
         ),
@@ -1744,14 +1760,17 @@ def test_ancillary_malformed_names_rejected(name, filename_class):
             DataProductIdentifier.anc_nsidc_land_ocean_mask,
             "1",
             dt.date(2000, 1, 1),
-            "NSIDC-LAND-OCEAN-MASK/1/20000101",
+            None,
+            None,
+            "NSIDC-LAND-OCEAN-MASK/1",
             id="land-ocean-mask",
         ),
     ],
 )
-def test_version_archive_name_parses(name, product, version, production_date, archive_prefix):
-    """A version archive's name gives its product, version, production date, revision and archive prefix, and no
-    coverage."""
+def test_version_archive_name_parses(name, product, version, production_date, utc_start, utc_end, archive_prefix):
+    """A version archive's name gives its product, version, production date, revision, coverage and archive prefix:
+    IGBP is stored by version and production date and covers two calendar years from that date, and the mask is
+    stored by version and has no coverage."""
     fn = filenaming.AbstractValidFilename.from_file_path(name)
 
     assert type(fn) is filenaming.AncillaryVersionArchiveFilename
@@ -1760,9 +1779,10 @@ def test_version_archive_name_parses(name, product, version, production_date, ar
     assert fn.filename_parts.version == version
     assert fn.filename_parts.production_date == production_date
     assert fn.filename_parts.revision == dt.datetime(2026, 10, 20, 12, tzinfo=dt.UTC)
-    assert fn.filename_parts.utc_start is None
-    assert fn.filename_parts.utc_end is None
+    assert fn.filename_parts.utc_start == utc_start
+    assert fn.filename_parts.utc_end == utc_end
     assert fn.archive_prefix == archive_prefix
+    assert fn.generate_prefixed_path("s3://bucket") == S3Path(f"s3://bucket/{archive_prefix}/{name}")
     assert not isinstance(fn, filenaming.DailyAncillaryDataProductFilename)
 
 
