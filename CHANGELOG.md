@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+_Note:_ The change below to `get_combiner_inputs()` ships in a minor release: no merged consumer calls it yet, and the
+libera_cdk and libera_rad changes that will call it already expect the CKs.
+
 ### Changed
 
 - **BREAKING:** The SWC, LWC and solar diffuser combiners (`cal_combine_swc_*`, `cal_combine_lwc_*`, `cal_combine_solar_*`) declare the azimuth and elevation CK kernels (`spice_az_ck`, `spice_el_ck`) as required inputs, so `get_combiner_inputs()` returns these DAILY SPICE products after their L1A inputs. A consumer that declares or checks a combiner's inputs against it must add the CKs to those steps.
