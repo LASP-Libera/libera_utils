@@ -20,14 +20,14 @@ product claimed by more than one ObsID all raise :class:`ValueError` at import t
 does a CAL product that no :class:`~libera_utils.constants.ProcessingStepIdentifier`
 produces.
 
-A companion file, ``CAL_COMBINER_INPUTS_CSV``, records the L1A products each combiner
-consumes *besides* its own TRIMMED product, keyed by that TRIMMED product and exposed as
+A companion file, ``CAL_COMBINER_INPUTS_CSV``, records the daily L1A and SPICE products each
+combiner consumes *besides* its own TRIMMED product, keyed by that TRIMMED product and exposed as
 :data:`COMBINER_INPUTS` / :func:`get_combiner_inputs`. It must list exactly the TRIMMED
 products registered here, which is checked at import; an empty ``required_inputs`` cell
 means the dependency set is still undecided. ``required_inputs`` normally omits the
 full-day NOM-HK, since the combiner gets its NOM-HK already trimmed. Trimming is not
 applied to those inputs here: a combiner reads its event's time range off the TRIMMED
-NOM-HK filename it was handed and subsets the full daily L1A products itself.
+NOM-HK filename it was handed and subsets the full daily products itself.
 
 ObsIDs whose combiners take the same inputs, such as the six shortwave LED ObsIDs, are
 often called a calibration family. A family is a way to talk about calibration events;
@@ -49,7 +49,7 @@ from enum import StrEnum
 from importlib.resources import files
 from typing import TypeVar
 
-from libera_utils.constants import DataLevel, DataProductIdentifier, ProcessingStepIdentifier
+from libera_utils.constants import DataLevel, DataProductIdentifier, PartitionScheme, ProcessingStepIdentifier
 
 _T = TypeVar("_T")
 
@@ -94,6 +94,9 @@ _COMBINER_INPUT_COLUMNS = ("trimmed_product", "required_inputs")
 
 #: Separator between product names inside the ``required_inputs`` cell.
 _INPUT_SEPARATOR = ";"
+
+#: Data levels a ``required_inputs`` product may be at; it must also be a DAILY product.
+_COMBINER_INPUT_LEVELS = (DataLevel.L1A, DataLevel.SPICE)
 
 #: Key that :class:`csv.DictReader` parks surplus cells under (a row with too many columns).
 _EXTRA_COLUMNS_KEY = "_extra_columns"
@@ -313,6 +316,50 @@ def _combiner_steps(
     return steps
 
 
+def _resolve_combiner_input(
+    name: str, trimmed: DataProductIdentifier, line: int, catalog: str
+) -> DataProductIdentifier | None:
+    """Resolve one product name from a ``required_inputs`` cell.
+
+    Parameters
+    ----------
+    name : str
+        Member name of :class:`~libera_utils.constants.DataProductIdentifier`, or an empty string.
+    trimmed : DataProductIdentifier
+        TRIMMED ProductID of the row, used in error messages.
+    line : int
+        Line number in the catalog, used in error messages.
+    catalog : str
+        Name of the catalog file being read, used in error messages.
+
+    Returns
+    -------
+    DataProductIdentifier or None
+        The resolved ProductID, or None if ``name`` was empty.
+
+    Raises
+    ------
+    ValueError
+        If ``name`` is non-empty but names no DataProductIdentifier member, or names one that is not a
+        ``PartitionScheme.DAILY`` product at a level in ``_COMBINER_INPUT_LEVELS`` (L1A or SPICE).
+    """
+    name = name.strip()
+    if not name:
+        return None
+    where = f"{catalog}:{line} column 'required_inputs' (row for {trimmed.name!r})"
+    try:
+        product = DataProductIdentifier[name]
+    except KeyError as exc:
+        raise ValueError(f"{where}: {name!r} is not a DataProductIdentifier member name") from exc
+    if product.data_level not in _COMBINER_INPUT_LEVELS or product.partition_scheme is not PartitionScheme.DAILY:
+        allowed = " or ".join(f"{PartitionScheme.DAILY} {level}" for level in _COMBINER_INPUT_LEVELS)
+        raise ValueError(
+            f"{where}: {name!r} is a {product.partition_scheme} {product.data_level} product; "
+            f"a combiner's required inputs must be {allowed} products"
+        )
+    return product
+
+
 def _load_combiner_inputs(
     trimmed_products: Collection[DataProductIdentifier],
 ) -> dict[DataProductIdentifier, tuple[DataProductIdentifier, ...]]:
@@ -327,15 +374,16 @@ def _load_combiner_inputs(
     Returns
     -------
     dict
-        Mapping of each TRIMMED ProductID to the L1A products its combiner consumes besides it, in
-        catalog order. An empty tuple means the dependency set has not been settled yet.
+        Mapping of each TRIMMED ProductID to the daily L1A and SPICE products its combiner consumes
+        besides it, in catalog order. An empty tuple means the dependency set has not been settled yet.
 
     Raises
     ------
     ValueError
-        If the catalog is malformed, if a TRIMMED product is listed twice, if a cell names something
-        other than an L1A DataProductIdentifier member, or if the TRIMMED products listed here do not
-        exactly match ``trimmed_products``.
+        If the catalog is malformed, if a TRIMMED product is listed twice, if a ``trimmed_product``
+        cell names something other than an L1A DataProductIdentifier member, if a ``required_inputs``
+        cell names something other than a DAILY L1A or DAILY SPICE DataProductIdentifier member, or if
+        the TRIMMED products listed here do not exactly match ``trimmed_products``.
     """
     catalog = CAL_COMBINER_INPUTS_CSV.name
     inputs: dict[DataProductIdentifier, tuple[DataProductIdentifier, ...]] = {}
@@ -363,8 +411,7 @@ def _load_combiner_inputs(
             inputs[trimmed] = tuple(
                 product
                 for cell in row["required_inputs"].split(_INPUT_SEPARATOR)
-                if (product := _resolve_product(cell, "required_inputs", DataLevel.L1A, reader.line_num, catalog))
-                is not None
+                if (product := _resolve_combiner_input(cell, trimmed, reader.line_num, catalog)) is not None
             )
 
     listed = set(inputs)
@@ -390,7 +437,7 @@ OBSID_REGISTRY: dict[tuple[NomHkObsidSource, int], ObsIdSpec]
 #: Each TRIMMED ProductID mapped to the one ObsID that owns it.
 _SPEC_BY_TRIMMED: dict[DataProductIdentifier, ObsIdSpec]
 
-#: L1A products each calibration combiner consumes *besides* its own TRIMMED product, keyed by
+#: Daily L1A and SPICE products each calibration combiner consumes *besides* its own TRIMMED product, keyed by
 #: that TRIMMED product and loaded from ``CAL_COMBINER_INPUTS_CSV``. Together with the TRIMMED
 #: product these are the input products a combiner step is deployed against; an empty tuple
 #: means they have not been settled yet. Combiners subset these daily products themselves using
@@ -505,7 +552,7 @@ def get_combiner_step(trimmed_product: DataProductIdentifier) -> ProcessingStepI
 
 
 def get_combiner_inputs(trimmed_product: DataProductIdentifier) -> tuple[DataProductIdentifier, ...]:
-    """Return the L1A products a calibration combiner consumes besides its TRIMMED product.
+    """Return the daily products a calibration combiner consumes besides its TRIMMED product.
 
     A combiner step's full input product set is ``trimmed_product`` itself plus this tuple. Its
     NOM-HK arrives already trimmed as ``trimmed_product``, so the full-day ``NOM-HK-DECODED``
@@ -520,7 +567,8 @@ def get_combiner_inputs(trimmed_product: DataProductIdentifier) -> tuple[DataPro
     Returns
     -------
     tuple of DataProductIdentifier
-        L1A input products in catalog order. Empty while the dependency set is still undecided.
+        DAILY L1A and SPICE input products in catalog order. Empty while the dependency set is still
+        undecided.
 
     Raises
     ------

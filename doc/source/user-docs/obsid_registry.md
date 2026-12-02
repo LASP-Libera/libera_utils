@@ -159,16 +159,18 @@ spec = get_trimmed_obsid_spec(LiberaDataProductFilename(trimmed_path).data_produ
 spec.obsid, spec.cal_product   # (256, cal_swc_365nm)
 ```
 
-## The other L1A inputs a combiner needs
+## The other inputs a combiner needs
 
 NOM-HK is the only product the L1A preprocessor trims. A combiner needs more than NOM-HK — the
-shortwave LED cal, for instance, also needs PEV-SW, PEC-SW, RAD-SAMPLE, CAL-SAMPLE and AXIS-SAMPLE —
-and those arrive as the **full daily L1A granules**. The combiner reads the event's time range off
-the TRIMMED NOM-HK filename it was handed and subsets them itself.
+shortwave LED cal, for instance, also needs PEV-SW, PEC-SW, RAD-SAMPLE, CAL-SAMPLE and AXIS-SAMPLE,
+and the azimuth and elevation CK kernels (AZROT-CK, ELSCAN-CK) — and those arrive as the **full
+daily L1A granules and daily SPICE kernels**. The combiner reads the event's time range off the
+TRIMMED NOM-HK filename it was handed and selects the event's span from them.
 
 Which products those are is stored in `libera_utils/data/cal_combiner_inputs.csv`, one row per
-TRIMMED product. It is cross-checked at import against the ObsID catalog, so a TRIMMED product
-cannot exist in one file without the other:
+TRIMMED product. Each `required_inputs` entry must be a `PartitionScheme.DAILY` product at level
+L1A or SPICE. It is cross-checked at import against the ObsID catalog, so a TRIMMED product cannot
+exist in one file without the other:
 
 ```python
 from libera_utils.constants import DataProductIdentifier
@@ -176,7 +178,8 @@ from libera_utils.obsids import get_combiner_inputs
 
 get_combiner_inputs(DataProductIdentifier.l1a_icie_nom_hk_swc_365nm_trimmed)
 # (PEV-SW-STAT-DECODED, PEC-SW-STAT-DECODED,
-#  RAD-SAMPLE-DECODED, CAL-SAMPLE-DECODED, AXIS-SAMPLE-DECODED)
+#  RAD-SAMPLE-DECODED, CAL-SAMPLE-DECODED, AXIS-SAMPLE-DECODED,
+#  AZROT-CK, ELSCAN-CK)
 ```
 
 That tuple, **plus the combiner's own TRIMMED product**, is what its node's `input-products`
@@ -204,8 +207,10 @@ values (`GAIN`). Importing `libera_utils.obsids` raises `ValueError` for an unkn
 product named at the wrong data level (TRIMMED cells must be L1A, CAL cells must be CAL), a row
 with the wrong number of columns, a `kind`/product mismatch, a `rad_cal` row registered on WFOV (or
 a `cam_cal` row on RAD), a duplicate `(source, obsid)` row, a CAL or TRIMMED product claimed by more
-than one ObsID, a CAL product that no `ProcessingStepIdentifier` produces, or
-`cal_combiner_inputs.csv` listing different TRIMMED products from the registry.
+than one ObsID, a CAL product that no `ProcessingStepIdentifier` produces,
+`cal_combiner_inputs.csv` listing different TRIMMED products from the registry, or a
+`required_inputs` entry that is not a DAILY L1A or DAILY SPICE product (the message names the row,
+the product and what is allowed).
 
 The registry lists the ObsIDs science data processing needs. It is a subset of the instrument's
 full ObsID list, which the engineering team owns.
@@ -223,9 +228,9 @@ When a new calibration ObsID needs to be added:
    plain-language `description` (it shows up in error messages and this documentation, so keep it
    accurate rather than terse). Edit the file with a text editor or the `csv` module — never a
    spreadsheet app that may rewrite quoting, since descriptions contain commas.
-3. Add a row to `libera_utils/data/cal_combiner_inputs.csv` naming the L1A products its combiner
-   consumes; import fails if the two files disagree. Leave `required_inputs` empty if the
-   dependency set is not settled yet.
+3. Add a row to `libera_utils/data/cal_combiner_inputs.csv` naming the daily L1A and SPICE
+   products its combiner consumes; import fails if the two files disagree. Leave
+   `required_inputs` empty if the dependency set is not settled yet.
 4. Do this here, in `libera_utils`, first — not as a local dict in a downstream repo. Downstream
    dispatch should be derived from `get_trimmed_obsid_spec`/`iter_trim_eligible`/`get_obsid_spec`,
    matching the pattern in [Consumer 2](#consumer-2-downstream-combiners) above.
