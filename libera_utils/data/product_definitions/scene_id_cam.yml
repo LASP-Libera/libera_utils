@@ -2,9 +2,7 @@
 
 attributes:
   ProductID: SCENE-ID-CAM
-  # These are populated at write time by the runner / write_libera_data_product (they must be present but their
-  # values vary per file).
-  algorithm_version: null
+  algorithm_version: null # TODO[LIBSDC-870]: Set from the installed package version once the product writer does
   InputGranules: null # TODO[LIBSDC-869]: set by write_libera_data_product once it takes the input granules
 
 coordinates:
@@ -22,14 +20,32 @@ coordinates:
       dtype: int64
 
 variables:
+  ##############
+  # Geolocation
+  ##############
+  # Footprint boresight geolocation, copied unchanged from the FMATCH-CAM input.
+  Latitude:
+    dtype: float32
+    dimensions: ["RADIOMETER_TIME"]
+    attributes:
+      long_name: Geodetic latitude. Coordinate Reference System WGS84
+      units: degrees_north
+  Longitude:
+    dtype: float32
+    dimensions: ["RADIOMETER_TIME"]
+    attributes:
+      long_name: Longitude. Coordinate Reference System WGS84
+      units: degrees_east
+
   ########################
   # Input scene properties
   ########################
   IGBP_Surface_Type:
-    dtype: uint8
+    dtype: int16
     dimensions: ["RADIOMETER_TIME"]
     attributes:
-      long_name: IGBP (International Geosphere-Biosphere Programme) land cover classification code
+      _FillValue: -1
+      long_name: IGBP surface type classification (MODIS)
   # Viewing geometry at the footprint surface (boresight), passed through unchanged from L1B RAD via FMATCH-CAM;
   # long_names are the L1B ones. Relative azimuth is referenced to the Sun: 0 degrees means the viewing azimuth is
   # aligned with the Sun's azimuth.
@@ -56,9 +72,11 @@ variables:
   # Derived scene properties
   ##########################
   Surface_Type:
-    dtype: uint8
+    dtype: int8
     dimensions: ["RADIOMETER_TIME"]
     attributes:
+      _FillValue: -1
+      comment: "Fill where the footprint has no surface type; its scene IDs are then 0 (unmatched)."
       # Surface-type category used as a scene-classification input, collapsed from the finer IGBP land-cover code.
       # The category values follow the TRMM 6-category scheme, though it is used in all scene classification types.
       long_name: >-
@@ -70,7 +88,7 @@ variables:
     dtype: float32
     dimensions: ["RADIOMETER_TIME"]
     attributes:
-      long_name: Total cloud fraction over the footprint, in percent as the L2 CF-CAM data product carries it
+      long_name: Total cloud fraction over the footprint, in percent, from FMATCH's Cloud_Fraction_Camera (CF-CAM cloud fraction)
       units: percent
 
   ############
@@ -103,14 +121,16 @@ variables:
       long_name: Upper bound (exclusive) of the Cloud_Fraction bin of the matched ERBE scene
       units: percent
   Scene_Bin_ERBE_Surface_Type_Min:
-    dtype: uint8
+    dtype: int8
     dimensions: ["RADIOMETER_TIME"]
     attributes:
+      _FillValue: -1
       long_name: Lower bound (inclusive) of the Surface_Type bin of the matched ERBE scene
   Scene_Bin_ERBE_Surface_Type_Max:
-    dtype: uint8
+    dtype: int8
     dimensions: ["RADIOMETER_TIME"]
     attributes:
+      _FillValue: -1
       long_name: Upper bound (exclusive) of the Surface_Type bin of the matched ERBE scene
   Scene_Bin_ERBE_Solar_Zenith_Surface_Min:
     dtype: float32
@@ -165,14 +185,16 @@ variables:
       long_name: Upper bound (exclusive) of the Cloud_Fraction bin of the matched unfiltering scene
       units: percent
   Scene_Bin_Unfiltering_Surface_Type_Min:
-    dtype: uint8
+    dtype: int8
     dimensions: ["RADIOMETER_TIME"]
     attributes:
+      _FillValue: -1
       long_name: Lower bound (inclusive) of the Surface_Type bin of the matched unfiltering scene
   Scene_Bin_Unfiltering_Surface_Type_Max:
-    dtype: uint8
+    dtype: int8
     dimensions: ["RADIOMETER_TIME"]
     attributes:
+      _FillValue: -1
       long_name: Upper bound (exclusive) of the Surface_Type bin of the matched unfiltering scene
   Scene_Bin_Unfiltering_Solar_Zenith_Surface_Min:
     dtype: float32

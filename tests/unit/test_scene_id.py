@@ -1,29 +1,45 @@
 """Unit tests for scene identification module."""
 
 import pathlib
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 import xarray as xr
 
 from libera_utils.config import config
-from libera_utils.scene_identification.scene_definitions import SceneDefinition
+from libera_utils.constants import DataProductIdentifier
+from libera_utils.footprint_matching.product import load_fmatch_definition
+from libera_utils.footprint_matching.types import OperationalMode
+from libera_utils.io.product_definition import LiberaDataProductDefinition
+from libera_utils.scene_identification.scene_definitions import SCENE_ID_INTEGER_FILL_VALUE, SceneDefinition
 from libera_utils.scene_identification.scene_id import (
     _CALCULATED_VARIABLE_MAP,
+    _FMATCH_CAM_COLUMN_MAP,
+    _FMATCH_CAMTIME_PASSTHROUGH_VARIABLES,
+    _FMATCH_GEOLOCATION_PASSTHROUGH_VARIABLES,
+    _FMATCH_IMAGER_COLUMN_MAP,
     RADIOMETER_TIME_DIMENSION,
     CalculationSpec,
+    CLDPIXCloudPhase,
     FootprintData,
     FootprintVariables,
     IGBPSurfaceType,
     TRMMSurfaceType,
     add_placeholder_quality_flag,
     calculate_cloud_fraction,
-    calculate_cloud_fraction_weighted_optical_depth,
-    calculate_cloud_phase,
     calculate_surface_wind,
     calculate_trmm_surface_type,
+    map_cldpix_phase_to_trmm,
 )
+from libera_utils.scene_identification.scene_id_algorithm import RUNNER_CONFIGS
+
+_FMATCH_MODE_BY_INPUT = {
+    DataProductIdentifier.aux_fmatch_cam: OperationalMode.CAM,
+    DataProductIdentifier.aux_fmatch_cam_camtime: OperationalMode.CAM_CAMTIME,
+    DataProductIdentifier.aux_fmatch_imager: OperationalMode.IMAGER,
+    DataProductIdentifier.aux_fmatch_imager_camtime: OperationalMode.IMAGER_CAMTIME,
+}
 
 
 class TestIGBPSurfaceType:
@@ -41,6 +57,29 @@ class TestIGBPSurfaceType:
         assert IGBPSurfaceType.PERMANENT_SNOW_ICE.trmm_surface_type == TRMMSurfaceType.SNOW
         assert IGBPSurfaceType.BARE_SOIL_ROCKS.trmm_surface_type == TRMMSurfaceType.BRIGHT_DESERT
         assert IGBPSurfaceType.OPEN_SHRUBLANDS.trmm_surface_type == TRMMSurfaceType.DARK_DESERT
+
+
+class TestMapCldpixPhaseToTrmm:
+    """CLDPIX water_cloud/ice_cloud map to 1/2 and fill to NaN; any other code raises."""
+
+    def test_recognized_codes_map_to_one_and_two(self):
+        """The liquid/ice codes map to the classifier's 1/2, and fill (NaN, no cloudy pixel) to NaN."""
+        codes = np.array([CLDPIXCloudPhase.LIQUID, CLDPIXCloudPhase.ICE, np.nan], dtype=np.float32)
+        result = map_cldpix_phase_to_trmm(codes)
+        np.testing.assert_array_equal(result, np.array([1.0, 2.0, np.nan], dtype=np.float32))
+
+    @pytest.mark.parametrize("code", [0, 3, 4, 5])
+    def test_other_code_raises(self, code):
+        """A code other than 1 or 2 raises: an FMATCH-IMAGER product with clear (4) or no-retrieval (3) phases was
+        written before the phase was taken over cloudy pixels, and reading those as unknown would silently leave its
+        partly cloudy footprints unmatched."""
+        with pytest.raises(ValueError, match=rf"1 CLDPIX phase value\(s\) are codes \[{code}\]"):
+            map_cldpix_phase_to_trmm(np.array([1, code, np.nan], dtype=np.float32))
+
+    def test_result_is_float32(self):
+        """The result is float32 so the unknown-phase NaN sentinel is representable."""
+        result = map_cldpix_phase_to_trmm(np.array([1, 2], dtype=np.int16))
+        assert result.dtype == np.float32
 
 
 class TestTRMMSurfaceType:
@@ -67,17 +106,6 @@ class TestCalculationSpec:
         assert spec.input_vars == ["var1"]
         assert spec.output_datatype is float
 
-    def test_calculation_spec_with_dependencies(self):
-        """Test creating a CalculationSpec with dependencies."""
-        spec = CalculationSpec(
-            output_var="foo",
-            function=lambda x: x * 2,
-            input_vars=["var1"],
-            output_datatype=float,
-            dependent_calculations=["var2"],
-        )
-        assert spec.dependent_calculations == ["var2"]
-
 
 class TestCalculatedVariableMap:
     """Test cases for _CALCULATED_VARIABLE_MAP."""
@@ -99,8 +127,6 @@ class TestCalculatedVariableMap:
             FootprintVariables.CLOUD_FRACTION,
             FootprintVariables.SURFACE_WIND,
             FootprintVariables.SURFACE_TYPE,
-            FootprintVariables.OPTICAL_DEPTH,
-            FootprintVariables.CLOUD_PHASE,
         ]
         for var in expected_vars:
             assert var in _CALCULATED_VARIABLE_MAP
@@ -179,6 +205,18 @@ class TestFootprintDataCalculations:
         result = calculate_trmm_surface_type(igbp_types)
         np.testing.assert_array_equal(result, expected)
 
+    def test_calculate_trmm_surface_type_passes_missing_codes_through(self):
+        """A missing IGBP code (NaN) gives a missing surface type rather than failing the granule."""
+        result = calculate_trmm_surface_type(np.array([1.0, np.nan, 17.0]))
+
+        np.testing.assert_array_equal(result[[0, 2]], [TRMMSurfaceType.HI_SHRUB, TRMMSurfaceType.OCEAN])
+        assert np.isnan(result[1])
+
+    def test_calculate_trmm_surface_type_error_names_the_raw_code(self):
+        """An invalid code next to a missing one is still rejected, and the error names the code as read."""
+        with pytest.raises(ValueError, match=r"TRMM surface type: \[99\]"):
+            calculate_trmm_surface_type(np.array([1.0, np.nan, 99.0]))
+
     def test_calculate_trmm_surface_type_invalid_values(self):
         """Test TRMM surface type conversion with invalid values."""
         # Test invalid scalar
@@ -195,103 +233,11 @@ class TestFootprintDataCalculations:
         with pytest.raises(ValueError, match="Cannot convert IGBP surface type value to TRMM surface type"):
             calculate_trmm_surface_type(np.array([1, 25, 17]))  # Contains invalid value 25
 
-    def test_calculate_cloud_fraction_weighted_optical_depth_calculation(self):
-        """Test optical depth calculation."""
-        result = calculate_cloud_fraction_weighted_optical_depth(10.0, 8.0, 25.0, 15.0, 40.0)
-        expected = (10.0 * 25.0 + 8.0 * 15.0) / 40.0
-        assert abs(result - expected) < 1e-10
+        with pytest.raises(ValueError, match="Cannot convert IGBP surface type value to TRMM surface type"):
+            calculate_trmm_surface_type(np.array([1.0, np.inf]))  # Infinite code
 
-    def test_calculate_cloud_fraction_weighted_optical_depth_with_nan_values(self):
-        """Test optical depth calculation with NaN values."""
-        # When lower optical depth is NaN, only upper contributes
-        result = calculate_cloud_fraction_weighted_optical_depth(np.nan, 8.0, 25.0, 15.0, 40.0)
-        expected = 8.0 * 15.0 / 40.0  # Only upper layer contributes
-        assert abs(result - expected) < 1e-10
-
-        # When upper optical depth is NaN, only lower contributes
-        result = calculate_cloud_fraction_weighted_optical_depth(10.0, np.nan, 25.0, 15.0, 40.0)
-        expected = 10.0 * 25.0 / 40.0  # Only lower layer contributes
-        assert abs(result - expected) < 1e-10
-
-        # When both are NaN, result is NaN
-        result = calculate_cloud_fraction_weighted_optical_depth(np.nan, np.nan, 25.0, 15.0, 40.0)
-        assert np.isnan(result)
-
-    def test_calculate_cloud_fraction_weighted_optical_depth_array(self):
-        """Test optical depth calculation with array inputs."""
-        optical_lower = np.array([10.0, np.nan, 5.0, np.nan])
-        optical_upper = np.array([8.0, 12.0, np.nan, np.nan])
-        cf_lower = np.array([25.0, 30.0, 40.0, 20.0])
-        cf_upper = np.array([15.0, 20.0, 10.0, 30.0])
-        cf_total = np.array([40.0, 50.0, 50.0, 50.0])
-
-        result = calculate_cloud_fraction_weighted_optical_depth(
-            optical_lower, optical_upper, cf_lower, cf_upper, cf_total
-        )
-
-        # First element: both valid
-        expected_0 = (10.0 * 25.0 + 8.0 * 15.0) / 40.0
-        assert abs(result[0] - expected_0) < 1e-10
-
-        # Second element: only upper valid
-        expected_1 = 12.0 * 20.0 / 50.0
-        assert abs(result[1] - expected_1) < 1e-10
-
-        # Third element: only lower valid
-        expected_2 = 5.0 * 40.0 / 50.0
-        assert abs(result[2] - expected_2) < 1e-10
-
-        # Fourth element: both NaN
-        assert np.isnan(result[3])
-
-    def test_calculate_cloud_phase_calculation(self):
-        """Test cloud phase calculation."""
-        # Note: cloud_phase now requires optical_depth parameters
-        result = calculate_cloud_phase(1.0, 2.0, 30.0, 10.0, 40.0, 5.0, 3.0)
-        expected = round((1.0 * 30.0 + 2.0 * 10.0) / 40.0)
-        assert result == expected
-
-    def test_calculate_cloud_phase_with_nan_optical_depths(self):
-        """Test cloud phase calculation with NaN optical depth values."""
-        # When both optical depths are NaN, result should be NaN
-        result = calculate_cloud_phase(1.0, 2.0, 30.0, 10.0, 40.0, np.nan, np.nan)
-        assert np.isnan(result)
-
-        # When only one optical depth is NaN, result should still be calculated
-        result = calculate_cloud_phase(1.0, 2.0, 30.0, 10.0, 40.0, np.nan, 3.0)
-        assert result == 1.0
-
-        result = calculate_cloud_phase(1.0, 2.0, 30.0, 10.0, 40.0, 5.0, np.nan)
-        expected = round((1.0 * 30.0 + 2.0 * 10.0) / 40.0)
-        assert result == expected
-
-    def test_calculate_cloud_phase_with_nan_phase_values(self):
-        """Test cloud phase calculation with NaN phase values."""
-        # When lower phase is NaN, only upper contributes
-        result = calculate_cloud_phase(np.nan, 2.0, 30.0, 60.0, 90.0, 5.0, 3.0)
-        expected = round(2.0 * 60.0 / 90.0)  # Only upper contributes
-        assert result == expected
-
-        # When upper phase is NaN, only lower contributes
-        result = calculate_cloud_phase(1.0, np.nan, 30.0, 10.0, 40.0, 5.0, 3.0)
-        expected = round(1.0 * 30.0 / 40.0)  # Only lower contributes
-        assert result == expected
-
-        # When both phases are NaN but optical depths are valid
-        result = calculate_cloud_phase(np.nan, np.nan, 30.0, 10.0, 40.0, 5.0, 3.0)
-        assert np.isnan(result)
-
-    def test_calculate_cloud_phase_rounding(self):
-        """Test that cloud phase is rounded to nearest integer."""
-        # Test rounding down
-        result = calculate_cloud_phase(1.0, 2.0, 60.0, 10.0, 70.0, 5.0, 3.0)
-        # (1.0 * 60 + 2.0 * 10) / 70 = 80/70 = 1.14... rounds to 1
-        assert result == 1.0
-
-        # Test rounding up
-        result = calculate_cloud_phase(1.0, 2.0, 20.0, 50.0, 70.0, 5.0, 3.0)
-        # (1.0 * 20 + 2.0 * 50) / 70 = 120/70 = 1.71... rounds to 2
-        assert result == 2.0
+        with pytest.raises(ValueError, match=r"TRMM surface type: \[1\.5\]"):
+            calculate_trmm_surface_type(1.5)  # Not a whole number
 
 
 class TestFootprintDataInstanceMethods:
@@ -346,56 +292,6 @@ class TestFootprintDataInstanceMethods:
         assert fp2._data[FootprintVariables.CLEAR_AREA].values[0] == 60.0
         assert fp1._data[FootprintVariables.CLEAR_AREA].values[0] == 999.0
 
-    def test_convert_missing_values_with_nan(self, footprint_with_data):
-        """Test converting missing values when input missing value is NaN."""
-        footprint_with_data._data = xr.Dataset({"test_var": (["record"], [1.0, np.nan, 3.0])})
-        footprint_with_data._convert_missing_values(np.nan)
-
-        assert footprint_with_data._data["test_var"][0] == 1.0
-        assert np.isnan(footprint_with_data._data["test_var"][1])
-        assert footprint_with_data._data["test_var"][2] == 3.0
-
-    def test_convert_missing_values_with_numeric(self, footprint_with_data):
-        """Test converting missing values when input missing value is numeric."""
-        footprint_with_data._data = xr.Dataset({"test_var": (["record"], [1.0, -999.0, 3.0])})
-        footprint_with_data._convert_missing_values(-999.0)
-
-        assert footprint_with_data._data["test_var"][0] == 1.0
-        assert np.isnan(footprint_with_data._data["test_var"][1])
-        assert footprint_with_data._data["test_var"][2] == 3.0
-
-    def test_convert_missing_values_large_fill_value(self, footprint_with_data):
-        """Test converting missing values with large fill value like 9.96921e+36."""
-        large_fill = 9.96921e36
-        footprint_with_data._data = xr.Dataset({"test_var": (["record"], [1.0, large_fill, 3.0])})
-        footprint_with_data._convert_missing_values(large_fill)
-
-        assert footprint_with_data._data["test_var"][0] == 1.0
-        assert np.isnan(footprint_with_data._data["test_var"][1])
-        assert footprint_with_data._data["test_var"][2] == 3.0
-
-    def test_fill_column_above_max_value(self, footprint_with_data):
-        """Test filling values above threshold."""
-        footprint_with_data._data = xr.Dataset({"col1": (["x"], [1.0, 50.0, 100.0, 200.0])})
-        footprint_with_data._fill_column_above_max_value("col1", 100.0)
-
-        assert footprint_with_data._data["col1"][0] == 1.0
-        assert footprint_with_data._data["col1"][1] == 50.0
-        assert footprint_with_data._data["col1"][2] == 100.0  # Boundary value is kept
-        assert np.isnan(footprint_with_data._data["col1"][3])  # Above threshold
-
-    def test_fill_column_above_max_value_custom_fill(self, footprint_with_data):
-        """Test filling with custom fill value."""
-        footprint_with_data._data = xr.Dataset({"col1": (["x"], [1.0, 50.0, 150.0])})
-        footprint_with_data._fill_column_above_max_value("col1", 100.0, fill_value=-999.0)
-
-        assert footprint_with_data._data["col1"][2] == -999.0
-
-    def test_fill_column_missing_column_error(self, footprint_with_data):
-        """Test error when column not found."""
-        with pytest.raises(ValueError, match="Column nonexistent not found"):
-            footprint_with_data._fill_column_above_max_value("nonexistent", 100.0)
-
     def test_calculate_required_fields_single_field(self, footprint_with_data):
         """Test calculating a single field."""
         footprint_with_data._calculate_required_fields([FootprintVariables.CLOUD_FRACTION])
@@ -414,63 +310,17 @@ class TestFootprintDataInstanceMethods:
         assert FootprintVariables.CLOUD_FRACTION in footprint_with_data._data.data_vars
         assert FootprintVariables.SURFACE_WIND in footprint_with_data._data.data_vars
 
-    def test_calculate_required_fields_with_dependencies(self):
-        """Test calculating field that depends on another calculated field."""
-        data = xr.Dataset(
-            {
-                FootprintVariables.CLEAR_AREA: (["record"], [60.0]),
-                FootprintVariables.OPTICAL_DEPTH_LOWER: (["record"], [10.0]),
-                FootprintVariables.OPTICAL_DEPTH_UPPER: (["record"], [5.0]),
-                FootprintVariables.CLOUD_FRACTION_LOWER: (["record"], [25.0]),
-                FootprintVariables.CLOUD_FRACTION_UPPER: (["record"], [15.0]),
-            }
-        )
-        fp = FootprintData(data)
-
-        fp._calculate_required_fields([FootprintVariables.OPTICAL_DEPTH])
-
-        # Should calculate CLOUD_FRACTION first, then OPTICAL_DEPTH
-        assert FootprintVariables.CLOUD_FRACTION in fp._data.data_vars
-        assert FootprintVariables.OPTICAL_DEPTH in fp._data.data_vars
-
     def test_calculate_required_fields_unknown_field_error(self, footprint_with_data):
         """Test error when requesting unknown calculated field."""
         with pytest.raises(ValueError, match="Unknown calculated field"):
             footprint_with_data._calculate_required_fields(["unknown_field"])
 
     def test_calculate_required_fields_missing_dependencies_error(self):
-        """Test error when dependencies are missing."""
-        data = xr.Dataset(
-            {
-                FootprintVariables.CLEAR_AREA: (["record"], [60.0]),
-                # Missing OPTICAL_DEPTH_LOWER, etc.
-            }
-        )
-        fp = FootprintData(data)
+        """A field whose inputs are absent raises."""
+        fp = FootprintData(xr.Dataset({FootprintVariables.SURFACE_WIND_U: (["record"], [3.0])}))
 
         with pytest.raises(ValueError, match="Cannot calculate fields"):
-            fp._calculate_required_fields([FootprintVariables.OPTICAL_DEPTH])
-
-    def test_calculate_required_fields_cloud_phase_dependencies(self):
-        """Test calculating cloud phase which now requires optical depth fields."""
-        data = xr.Dataset(
-            {
-                FootprintVariables.CLEAR_AREA: (["record"], [60.0]),
-                FootprintVariables.CLOUD_PHASE_LOWER: (["record"], [1.0]),
-                FootprintVariables.CLOUD_PHASE_UPPER: (["record"], [2.0]),
-                FootprintVariables.CLOUD_FRACTION_LOWER: (["record"], [30.0]),
-                FootprintVariables.CLOUD_FRACTION_UPPER: (["record"], [10.0]),
-                FootprintVariables.OPTICAL_DEPTH_LOWER: (["record"], [5.0]),
-                FootprintVariables.OPTICAL_DEPTH_UPPER: (["record"], [3.0]),
-            }
-        )
-        fp = FootprintData(data)
-
-        fp._calculate_required_fields([FootprintVariables.CLOUD_PHASE])
-
-        # Should calculate CLOUD_FRACTION first, then CLOUD_PHASE
-        assert FootprintVariables.CLOUD_FRACTION in fp._data.data_vars
-        assert FootprintVariables.CLOUD_PHASE in fp._data.data_vars
+            fp._calculate_required_fields([FootprintVariables.SURFACE_WIND])
 
     def test_calculate_single_field_from_spec(self):
         """Test _calculate_single_field_from_spec method."""
@@ -516,91 +366,6 @@ class TestFootprintDataInstanceMethods:
             fp._calculate_single_field_from_spec(spec, calculated)
 
 
-class TestFootprintDataExtraction:
-    """Test cases for data extraction methods."""
-
-    @pytest.fixture
-    def mock_netcdf_dataset(self):
-        """Create a mock NetCDF dataset."""
-        mock_dataset = MagicMock()
-
-        # Mock the groups and variables structure
-        mock_dataset.groups = {
-            "Cloudy_Footprint_Area": MagicMock(),
-            "Surface_Map": MagicMock(),
-            "Full_Footprint_Area": MagicMock(),
-            "Clear_Footprint_Area": MagicMock(),
-        }
-
-        # Mock 2D arrays
-        cloud_frac_data = np.array([[0.0, 10.0, 20.0], [0.0, 30.0, 40.0], [0.0, 50.0, 60.0]])
-        mock_dataset.groups["Cloudy_Footprint_Area"].variables = {
-            "layers_coverages": MagicMock(),
-            "cloud_particle_phase_37um_mean": MagicMock(),
-            "cloud_optical_depth_mean": MagicMock(),
-        }
-        mock_dataset.groups["Cloudy_Footprint_Area"].variables["layers_coverages"].__getitem__ = lambda x: (
-            cloud_frac_data
-        )
-
-        cloud_phase_data = np.array([[1.0, 2.0], [1.5, 1.8], [2.0, 1.0]])
-        cloud_phase_var = mock_dataset.groups["Cloudy_Footprint_Area"].variables["cloud_particle_phase_37um_mean"]
-        cloud_phase_var.__getitem__ = lambda x: cloud_phase_data
-        cloud_phase_var._FillValue = -999.0  # Set fill value
-
-        optical_depth_data = np.array([[5.0, 10.0], [15.0, 20.0], [25.0, 30.0]])
-        mock_dataset.groups["Cloudy_Footprint_Area"].variables["cloud_optical_depth_mean"].__getitem__ = lambda x: (
-            optical_depth_data
-        )
-
-        igbp_data = np.array([[1], [17], [15]])
-        mock_dataset.groups["Surface_Map"].variables = {"surface_igbp_type": MagicMock()}
-        mock_dataset.groups["Surface_Map"].variables["surface_igbp_type"].__getitem__ = lambda x: igbp_data
-
-        # Mock 1D arrays
-        mock_dataset.groups["Full_Footprint_Area"].variables = {
-            "surface_wind_u_vector": MagicMock(),
-            "surface_wind_v_vector": MagicMock(),
-        }
-        mock_dataset.groups["Full_Footprint_Area"].variables["surface_wind_u_vector"].__getitem__ = lambda x: np.array(
-            [3.0, 4.0, 5.0]
-        )
-        mock_dataset.groups["Full_Footprint_Area"].variables["surface_wind_v_vector"].__getitem__ = lambda x: np.array(
-            [4.0, 3.0, 12.0]
-        )
-
-        mock_dataset.groups["Clear_Footprint_Area"].variables = {"clear_coverage": MagicMock()}
-        mock_dataset.groups["Clear_Footprint_Area"].variables["clear_coverage"].__getitem__ = lambda x: np.array(
-            [80.0, 50.0, 20.0]
-        )
-
-        return mock_dataset
-
-    def test_extract_data_missing_group_error(self):
-        """Test error handling when required group is missing."""
-        mock_dataset = MagicMock()
-        mock_dataset.groups = {}  # Empty groups
-
-        with pytest.raises(ValueError, match="Required variable or group not found"):
-            FootprintData._extract_data_from_CeresSSFNOAA20FM6Ed1C(mock_dataset)
-
-    def test_extract_data_missing_variable_error(self):
-        """Test error handling when required variable is missing."""
-        mock_dataset = MagicMock()
-        mock_dataset.groups = {
-            "Cloudy_Footprint_Area": MagicMock(),
-            "Surface_Map": MagicMock(),
-            "Full_Footprint_Area": MagicMock(),
-            "Clear_Footprint_Area": MagicMock(),
-        }
-
-        # Mock incomplete variables
-        mock_dataset.groups["Cloudy_Footprint_Area"].variables = {}  # Missing variables
-
-        with pytest.raises(ValueError, match="Required variable or group not found"):
-            FootprintData._extract_data_from_CeresSSFNOAA20FM6Ed1C(mock_dataset)
-
-
 class TestIdentifyScenes:
     """Test cases for identify_scenes functionality."""
 
@@ -624,12 +389,8 @@ class TestIdentifyScenes:
                 FootprintVariables.SURFACE_WIND_U: ([RADIOMETER_TIME_DIMENSION], [3.0, 4.0, 5.0]),
                 FootprintVariables.SURFACE_WIND_V: ([RADIOMETER_TIME_DIMENSION], [4.0, 3.0, 12.0]),
                 FootprintVariables.CLEAR_AREA: ([RADIOMETER_TIME_DIMENSION], [80.0, 50.0, 20.0]),
-                FootprintVariables.OPTICAL_DEPTH_LOWER: ([RADIOMETER_TIME_DIMENSION], [2.0, 5.0, 3.0]),
-                FootprintVariables.OPTICAL_DEPTH_UPPER: ([RADIOMETER_TIME_DIMENSION], [3.0, 10.0, 7.0]),
-                FootprintVariables.CLOUD_FRACTION_LOWER: ([RADIOMETER_TIME_DIMENSION], [10.0, 40.0, 25.0]),
-                FootprintVariables.CLOUD_FRACTION_UPPER: ([RADIOMETER_TIME_DIMENSION], [10.0, 40.0, 25.0]),
-                FootprintVariables.CLOUD_PHASE_LOWER: ([RADIOMETER_TIME_DIMENSION], [1.0, 1.0, 2.0]),
-                FootprintVariables.CLOUD_PHASE_UPPER: ([RADIOMETER_TIME_DIMENSION], [2.0, 2.0, 2.0]),
+                FootprintVariables.CLOUD_OPTICAL_DEPTH: ([RADIOMETER_TIME_DIMENSION], [2.0, 5.0, 3.0]),
+                FootprintVariables.CLOUD_PHASE: ([RADIOMETER_TIME_DIMENSION], [1.0, 1.0, 2.0]),
             }
         )
         return FootprintData(data)
@@ -659,12 +420,8 @@ class TestIdentifyScenes:
                 FootprintVariables.SURFACE_WIND_U: ([RADIOMETER_TIME_DIMENSION], [3.0, 4.0, np.nan]),
                 FootprintVariables.SURFACE_WIND_V: ([RADIOMETER_TIME_DIMENSION], [4.0, 3.0, 12.0]),
                 FootprintVariables.CLEAR_AREA: ([RADIOMETER_TIME_DIMENSION], [80.0, 20.0, 50.0]),
-                FootprintVariables.OPTICAL_DEPTH_LOWER: ([RADIOMETER_TIME_DIMENSION], [2.0, np.nan, 3.0]),
-                FootprintVariables.OPTICAL_DEPTH_UPPER: ([RADIOMETER_TIME_DIMENSION], [3.0, 10.0, 7.0]),
-                FootprintVariables.CLOUD_FRACTION_LOWER: ([RADIOMETER_TIME_DIMENSION], [10.0, 40.0, 25.0]),
-                FootprintVariables.CLOUD_FRACTION_UPPER: ([RADIOMETER_TIME_DIMENSION], [10.0, 40.0, 25.0]),
-                FootprintVariables.CLOUD_PHASE_LOWER: ([RADIOMETER_TIME_DIMENSION], [1.0, 1.0, 2.0]),
-                FootprintVariables.CLOUD_PHASE_UPPER: ([RADIOMETER_TIME_DIMENSION], [2.0, 2.0, 2.0]),
+                FootprintVariables.CLOUD_OPTICAL_DEPTH: ([RADIOMETER_TIME_DIMENSION], [2.0, np.nan, 3.0]),
+                FootprintVariables.CLOUD_PHASE: ([RADIOMETER_TIME_DIMENSION], [1.0, 1.0, 2.0]),
             }
         )
         footprint_data = FootprintData(data)
@@ -704,6 +461,8 @@ class TestIdentifyScenes:
         self, sample_footprint_data, simple_scene_definition_csv
     ):
         """Scene identification keeps footprint data on the RADIOMETER_TIME dimension."""
+        # What: scene identification keeps output on the RADIOMETER_TIME dimension (not a generic footprint axis).
+        # How: run identify_scenes and assert the produced scene_id variable's dims are (RADIOMETER_TIME_DIMENSION,).
         scene_def = SceneDefinition(simple_scene_definition_csv)
         sample_footprint_data.identify_scenes([scene_def])
 
@@ -727,6 +486,8 @@ class TestToRadiometerTimeProduct:
 
     def test_promotes_radiometer_time_to_coordinate(self, footprint_data_with_time):
         """RADIOMETER_TIME is a coordinate on the (unchanged) RADIOMETER_TIME dimension of the product."""
+        # What: to_radiometer_time_product promotes RADIOMETER_TIME to a coordinate on the unchanged time dimension.
+        # How: assert it appears in both product.dims and product.coords, and the added Quality_Flag never leaks to source.
         product = footprint_data_with_time.to_radiometer_time_product()
 
         assert RADIOMETER_TIME_DIMENSION in product.dims
@@ -736,6 +497,8 @@ class TestToRadiometerTimeProduct:
 
     def test_missing_radiometer_time_raises(self):
         """A dataset without a RADIOMETER_TIME variable cannot be turned into a product."""
+        # What: to_radiometer_time_product refuses a dataset lacking a RADIOMETER_TIME variable.
+        # How: assert it raises ValueError whose message mentions RADIOMETER_TIME.
         data = xr.Dataset({FootprintVariables.CLEAR_AREA: ([RADIOMETER_TIME_DIMENSION], [80.0, 50.0, 20.0])})
         with pytest.raises(ValueError, match=RADIOMETER_TIME_DIMENSION):
             FootprintData(data).to_radiometer_time_product()
@@ -785,43 +548,75 @@ class TestSceneIdCamProductDtypes:
         )
         return LiberaDataProductDefinition.from_yaml(definition_path)
 
-    def test_surface_type_variables_are_uint8(self):
-        """The categorical surface_type / scene_id variables are declared as compact uint8."""
+    def test_categorical_variable_dtypes(self):
+        """Surface_Type is int8, IGBP_Surface_Type int16 as FMATCH declares it, and the scene IDs are uint8."""
         definition = self._scene_id_cam_definition()
-        assert definition.variables["Surface_Type"].dtype == "uint8"
-        assert definition.variables["IGBP_Surface_Type"].dtype == "uint8"
+        assert definition.variables["Surface_Type"].dtype == "int8"
+        assert definition.variables["IGBP_Surface_Type"].dtype == "int16"
         assert definition.variables["Scene_ID_ERBE"].dtype == "uint8"
         assert definition.variables["Scene_ID_Unfiltering"].dtype == "uint8"
 
     def test_continuous_bin_bounds_are_float32(self):
         """The continuous scene-bin bounds are declared as float32 rather than float64."""
+        # What: continuous scene-bin bounds are declared float32 (not float64) in the product definition.
+        # How: assert the cloud_fraction and relative_azimuth_angle bin variable dtypes equal "float32".
         definition = self._scene_id_cam_definition()
         assert definition.variables["Scene_Bin_ERBE_Cloud_Fraction_Min"].dtype == "float32"
         assert definition.variables["Scene_Bin_Unfiltering_Relative_Azimuth_Surface_Max"].dtype == "float32"
 
-    def test_surface_type_bin_bounds_are_uint8(self):
-        """surface_type bin bounds are declared as compact uint8, and no variable declares a _FillValue.
+    def test_surface_type_bin_bounds_are_int8(self):
+        """surface_type bin bounds are declared as compact int8.
 
-        surface_type is categorical, so its bounds stay uint8 to save storage; an unmatched footprint carries 0
-        (scene_id 0 is the authoritative unmatched flag). The continuous bin bounds remain float32 with NaN.
+        surface_type is categorical, so its bounds are a single signed byte; an unmatched footprint carries -1. The
+        continuous bin bounds remain float32 with NaN.
         """
         definition = self._scene_id_cam_definition()
-        assert definition.variables["Scene_Bin_ERBE_Surface_Type_Min"].dtype == "uint8"
-        assert definition.variables["Scene_Bin_Unfiltering_Surface_Type_Max"].dtype == "uint8"
-        # And no variable in the definition declares a _FillValue.
-        assert not any("_FillValue" in var.encoding for var in definition.variables.values())
+        assert definition.variables["Scene_Bin_ERBE_Surface_Type_Min"].dtype == "int8"
+        assert definition.variables["Scene_Bin_Unfiltering_Surface_Type_Max"].dtype == "int8"
+
+    @pytest.mark.parametrize("variant", sorted(RUNNER_CONFIGS))
+    def test_integer_variables_declare_the_scene_id_fill(self, variant):
+        """Every integer variable that can be missing declares _FillValue SCENE_ID_INTEGER_FILL_VALUE; the scene IDs
+        (0 = unmatched), Quality_Flag (a bitmask) and the dimension coordinates declare none."""
+        definition = LiberaDataProductDefinition.from_yaml(RUNNER_CONFIGS[variant].product_definition_path)
+        for name, variable in definition.variables.items():
+            if np.dtype(variable.dtype).kind not in "iu":
+                continue
+            if name.startswith("Scene_ID_") or name == "Quality_Flag":
+                assert "_FillValue" not in variable.attributes, name
+            else:
+                assert variable.attributes.get("_FillValue") == SCENE_ID_INTEGER_FILL_VALUE, name
+        for name, coordinate in definition.coordinates.items():
+            assert "_FillValue" not in coordinate.attributes, name
+
+    @pytest.mark.parametrize("variant", sorted(RUNNER_CONFIGS))
+    def test_fmatch_sourced_variables_match_fmatch(self, variant):
+        """A variable SCENE-ID carries under an FMATCH product name is declared exactly as that FMATCH product declares
+        it. Quality_Flag is SCENE-ID's own."""
+        config = RUNNER_CONFIGS[variant]
+        scene_id = LiberaDataProductDefinition.from_yaml(config.product_definition_path)
+        fmatch = load_fmatch_definition(_FMATCH_MODE_BY_INPUT[config.input_product_id])
+        fmatch_declared = {**fmatch.coordinates, **fmatch.variables}
+        shared = [name for name in scene_id.variables if name in fmatch_declared and name != "Quality_Flag"]
+        assert "IGBP_Surface_Type" in shared
+        for name in shared:
+            ours, theirs = scene_id.variables[name], fmatch_declared[name]
+            assert (ours.dtype, ours.dimensions, ours.attributes) == (
+                theirs.dtype,
+                theirs.dimensions,
+                theirs.attributes,
+            ), name
 
 
 def _absent_bin_mask(array):
     """Return a boolean mask of "no bound present" entries in a bin-bound or value array.
 
-    Continuous (float) bounds mark an unbounded side / unmatched footprint with NaN. Integer bounds (surface_type)
-    and integer value arrays carry no missing marker (an unmatched footprint is flagged separately by scene_id 0),
-    so they report all-present.
+    Continuous (float) bounds mark an unbounded side / unmatched footprint with NaN, and integer bounds
+    (surface_type) and integer value arrays mark a missing value with SCENE_ID_INTEGER_FILL_VALUE (-1).
     """
     if np.issubdtype(array.dtype, np.floating):
         return np.isnan(array)
-    return np.zeros(array.shape, dtype=bool)
+    return array == SCENE_ID_INTEGER_FILL_VALUE
 
 
 def assert_property_bins_consistent(dataset, scene_type, variables):
@@ -846,11 +641,9 @@ def assert_property_bins_consistent(dataset, scene_type, variables):
         bin_max = dataset[max_name].values
         values = dataset[variable].values
 
-        # Float bounds mark unmatched footprints as NaN; integer (surface_type) bounds instead carry 0 and rely on
-        # scene_id 0 to flag "unmatched", so we only assert the NaN convention for the float bounds.
-        if np.issubdtype(bin_min.dtype, np.floating):
-            assert np.all(np.isnan(bin_min[~matched]))
-            assert np.all(np.isnan(bin_max[~matched]))
+        # Unmatched footprints carry NaN in float bounds and -1 in integer (surface_type) bounds.
+        assert np.all(_absent_bin_mask(bin_min[~matched]))
+        assert np.all(_absent_bin_mask(bin_max[~matched]))
 
         # For matched footprints, where a value and a bound are both present, the value must lie in-bin.
         min_present = ~_absent_bin_mask(bin_min)
@@ -864,39 +657,6 @@ def assert_property_bins_consistent(dataset, scene_type, variables):
 
 class TestEndToEndSceneIdentification:
     """Tests for complete scene identification workflow."""
-
-    def test_from_ceres_ssf(self, scene_id_test_data_path):
-        input_file_path = scene_id_test_data_path / "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_101103.2023010100.nc"
-        expected_file_path = (
-            scene_id_test_data_path / "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_101103.2023010100_identified.nc"
-        )
-        fp = FootprintData.from_ceres_ssf(input_file_path)
-        fp.identify_scenes()
-        expected = xr.open_dataset(expected_file_path)
-        xr.testing.assert_equal(fp._data, expected)
-        geometry_variables = ["Solar_Zenith_Surface", "Viewing_Zenith_Surface", "Relative_Azimuth_Surface"]
-        assert_property_bins_consistent(fp._data, "TRMM", ["Surface_Type", "Cloud_Fraction", *geometry_variables])
-        assert_property_bins_consistent(fp._data, "ERBE", ["Surface_Type", "Cloud_Fraction", *geometry_variables])
-        for geometry_variable in geometry_variables:
-            assert geometry_variable in fp._data.data_vars
-
-    @pytest.mark.parametrize(
-        "scene_definition",
-        [
-            SceneDefinition(pathlib.Path(config.get("TRMM_SCENE_DEFINITION"))),
-            SceneDefinition(pathlib.Path(config.get("ERBE_SCENE_DEFINITION"))),
-        ],
-    )
-    def test_from_ceres_ssf_single_scene_definition(self, scene_definition, scene_id_test_data_path):
-        input_file_path = scene_id_test_data_path / "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_101103.2023010100.nc"
-        fp = FootprintData.from_ceres_ssf(input_file_path)
-        fp.identify_scenes(scene_definitions=[scene_definition])
-        expected_file_path = (
-            scene_id_test_data_path / "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_101103.2023010100_identified.nc"
-        )
-        expected = xr.open_dataset(expected_file_path)
-        scene_id_col = f"Scene_ID_{scene_definition.type}"
-        np.testing.assert_array_equal(fp._data[scene_id_col].values, expected[scene_id_col].values)
 
     @pytest.mark.parametrize(
         ("input_file_name", "scene_definition", "expected_file_name"),
@@ -940,12 +700,8 @@ class TestSceneDefinitionBehavior:
                 FootprintVariables.SURFACE_WIND_U: (["footprint"], [3.0, 4.0, 5.0]),
                 FootprintVariables.SURFACE_WIND_V: (["footprint"], [4.0, 3.0, 12.0]),
                 FootprintVariables.CLEAR_AREA: (["footprint"], [80.0, 50.0, 20.0]),
-                FootprintVariables.OPTICAL_DEPTH_LOWER: (["footprint"], [2.0, 5.0, 3.0]),
-                FootprintVariables.OPTICAL_DEPTH_UPPER: (["footprint"], [3.0, 10.0, 7.0]),
-                FootprintVariables.CLOUD_FRACTION_LOWER: (["footprint"], [10.0, 25.0, 40.0]),
-                FootprintVariables.CLOUD_FRACTION_UPPER: (["footprint"], [10.0, 25.0, 40.0]),
-                FootprintVariables.CLOUD_PHASE_LOWER: (["footprint"], [1.0, 1.0, 2.0]),
-                FootprintVariables.CLOUD_PHASE_UPPER: (["footprint"], [2.0, 2.0, 2.0]),
+                FootprintVariables.CLOUD_OPTICAL_DEPTH: (["footprint"], [2.0, 5.0, 3.0]),
+                FootprintVariables.CLOUD_PHASE: (["footprint"], [1.0, 1.0, 2.0]),
             }
         )
         return FootprintData(data)
@@ -974,12 +730,8 @@ class TestDataQualityAndEdgeCases:
                 FootprintVariables.SURFACE_WIND_U: (["footprint"], [3.0, np.nan, 5.0, 2.0, np.nan]),
                 FootprintVariables.SURFACE_WIND_V: (["footprint"], [4.0, 3.0, np.nan, 3.0, 8.0]),
                 FootprintVariables.CLEAR_AREA: (["footprint"], [80.0, np.nan, 20.0, 60.0, 30.0]),
-                FootprintVariables.OPTICAL_DEPTH_LOWER: (["footprint"], [2.0, 5.0, np.nan, 15.0, 8.0]),
-                FootprintVariables.OPTICAL_DEPTH_UPPER: (["footprint"], [3.0, 10.0, 7.0, np.nan, 12.0]),
-                FootprintVariables.CLOUD_FRACTION_LOWER: (["footprint"], [10.0, 25.0, 40.0, 20.0, 35.0]),
-                FootprintVariables.CLOUD_FRACTION_UPPER: (["footprint"], [10.0, 25.0, 40.0, 20.0, 35.0]),
-                FootprintVariables.CLOUD_PHASE_LOWER: (["footprint"], [1.0, np.nan, 2.0, 1.0, 2.0]),
-                FootprintVariables.CLOUD_PHASE_UPPER: (["footprint"], [2.0, 2.0, np.nan, 1.0, 1.0]),
+                FootprintVariables.CLOUD_OPTICAL_DEPTH: (["footprint"], [2.0, 5.0, np.nan, 15.0, 8.0]),
+                FootprintVariables.CLOUD_PHASE: (["footprint"], [1.0, np.nan, 2.0, 1.0, 2.0]),
             }
         )
 
@@ -990,8 +742,6 @@ class TestDataQualityAndEdgeCases:
             [
                 FootprintVariables.CLOUD_FRACTION,
                 FootprintVariables.SURFACE_WIND,
-                FootprintVariables.OPTICAL_DEPTH,
-                FootprintVariables.CLOUD_PHASE,
             ]
         )
 
@@ -1007,16 +757,6 @@ class TestDataQualityAndEdgeCases:
         assert np.isnan(surface_wind[1])  # U component NaN
         assert np.isnan(surface_wind[2])  # V component NaN
 
-        # Check optical depth with NaN values
-        optical_depth = footprint_data._data[FootprintVariables.OPTICAL_DEPTH].values
-        # First footprint: both valid
-        expected_0 = (2.0 * 10.0 + 3.0 * 10.0) / 20.0
-        assert abs(optical_depth[0] - expected_0) < 1e-10
-
-        # Third footprint: lower is NaN, only upper contributes
-        expected_2 = (7.0 * 40.0) / 80.0
-        assert abs(optical_depth[2] - expected_2) < 1e-10
-
 
 class TestErrorHandling:
     """Tests for error handling and recovery."""
@@ -1030,12 +770,8 @@ class TestErrorHandling:
                 FootprintVariables.SURFACE_WIND_U: (["footprint"], [3.0, 4.0, 5.0, 2.0, 6.0]),
                 FootprintVariables.SURFACE_WIND_V: (["footprint"], [4.0, 3.0, 12.0, 3.0, 8.0]),
                 FootprintVariables.CLEAR_AREA: (["footprint"], [80.0, 50.0, 20.0, 60.0, 30.0]),
-                FootprintVariables.OPTICAL_DEPTH_LOWER: (["footprint"], [2.0, 5.0, 3.0, 15.0, 8.0]),
-                FootprintVariables.OPTICAL_DEPTH_UPPER: (["footprint"], [3.0, 10.0, 7.0, 20.0, 12.0]),
-                FootprintVariables.CLOUD_FRACTION_LOWER: (["footprint"], [10.0, 25.0, 40.0, 20.0, 35.0]),
-                FootprintVariables.CLOUD_FRACTION_UPPER: (["footprint"], [10.0, 25.0, 40.0, 20.0, 35.0]),
-                FootprintVariables.CLOUD_PHASE_LOWER: (["footprint"], [1.0, 1.0, 2.0, 1.0, 2.0]),
-                FootprintVariables.CLOUD_PHASE_UPPER: (["footprint"], [2.0, 2.0, 2.0, 1.0, 1.0]),
+                FootprintVariables.CLOUD_OPTICAL_DEPTH: (["footprint"], [2.0, 5.0, 3.0, 15.0, 8.0]),
+                FootprintVariables.CLOUD_PHASE: (["footprint"], [1.0, 1.0, 2.0, 1.0, 2.0]),
             }
         )
 
@@ -1054,12 +790,8 @@ class TestErrorHandling:
                 FootprintVariables.SURFACE_WIND_U: (["footprint"], [3.0, 4.0, 5.0]),
                 FootprintVariables.SURFACE_WIND_V: (["footprint"], [4.0, 3.0, 12.0]),
                 FootprintVariables.CLEAR_AREA: (["footprint"], [-10.0, 110.0, 50.0]),  # Invalid values
-                FootprintVariables.OPTICAL_DEPTH_LOWER: (["footprint"], [2.0, 5.0, 3.0]),
-                FootprintVariables.OPTICAL_DEPTH_UPPER: (["footprint"], [3.0, 10.0, 7.0]),
-                FootprintVariables.CLOUD_FRACTION_LOWER: (["footprint"], [10.0, 25.0, 40.0]),
-                FootprintVariables.CLOUD_FRACTION_UPPER: (["footprint"], [10.0, 25.0, 40.0]),
-                FootprintVariables.CLOUD_PHASE_LOWER: (["footprint"], [1.0, 1.0, 2.0]),
-                FootprintVariables.CLOUD_PHASE_UPPER: (["footprint"], [2.0, 2.0, 2.0]),
+                FootprintVariables.CLOUD_OPTICAL_DEPTH: (["footprint"], [2.0, 5.0, 3.0]),
+                FootprintVariables.CLOUD_PHASE: (["footprint"], [1.0, 1.0, 2.0]),
             }
         )
 
@@ -1076,12 +808,138 @@ class TestErrorHandling:
             {
                 FootprintVariables.IGBP_SURFACE_TYPE: (["footprint"], [1, 17, 15]),
                 FootprintVariables.CLEAR_AREA: (["footprint"], [80.0, 50.0, 20.0]),
-                # Missing: OPTICAL_DEPTH_LOWER, OPTICAL_DEPTH_UPPER, CLOUD_FRACTION_LOWER, CLOUD_FRACTION_UPPER
+                # Missing: SURFACE_WIND_U, SURFACE_WIND_V
             }
         )
 
         footprint_data = FootprintData(data)
 
-        # Should raise error when trying to calculate optical depth without required inputs
+        # Should raise error when trying to calculate surface wind without required inputs
         with pytest.raises(ValueError, match="Cannot calculate fields"):
-            footprint_data._calculate_required_fields([FootprintVariables.OPTICAL_DEPTH])
+            footprint_data._calculate_required_fields([FootprintVariables.SURFACE_WIND])
+
+
+class TestFmatchCamCloudFractionPassthrough:
+    """from_fmatch_cam carries the percent [0, 100] WFOV camera cloud fraction through unchanged."""
+
+    @staticmethod
+    def _write_minimal_fmatch_cam(path, cloud_fraction_camera):
+        """Write a minimal FMATCH-CAM-shaped NetCDF carrying just the variables the CAM reader reads.
+
+        The variables are written under their product names, as FMATCH writes them.
+        """
+        n = len(cloud_fraction_camera)
+        columns = {
+            "Latitude": np.zeros(n, np.float32),
+            "Longitude": np.zeros(n, np.float32),
+            "IGBP_Surface_Type": np.arange(1, n + 1, dtype=np.int16),
+            "Cloud_Fraction_Camera": np.asarray(cloud_fraction_camera, np.float32),
+            "Solar_Zenith_Surface": np.zeros(n, np.float32),
+            "Viewing_Zenith_Surface": np.zeros(n, np.float32),
+            "Relative_Azimuth_Surface": np.zeros(n, np.float32),
+        }
+        dataset = xr.Dataset(
+            {name: (RADIOMETER_TIME_DIMENSION, values) for name, values in columns.items()},
+            coords={RADIOMETER_TIME_DIMENSION: np.arange(n).astype("datetime64[ns]")},
+        )
+        dataset.to_netcdf(path)
+
+    def test_cloud_fraction_camera_carried_through_in_percent(self, tmp_path):
+        """A percent [0, 100] camera cloud fraction passes through unchanged as cloud_fraction (float32)."""
+        path = tmp_path / "fmatch_cam.nc"
+        self._write_minimal_fmatch_cam(path, [0.0, 50.0, 100.0])
+
+        cloud_fraction = FootprintData.from_fmatch_cam(path)._data["Cloud_Fraction"]
+
+        assert cloud_fraction.dtype == np.float32
+        np.testing.assert_array_almost_equal(cloud_fraction.values, [0.0, 50.0, 100.0])
+
+    def test_nan_camera_cloud_fraction_propagates(self, tmp_path):
+        """A NaN camera cloud fraction stays NaN (leaving the footprint unmatched downstream)."""
+        path = tmp_path / "fmatch_cam_nan.nc"
+        self._write_minimal_fmatch_cam(path, [np.nan, 25.0])
+
+        cloud_fraction = FootprintData.from_fmatch_cam(path)._data["Cloud_Fraction"].values
+
+        assert np.isnan(cloud_fraction[0])
+        np.testing.assert_array_almost_equal(cloud_fraction[1:], [25.0])
+
+
+class TestSceneIdImagerProductDtypes:
+    """Verify the SCENE-ID-IMAGER product definitions declare the TRMM outputs with the intended dtypes."""
+
+    @staticmethod
+    def _load(definition_key):
+        """Load the shipped product definition the config names under ``definition_key``."""
+        return LiberaDataProductDefinition.from_yaml(config.get(definition_key))
+
+    @pytest.mark.parametrize(
+        "definition_key",
+        ["SCENE_ID_IMAGER_PRODUCT_DEFINITION", "SCENE_ID_IMAGER_CAMTIME_PRODUCT_DEFINITION"],
+    )
+    def test_scene_id_trmm_is_uint16(self, definition_key):
+        """Scene_ID_TRMM is uint16 (not uint8): the TRMM definition assigns IDs up to 650, which overflows a byte."""
+        definition = self._load(definition_key)
+        assert definition.variables["Scene_ID_TRMM"].dtype == "uint16"
+        # ERBE/unfiltering IDs stay within a byte. Unfiltering runs on the radiometer timescale only.
+        assert definition.variables["Scene_ID_ERBE"].dtype == "uint8"
+        if definition_key == "SCENE_ID_IMAGER_PRODUCT_DEFINITION":
+            assert definition.variables["Scene_ID_Unfiltering"].dtype == "uint8"
+        else:
+            assert "Scene_ID_Unfiltering" not in definition.variables
+
+    @pytest.mark.parametrize(
+        "definition_key",
+        ["SCENE_ID_IMAGER_PRODUCT_DEFINITION", "SCENE_ID_IMAGER_CAMTIME_PRODUCT_DEFINITION"],
+    )
+    def test_trmm_input_and_bin_variables_present(self, definition_key):
+        """The extra TRMM inputs and their bin bounds are declared."""
+        definition = self._load(definition_key)
+        for name in ("Surface_Wind", "Cloud_Phase", "Cloud_Optical_Depth"):
+            assert name in definition.variables
+        assert definition.variables["Scene_Bin_TRMM_Surface_Type_Min"].dtype == "int8"
+        assert definition.variables["Scene_Bin_TRMM_Cloud_Phase_Max"].dtype == "float32"
+
+
+def _fmatch_variable_names(mode: OperationalMode) -> set[str]:
+    """The names of every variable and non-dimension coordinate an FMATCH product declares."""
+    definition = load_fmatch_definition(mode)
+    coordinates = [name for name, coordinate in definition.coordinates.items() if coordinate.dimensions != [name]]
+    return {*definition.variables, *coordinates}
+
+
+class TestFmatchSourceNames:
+    """Every FMATCH variable a SCENE-ID reader reads is one the FMATCH products feeding it declare.
+
+    The readers name their sources by FMATCH's product variable names; a name FMATCH does not declare would make every read
+    of a real FMATCH file fail with a missing-variable error.
+    """
+
+    @pytest.mark.parametrize(
+        ("source_names", "modes"),
+        [
+            pytest.param(
+                [column.source_name for column in _FMATCH_CAM_COLUMN_MAP.values()],
+                (OperationalMode.CAM, OperationalMode.CAM_CAMTIME),
+                id="cam-columns",
+            ),
+            pytest.param(
+                [column.source_name for column in _FMATCH_IMAGER_COLUMN_MAP.values()],
+                (OperationalMode.IMAGER, OperationalMode.IMAGER_CAMTIME),
+                id="imager-columns",
+            ),
+            pytest.param(
+                list(_FMATCH_CAMTIME_PASSTHROUGH_VARIABLES),
+                (OperationalMode.CAM_CAMTIME, OperationalMode.IMAGER_CAMTIME),
+                id="camtime-passthrough",
+            ),
+            pytest.param(
+                list(_FMATCH_GEOLOCATION_PASSTHROUGH_VARIABLES),
+                (OperationalMode.CAM, OperationalMode.IMAGER),
+                id="radiometer-passthrough",
+            ),
+        ],
+    )
+    def test_source_names_are_declared_by_fmatch(self, source_names, modes):
+        for mode in modes:
+            assert set(source_names) - _fmatch_variable_names(mode) == set(), mode.value

@@ -122,8 +122,9 @@ variables:
     dtype: int16
     dimensions: ["RADIOMETER_TIME"]
     attributes:
+      # Mode over the footprint's cloudy pixels (water_cloud 1, ice_cloud 2); -1 when it has none.
       _FillValue: -1
-      long_name: Cloud particle phase (NOAA20)
+      long_name: Cloud particle phase of the cloudy pixels (NOAA20)
   CLDPIX_Cloud_Mask:
     dtype: int16
     dimensions: ["RADIOMETER_TIME"]

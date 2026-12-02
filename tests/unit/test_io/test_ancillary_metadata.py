@@ -10,9 +10,9 @@ from pyhdf import SD
 from libera_utils.io.ancillary_metadata import AncillaryFileMetadata, read_ancillary_file_metadata
 from libera_utils.io.filenaming import AbstractValidFilename
 
-SSF_NAME = "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_101103.2023010100.nc"
+SSF_NAME = "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.2026061100.nc"
 CLDPIX_NAME = "CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2020041015.nc"
-NISE_NAME = "NISE_AMSR2_20260610.HDFEOS"
+NISE_NAME = "NISE_AMSR2_20260611.HDFEOS"
 
 NISE_CORE_METADATA = """GROUP                  = INVENTORYMETADATA
   GROUP                  = ECSDATAGRANULE
@@ -68,7 +68,7 @@ def _write_nise(path, core_metadata=None):
     [
         pytest.param(
             SSF_NAME,
-            AncillaryFileMetadata(version="Edition1C", revision=dt.datetime(2024, 8, 27, 19, 46, 15, tzinfo=dt.UTC)),
+            AncillaryFileMetadata(version="Edition1C", revision=dt.datetime(2026, 7, 30, 15, 51, 2, tzinfo=dt.UTC)),
             id="ssf-date_created",
         ),
         pytest.param(
@@ -78,7 +78,7 @@ def _write_nise(path, core_metadata=None):
         ),
         pytest.param(
             NISE_NAME,
-            AncillaryFileMetadata(version="1", revision=dt.datetime(2026, 6, 10, 12, 28, 8, tzinfo=dt.UTC)),
+            AncillaryFileMetadata(version="1", revision=dt.datetime(2026, 6, 11, 12, 28, 6, tzinfo=dt.UTC)),
             id="nise-core-metadata",
         ),
     ],
@@ -160,4 +160,4 @@ def test_read_ancillary_file_metadata_reads_an_s3_file(fmatch_real_data_path, tm
 
     metadata = read_ancillary_file_metadata(AbstractValidFilename.from_file_path(s3_path))
 
-    assert metadata.revision == dt.datetime(2024, 8, 27, 19, 46, 15, tzinfo=dt.UTC)
+    assert metadata.revision == dt.datetime(2026, 7, 30, 15, 51, 2, tzinfo=dt.UTC)

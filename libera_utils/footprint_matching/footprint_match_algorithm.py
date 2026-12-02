@@ -53,7 +53,7 @@ from libera_utils.io.filenaming import (
     AncillaryVersionArchiveFilename,
     LiberaDataProductFilename,
 )
-from libera_utils.io.manifest import Manifest
+from libera_utils.io.manifest import Manifest, resolve_processing_step_id
 from libera_utils.io.smart_open import is_s3, smart_copy_file, smart_open
 from libera_utils.logutil import configure_task_logging
 from libera_utils.version import version
@@ -63,8 +63,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Input manifest configuration key naming the processing step, and so the FMATCH product, a run writes.
-PROCESSING_STEP_ID_CONFIGURATION_KEY: str = "processing_step_id"
 
 # Name of the time coordinate variable inside the L1B radiometer file. xarray decodes
 # its CF "nanoseconds since 1958-01-01" units into datetime64[ns], which is exactly
@@ -79,9 +77,13 @@ FMATCH_RADIOMETER_TIME_COORDINATE: str = "RADIOMETER_TIME"
 # included. It is not a product variable and is not aligned with the footprints; the CF-CAM match reads it.
 L1B_GRANULE_TIME_KEY: str = "granule_radiometer_time"
 
-# Name of the per-footprint cloud fraction, in percent, in both Camera Cloud Fraction products: CF-CAM (one value
-# per radiometer footprint) and CF-CAM-CAMTIME (one value per camera pseudo-footprint).
-CF_CAM_CLOUD_FRACTION_VARIABLE: str = "Cloud_Fraction"
+# Name of the per-footprint cloud fraction in CF-CAM (one value per radiometer footprint) and CF-CAM-CAMTIME (one
+# value per pseudo-footprint), as the Camera Cloud Fraction algorithm writes it.
+CF_CAM_CLOUD_FRACTION_VARIABLE: str = "cam_cloud_fraction"
+
+# The ``units`` the CF-CAM and CF-CAM-CAMTIME cloud fraction must state: a fraction, as the Camera Cloud Fraction
+# algorithm writes it. FMATCH-CAM and FMATCH-CAM-CAMTIME convert it to the percent Cloud_Fraction_Camera is written in.
+CF_CAM_CLOUD_FRACTION_UNITS: str = "1"
 
 # CF-CAM carries the L1B RAD-4CH time coordinate under its L1B name, and its rows are matched to the L1B footprints
 # by exact equality on it.
@@ -93,14 +95,6 @@ class CloudFractionTimeMismatchError(ValueError):
 
     Raised when two CF-CAM rows share a radiometer time, when a CF-CAM cloud fraction falls inside an L1B granule's
     time span without matching one of its footprints, or when no footprint of the granule matches any CF-CAM row.
-    """
-
-
-class ProcessingStepIdMismatchError(ValueError):
-    """The input manifest and the command line name different FMATCH processing steps.
-
-    Raised when the manifest's ``configuration["processing_step_id"]`` and the ``processing_step_id`` given to the
-    run are both set and disagree, so it is not clear which product the run is meant to write.
     """
 
 
@@ -210,8 +204,8 @@ class FmatchRunnerConfig:
     log_prefix : str
         Short label used in task-log filenames (e.g. ``fmatch_cam``).
     reads_camtime_cloud_fraction : bool
-        Whether the run reads ``Cloud_Fraction`` from its CF-CAM-CAMTIME input along with the pseudo-footprints and
-        writes it as ``cloud_fraction_camera``. True for FMATCH-CAM-CAMTIME only.
+        Whether the run reads ``cam_cloud_fraction`` from its CF-CAM-CAMTIME input along with the pseudo-footprints,
+        converts it to percent and writes it as ``cloud_fraction_camera``. True for FMATCH-CAM-CAMTIME only.
     """
 
     mode: OperationalMode
@@ -231,6 +225,41 @@ class FmatchRunnerConfig:
         return fmatch_time_variable(self.mode)
 
 
+def _cam_cloud_fraction_in_percent(cf_dataset: xr.Dataset, *, input_name: str, product: str, runner: str) -> np.ndarray:
+    """Check that a Camera Cloud Fraction input's ``cam_cloud_fraction`` is a fraction and convert it to percent.
+
+    Parameters
+    ----------
+    cf_dataset : xarray.Dataset
+        An open CF-CAM or CF-CAM-CAMTIME dataset that has a ``cam_cloud_fraction`` variable.
+    input_name : str
+        The input file's name, for the error message.
+    product : str
+        The input's product, ``"CF-CAM"`` or ``"CF-CAM-CAMTIME"``, for the error message.
+    runner : str
+        The FMATCH runner reading it, ``"FMATCH-CAM"`` or ``"FMATCH-CAM-CAMTIME"``, for the error message.
+
+    Returns
+    -------
+    numpy.ndarray
+        The ``float32`` cloud fraction in percent, in the variable's shape; ``NaN`` where the input wrote fill.
+
+    Raises
+    ------
+    FmatchInputError
+        If ``cam_cloud_fraction`` does not state ``units`` ``"1"``.
+    """
+    units = cf_dataset[CF_CAM_CLOUD_FRACTION_VARIABLE].attrs.get("units")
+    if units != CF_CAM_CLOUD_FRACTION_UNITS:
+        raise FmatchInputError(
+            f"{product} input {input_name} states units {units!r} for {CF_CAM_CLOUD_FRACTION_VARIABLE}, so {runner} "
+            "cannot convert it to the percent Cloud_Fraction_Camera is written in. Regenerate the input with the "
+            f"Camera Cloud Fraction algorithm so the variable's units attribute is {CF_CAM_CLOUD_FRACTION_UNITS!r}, "
+            "a fraction."
+        )
+    return np.asarray(cf_dataset[CF_CAM_CLOUD_FRACTION_VARIABLE].values, dtype=np.float32) * np.float32(100.0)
+
+
 def _load_camtime_footprints(
     input_path: str | Path | S3Path, *, with_cloud_fraction: bool
 ) -> tuple[list[PseudoFootprint], np.ndarray | None]:
@@ -243,33 +272,36 @@ def _load_camtime_footprints(
     input_path : str | pathlib.Path | cloudpathlib.S3Path
         Path to a CF-CAM-CAMTIME NetCDF file, local or in S3.
     with_cloud_fraction : bool
-        Whether to read ``Cloud_Fraction`` as well (FMATCH-CAM-CAMTIME); otherwise it is left unread.
+        Whether to read ``cam_cloud_fraction`` as well (FMATCH-CAM-CAMTIME); otherwise it is left unread.
 
     Returns
     -------
     tuple[list[PseudoFootprint], numpy.ndarray | None]
-        The pseudo-footprints and their per-footprint ``cloud_fraction_camera`` values, or ``None`` when
+        The pseudo-footprints and their per-footprint ``cloud_fraction_camera`` values in percent, or ``None`` when
         ``with_cloud_fraction`` is false.
 
     Raises
     ------
     FmatchInputError
         If the file lacks a variable needed to read the pseudo-footprints, or ``with_cloud_fraction`` is true and the
-        file has no ``Cloud_Fraction`` variable.
+        file has no ``cam_cloud_fraction`` variable or its ``cam_cloud_fraction`` does not state ``units`` ``"1"``.
     """
     with smart_open(input_path) as handle, xr.open_dataset(handle, engine="h5netcdf") as cf_dataset:
         footprints = pseudofootprints_from_camtime_dataset(cf_dataset)
         if not with_cloud_fraction:
             return footprints, None
+        input_name = AnyPath(input_path).name
         if CF_CAM_CLOUD_FRACTION_VARIABLE not in cf_dataset:
             raise FmatchInputError(
-                f"CF-CAM-CAMTIME input {AnyPath(input_path).name} has no {CF_CAM_CLOUD_FRACTION_VARIABLE} variable, "
-                "which FMATCH-CAM-CAMTIME writes as cloud_fraction_camera. Regenerate the input with the Camera Cloud "
+                f"CF-CAM-CAMTIME input {input_name} has no {CF_CAM_CLOUD_FRACTION_VARIABLE} variable, which "
+                "FMATCH-CAM-CAMTIME writes as cloud_fraction_camera. Regenerate the input with the Camera Cloud "
                 f"Fraction algorithm so it carries {CF_CAM_CLOUD_FRACTION_VARIABLE}."
             )
+        cloud_fraction_percent = _cam_cloud_fraction_in_percent(
+            cf_dataset, input_name=input_name, product="CF-CAM-CAMTIME", runner="FMATCH-CAM-CAMTIME"
+        )
         # Boolean-mask indexing returns row-major order, matching the reconstruction order.
-        mask = camtime_real_cell_mask(cf_dataset)
-        cloud_fraction_camera = np.asarray(cf_dataset[CF_CAM_CLOUD_FRACTION_VARIABLE].values, dtype=np.float32)[mask]
+        cloud_fraction_camera = cloud_fraction_percent[camtime_real_cell_mask(cf_dataset)]
     return footprints, cloud_fraction_camera
 
 
@@ -360,27 +392,7 @@ def resolve_runner_config(
     ValueError
         If neither names a step, or the step named is not one of the FMATCH processing steps.
     """
-    from_manifest = manifest.configuration.get(PROCESSING_STEP_ID_CONFIGURATION_KEY)
-    from_argument = None if processing_step_id is None else str(processing_step_id)
-    if from_manifest is not None and from_argument is not None and str(from_manifest) != from_argument:
-        raise ProcessingStepIdMismatchError(
-            f"The input manifest's configuration names processing step {str(from_manifest)!r}, but the "
-            f"processing_step_id argument (--processing_step_id) names {from_argument!r}. Give one, or make the two "
-            "match."
-        )
-    configs_by_step = {str(step): config for step, config in RUNNER_CONFIGS.items()}
-    step_name = str(from_manifest) if from_manifest is not None else from_argument
-    if step_name is None:
-        raise ValueError(
-            "No FMATCH processing step was given. Set the input manifest's "
-            f'configuration["{PROCESSING_STEP_ID_CONFIGURATION_KEY}"] or pass --processing_step_id, '
-            f"to one of {sorted(configs_by_step)}."
-        )
-    if step_name not in configs_by_step:
-        raise ValueError(
-            f"Processing step {step_name!r} is not an FMATCH processing step; expected one of {sorted(configs_by_step)}."
-        )
-    return configs_by_step[step_name]
+    return RUNNER_CONFIGS[resolve_processing_step_id(manifest, processing_step_id, RUNNER_CONFIGS, "FMATCH")]
 
 
 def fmatch_cli_handler(parsed_args: argparse.Namespace) -> Path | S3Path:
@@ -433,8 +445,9 @@ def run_algorithm(
         If a file in the manifest has a name that does not parse as a data product filename; if the manifest lists
         no file of the runner's input product; if a FMATCH-CAM manifest lists no CF-CAM input; if it lists no granule
         of the product of a reader the mode uses; if a version archive is not its reader's only granule or does not
-        hold one release of its product's files; if an ancillary granule is dated outside its reader's window; or if a
-        CF-CAM or CF-CAM-CAMTIME input lacks a variable FMATCH reads from it.
+        hold one release of its product's files; if an ancillary granule is dated outside its reader's window; if a
+        CF-CAM or CF-CAM-CAMTIME input lacks a variable FMATCH reads from it; or if a CF-CAM or CF-CAM-CAMTIME input's
+        ``cam_cloud_fraction`` does not state ``units`` ``"1"``.
     ValueError
         If no FMATCH processing step is named; if ``PROCESSING_PATH`` is not set; if an L1B input has no usable
         footprints; or if an ancillary granule's metadata does not give its time span.
@@ -522,8 +535,9 @@ def load_cf_cam_cloud_fraction(cf_cam_file_paths: list[str] | list[Path]) -> Rad
     """Read the cloud fraction of every CF-CAM file of a run, keyed by radiometer time.
 
     The files are read once and their rows combined, so a run with several L1B inputs matches each against the same
-    values (see :meth:`RadiometerCloudFraction.values_for`). The ``_FillValue`` of ``Cloud_Fraction`` reads as
-    ``NaN``.
+    values (see :meth:`RadiometerCloudFraction.values_for`). The cloud fraction is read from ``cam_cloud_fraction``
+    and converted from the fraction its ``units`` attribute must state (``"1"``) to percent; its ``_FillValue`` reads
+    as ``NaN``.
 
     Parameters
     ----------
@@ -539,7 +553,8 @@ def load_cf_cam_cloud_fraction(cf_cam_file_paths: list[str] | list[Path]) -> Rad
     ------
     FmatchInputError
         If ``cf_cam_file_paths`` is empty, since FMATCH-CAM writes the CF-CAM cloud fraction and cannot run without
-        it, or if a file lacks ``Cloud_Fraction`` or ``radiometer_time``.
+        it, if a file lacks ``cam_cloud_fraction`` or ``radiometer_time``, or if its ``cam_cloud_fraction`` does not
+        state ``units`` ``"1"``.
     CloudFractionTimeMismatchError
         If two CF-CAM rows share a radiometer time, which leaves the footprint's cloud fraction ambiguous.
     """
@@ -562,7 +577,11 @@ def load_cf_cam_cloud_fraction(cf_cam_file_paths: list[str] | list[Path]) -> Rad
                     f"carries {CF_CAM_TIME_VARIABLE} and {CF_CAM_CLOUD_FRACTION_VARIABLE}."
                 )
             times.append(np.asarray(cf_dataset[CF_CAM_TIME_VARIABLE].values, dtype="datetime64[ns]"))
-            values.append(np.asarray(cf_dataset[CF_CAM_CLOUD_FRACTION_VARIABLE].values, dtype=np.float32))
+            values.append(
+                _cam_cloud_fraction_in_percent(
+                    cf_dataset, input_name=AnyPath(path).name, product="CF-CAM", runner="FMATCH-CAM"
+                )
+            )
 
     all_times = np.concatenate(times)
     order = np.argsort(all_times, kind="stable")
@@ -632,10 +651,9 @@ def _materialize_ancillary_inputs(
 
     Local granules are passed through unchanged; each S3 granule is copied to ``local_dir/<reader key>/<name>``. A
     version archive (:class:`~libera_utils.io.filenaming.AncillaryVersionArchiveFilename`, the zip holding every
-    file of one version of IGBP or the land/ocean mask) is replaced by the product's files it holds, unpacked to
-    ``local_dir/<reader key>/`` (see :func:`_unpack_version_archive`); the local copy of an S3 archive is deleted once
-    unpacked. An archive must be its reader's only granule, which is checked for every reader before any granule is
-    copied.
+    file of one version of IGBP) is replaced by the product's files it holds, unpacked to ``local_dir/<reader key>/``
+    (see :func:`_unpack_version_archive`); the local copy of an S3 archive is deleted once unpacked. An archive must
+    be its reader's only granule, which is checked for every reader before any granule is copied.
 
     Parameters
     ----------
@@ -834,7 +852,7 @@ def run_footprint_matching(
         If a radiometer-timescale L1B file has no usable footprints (raised by :func:`load_l1b_radiometer_inputs`).
     FmatchInputError
         If a camera-timescale input lacks a variable needed to read the pseudo-footprints, or a FMATCH-CAM-CAMTIME
-        input has no ``Cloud_Fraction``.
+        input has no ``cam_cloud_fraction`` or one that does not state ``units`` ``"1"``.
     """
     if config.is_camera_timescale:
         footprints, cloud_fraction_camera = _load_camtime_footprints(
@@ -961,7 +979,8 @@ def create_and_write_data_product(
     ------
     FmatchInputError
         If a camera-timescale input lacks a variable needed to read the pseudo-footprints, a CF-CAM-CAMTIME input
-        has no ``Cloud_Fraction``, or an ancillary granule is dated outside its reader's window.
+        has no ``cam_cloud_fraction``, a CF-CAM or CF-CAM-CAMTIME input's ``cam_cloud_fraction`` does not state
+        ``units`` ``"1"``, or an ancillary granule is dated outside its reader's window.
     CloudFractionTimeMismatchError
         If the CF-CAM rows do not line up with the L1B footprints (see
         :meth:`RadiometerCloudFraction.values_for`).

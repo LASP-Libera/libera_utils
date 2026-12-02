@@ -40,6 +40,8 @@ CERES CLDPIX (NetCDF4, imager-pixel swath):
     Example filename: CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2020041015.nc
 """
 
+import functools
+import shutil
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -51,11 +53,19 @@ import pytest
 import xarray as xr
 
 from libera_utils.constants import DataProductIdentifier
-from libera_utils.footprint_matching.footprint_match_algorithm import L1B_TIME_VARIABLE
+from libera_utils.footprint_matching import footprint_match_algorithm, product
+from libera_utils.footprint_matching.footprint_match_algorithm import (
+    L1B_TIME_VARIABLE,
+    RUNNER_CONFIGS,
+    run_footprint_matching,
+)
 from libera_utils.footprint_matching.product import (
     L1B_CONE_ANGLE_RATE_VARIABLE,
     L1B_PASSTHROUGH_VARIABLES,
     L1B_SCAN_REFERENCE_VARIABLES,
+    assemble_fmatch_dataset,
+    fmatch_time_variable,
+    load_fmatch_definition,
 )
 from libera_utils.footprint_matching.readers.base import AncillaryReader, StaticReader
 from libera_utils.footprint_matching.readers.era5_pressure import (
@@ -72,6 +82,7 @@ from libera_utils.footprint_matching.types import (
     VariableSpec,
 )
 from libera_utils.io.filenaming import LiberaDataProductFilename
+from libera_utils.io.netcdf import write_libera_data_product
 from libera_utils.time import dt64_to_utc_datetime
 
 # Constant fill values for the five non-wind ERA5 single-level variables written
@@ -104,6 +115,46 @@ UNREAD_GRANULE: Path = Path(__file__)
 A reader rejects a staged path that is not an existing file at construction; this is
 not a granule of any source, so a test that reads it fails.
 """
+
+# The day of the synthetic L1B input (``l1b_radiometer_file_factory``), which every shortened real granule covers except
+# CLDPIX: no CLDPIX granule of that day is available, so ``stage_fmatch_ancillary_granules`` dates the 2020-04-10 cut
+# onto it with ``cldpix_on_day_file_factory``.
+L1B_DAY = np.datetime64("2026-06-11", "D")
+
+
+@pytest.fixture
+def cldpix_on_day_file_factory() -> Callable[..., Path]:
+    """Factory copying a CLDPIX granule, dated onto another day and otherwise unchanged.
+
+    CLDPIX dates its fractional-hour ``Observation_Time`` from the ``time_coverage_start`` global attribute, so moving
+    the date in ``time_coverage_start``, ``time_coverage_end``, ``Year`` and ``JDay`` moves every pixel to the same
+    time of day on the new day. Every other attribute and every value is copied unchanged.
+
+    The returned writer takes:
+
+    source : pathlib.Path
+        The CLDPIX granule to copy.
+    destination : pathlib.Path
+        Path of the copy.
+    day : numpy.datetime64
+        The UTC day to date the copy on.
+
+    and returns ``destination``.
+    """
+
+    def _write(source: Path, destination: Path, day: np.datetime64) -> Path:
+        shutil.copyfile(source, destination)
+        new_day = np.datetime64(day, "D")
+        with netCDF4.Dataset(destination, "r+") as ds:
+            for name in ("time_coverage_start", "time_coverage_end"):
+                _, time_of_day = ds.getncattr(name).split("T", 1)
+                ds.setncattr(name, f"{new_day}T{time_of_day}")
+            ds.Year = np.int32(new_day.astype(object).year)
+            ds.JDay = np.int32((new_day - new_day.astype("datetime64[Y]")).astype(int) + 1)
+        return destination
+
+    return _write
+
 
 ERA5_FIXTURE_TIME = np.datetime64("2026-01-01T00:00:00", "ns")
 """The single hourly step the default ERA5 fixtures carry; query them at this time."""
@@ -419,10 +470,6 @@ def nise_file_factory(tmp_path: Path) -> Callable[..., Path]:
         The ``Projection`` both grids name.
     struct_metadata : bool, optional
         Whether to write ``StructMetadata.0`` at all.
-    coverage_date : str, optional
-        A ``YYYY-MM-DD`` day written as the ``RANGEDATETIME`` group of ``coremetadata.0``,
-        00:00 to 00:00 the next day, as the real granule dates itself. ``None`` (the
-        default) writes no ``coremetadata.0``.
 
     filename : str, optional
         Keyword-only. Name of the file written under the test's ``tmp_path``. Defaults to ``"NISE.HDFEOS"``.
@@ -438,7 +485,6 @@ def nise_file_factory(tmp_path: Path) -> Callable[..., Path]:
         lower_right_m: tuple[float, float] = (9_036_842.7625, -9_036_842.7625),
         projection: str = "GCTP_LAMAZ",
         struct_metadata: bool = True,
-        coverage_date: str | None = None,
     ) -> Path:
         path = tmp_path / filename
         lines = ["GROUP=SwathStructure", "END_GROUP=SwathStructure", "GROUP=GridStructure"]
@@ -471,25 +517,6 @@ def nise_file_factory(tmp_path: Path) -> Callable[..., Path]:
                     sds.endaccess()
             if struct_metadata:
                 hdf.attr("StructMetadata.0").set(sd.SDC.CHAR8, "\n".join(lines) + "\n")
-            if coverage_date is not None:
-                next_day = str(np.datetime64(coverage_date, "D") + np.timedelta64(1, "D"))
-                core = ["GROUP                  = RANGEDATETIME"]
-                for name, value in (
-                    ("RANGEBEGINNINGTIME", "00:00:00.00Z"),
-                    ("RANGEENDINGTIME", "00:00:00.00Z"),
-                    ("RANGEBEGINNINGDATE", coverage_date),
-                    ("RANGEENDINGDATE", next_day),
-                ):
-                    core.extend(
-                        [
-                            f"  OBJECT                 = {name}",
-                            "    NUM_VAL              = 1",
-                            f'    VALUE                = "{value}"',
-                            f"  END_OBJECT             = {name}",
-                        ]
-                    )
-                core.extend(["END_GROUP              = RANGEDATETIME", "END"])
-                hdf.attr("coremetadata.0").set(sd.SDC.CHAR8, "\n".join(core) + "\n")
         finally:
             hdf.end()
         return path
@@ -539,10 +566,6 @@ def aod_noaa20_file_factory(tmp_path: Path) -> Callable[..., Path]:
     aod_fill_value, aerosol_type_fill_value : float, int or None
         The ``_FillValue`` attribute written on each field; ``None`` writes none.
         Default −999, as in the real product.
-    coverage_date : str, optional
-        A ``YYYY-MM-DD`` day written as the ``time_coverage_start`` (00:00:00) and
-        ``time_coverage_end`` (23:59:59) global attributes, as the real daily product
-        dates itself. ``None`` (the default) writes neither.
 
     and returns the path of the written file.
     """
@@ -562,7 +585,6 @@ def aod_noaa20_file_factory(tmp_path: Path) -> Callable[..., Path]:
         aerosol_type_valid_range: tuple[int, int] | None = (0, 7),
         aod_fill_value: float | None = -999.0,
         aerosol_type_fill_value: int | None = -999,
-        coverage_date: str | None = None,
     ) -> Path:
         n_types = 8
         out_path = tmp_path / "aerdb_d3_viirs_noaa20_fixture.nc"
@@ -570,9 +592,6 @@ def aod_noaa20_file_factory(tmp_path: Path) -> Callable[..., Path]:
         lons = np.linspace(lon_min, lon_max, n_lon)
 
         with netCDF4.Dataset(str(out_path), "w") as ds:
-            if coverage_date is not None:
-                ds.time_coverage_start = f"{coverage_date}T00:00:00.000000"
-                ds.time_coverage_end = f"{coverage_date}T23:59:59.000000"
             # Note the ``_1D`` coordinate names — they differ from the merged product.
             ds.createDimension("Latitude_1D", n_lat)
             ds.createDimension("Longitude_1D", n_lon)
@@ -1254,6 +1273,25 @@ def fake_sources(tmp_path: Path, set_mode_readers) -> dict[str, AncillaryReader]
     }
 
 
+@pytest.fixture
+def fake_aggregation(monkeypatch: pytest.MonkeyPatch, fake_sources: dict[str, AncillaryReader]) -> None:
+    """Aggregate from the fake readers whatever granules are staged, so a run needs no real ancillary files.
+
+    The fake readers produce only their own variables, so the runner's product write is made to fill the variables of
+    the mode's real readers; the real-granule run in ``tests/integration/test_fmatch.py`` writes every variable. The
+    staged granules are empty files with no date to read, so the granule date check is skipped
+    (``TestCheckAncillaryGranuleDates`` tests it on real granules).
+    """
+
+    monkeypatch.setattr(product, "build_sources", lambda mode, source_file_paths: fake_sources)
+    monkeypatch.setattr(footprint_match_algorithm, "check_ancillary_granule_dates", lambda *args: None)
+    monkeypatch.setattr(
+        footprint_match_algorithm,
+        "write_fmatch_product",
+        functools.partial(product.write_fmatch_product, allow_placeholders=True),
+    )
+
+
 @pytest.fixture(autouse=True)
 def fmatch_single_worker(monkeypatch):
     """Run FMATCH aggregation in the calling process unless a test sets ``FMATCH_WORKERS`` itself.
@@ -1293,7 +1331,7 @@ def l1b_radiometer_file_factory(tmp_path: Path) -> Callable[..., Path]:
     """
 
     def _write(n_footprints: int = 8, *, n_invalid: int = 0, directory: Path | None = None) -> Path:
-        base_time = np.datetime64("2026-06-11T00:00:00", "ns")
+        base_time = L1B_DAY.astype("datetime64[ns]")
         cadence = np.timedelta64(10_000_000, "ns")  # 100 Hz
         times = base_time + np.arange(n_footprints, dtype="int64") * cadence
 
@@ -1359,19 +1397,22 @@ def cf_cam_file_factory(tmp_path: Path) -> Callable[..., Path]:
     """Factory writing synthetic CF-CAM NetCDF files (the Camera Cloud Fraction input to FMATCH-CAM).
 
     Each file carries the two variables FMATCH-CAM reads: the CF-encoded ``radiometer_time`` coordinate, which CF-CAM
-    passes through from L1B RAD-4CH, and ``Cloud_Fraction`` in percent with a ``-999`` ``_FillValue``. The file is
-    written under a proper Libera ``CF-CAM`` filename so the runner selects it from a manifest.
+    passes through from L1B RAD-4CH, and ``cam_cloud_fraction`` with a ``-999`` ``_FillValue`` and a ``units``
+    attribute. The file is written under a proper Libera ``CF-CAM`` filename so the runner selects it from a manifest.
 
     The returned writer takes:
 
     radiometer_time : numpy.ndarray
         ``datetime64[ns]`` radiometer times of the CF-CAM rows, usually a subset of an L1B file's times.
     cloud_fraction : numpy.ndarray, optional
-        Cloud fraction in percent, one per row; ``NaN`` is written as fill. Defaults to evenly spaced values in
-        ``[0, 100]``.
+        Cloud fraction in ``units``, one per row; ``NaN`` is written as fill. Defaults to evenly spaced fractions in
+        ``[0, 1]``.
     cloud_fraction_variable : str, optional
         Keyword-only. Name the cloud fraction is written under, so a test can write a file that lacks
-        ``Cloud_Fraction``. Defaults to ``"Cloud_Fraction"``.
+        ``cam_cloud_fraction``. Defaults to ``"cam_cloud_fraction"``.
+    units : str or None, optional
+        Keyword-only. The variable's ``units`` attribute; ``None`` writes none. Defaults to ``"1"``, a fraction, as
+        the real product writes it.
     directory : pathlib.Path, optional
         Keyword-only. Directory to write the file into. Defaults to the test's ``tmp_path``.
 
@@ -1382,17 +1423,20 @@ def cf_cam_file_factory(tmp_path: Path) -> Callable[..., Path]:
         radiometer_time: np.ndarray,
         cloud_fraction: np.ndarray | None = None,
         *,
-        cloud_fraction_variable: str = "Cloud_Fraction",
+        cloud_fraction_variable: str = "cam_cloud_fraction",
+        units: str | None = "1",
         directory: Path | None = None,
     ) -> Path:
         radiometer_time = np.asarray(radiometer_time, dtype="datetime64[ns]")
         if cloud_fraction is None:
-            cloud_fraction = np.linspace(0.0, 100.0, radiometer_time.size)
+            cloud_fraction = np.linspace(0.0, 1.0, radiometer_time.size)
         dataset = xr.Dataset(
             {cloud_fraction_variable: (("RADIOMETER_TIME",), np.asarray(cloud_fraction, dtype=np.float32))},
             coords={"radiometer_time": (("RADIOMETER_TIME",), radiometer_time)},
         )
         dataset[cloud_fraction_variable].encoding = {"_FillValue": np.float32(-999.0)}
+        if units is not None:
+            dataset[cloud_fraction_variable].attrs["units"] = units
         dataset["radiometer_time"].encoding = {
             "units": "nanoseconds since 1958-01-01",
             "calendar": "standard",
@@ -1429,7 +1473,10 @@ def cf_cam_camtime_dataset_factory() -> Callable[..., xr.Dataset]:
         Keyword-only. How many trailing cells of the last image are padding (fill) rather than real footprints, as
         when an image is segmented into fewer subsections than the widest one. Defaults to 0.
     with_cloud_fraction : bool, optional
-        Keyword-only. Whether to include the ``Cloud_Fraction`` variable (percent). Defaults to True.
+        Keyword-only. Whether to include the ``cam_cloud_fraction`` variable (a fraction). Defaults to True.
+    cloud_fraction_units : str or None, optional
+        Keyword-only. The ``units`` attribute written on ``cam_cloud_fraction``; ``None`` writes none. Defaults to
+        ``"1"``, the unit FMATCH-CAM-CAMTIME requires.
 
     and returns the dataset, with ``n_images * n_pixels_x * n_pixels_y - n_padded`` real footprint cells.
     """
@@ -1441,6 +1488,7 @@ def cf_cam_camtime_dataset_factory() -> Callable[..., xr.Dataset]:
         *,
         n_padded: int = 0,
         with_cloud_fraction: bool = True,
+        cloud_fraction_units: str | None = "1",
     ) -> xr.Dataset:
         n_cells = n_pixels_x * n_pixels_y
         shape = (n_images, n_cells)
@@ -1470,7 +1518,7 @@ def cf_cam_camtime_dataset_factory() -> Callable[..., xr.Dataset]:
             "PSF_Bbox_Lon_Max": lon + 0.25,
         }
         if with_cloud_fraction:
-            floats["Cloud_Fraction"] = np.linspace(0.0, 100.0, n_images * n_cells).reshape(shape)
+            floats["cam_cloud_fraction"] = np.linspace(0.0, 1.0, n_images * n_cells).reshape(shape)
         ints = {
             "Center_Pixel_X": pixel_x,
             "Center_Pixel_Y": pixel_y,
@@ -1502,6 +1550,8 @@ def cf_cam_camtime_dataset_factory() -> Callable[..., xr.Dataset]:
             "calendar": "standard",
             "dtype": "int64",
         }
+        if with_cloud_fraction and cloud_fraction_units is not None:
+            dataset["cam_cloud_fraction"].attrs["units"] = cloud_fraction_units
         return dataset
 
     return _build
@@ -1532,5 +1582,87 @@ def cf_cam_camtime_file_factory(
         out_path = Path(directory or tmp_path) / filename
         dataset.to_netcdf(out_path)
         return out_path
+
+    return _write
+
+
+@pytest.fixture
+def fmatch_product_file_factory(
+    tmp_path: Path,
+    l1b_radiometer_file_factory: Callable[..., Path],
+    cf_cam_camtime_file_factory: Callable[..., Path],
+) -> Callable[..., Path]:
+    """Factory writing a conformant FMATCH product (input to the SCENE-ID runners) through FMATCH's own code.
+
+    Each product is read from an upstream input the writer writes first: an L1B RAD-4CH file, or a CF-CAM-CAMTIME
+    file for the camera-timescale modes, under ``directory / "upstream"``. The writer reads it with the mode's FMATCH
+    runner config, assembles the product with :func:`~libera_utils.footprint_matching.product.assemble_fmatch_dataset`
+    (``allow_placeholders=True``, so no ancillary data is needed), sets the classification inputs SCENE-ID reads to
+    valid values, and writes it with :func:`~libera_utils.io.netcdf.write_libera_data_product` under the product
+    definition, so the file has FMATCH's exact layout and product variable names:
+
+    * ``IGBP_Surface_Type`` cycles through the IGBP codes 1..17;
+    * for the IMAGER modes, ``CERES_SSF_Clear_Coverage`` spans 0..100 percent, ``CLDPIX_Cloud_Particle_Phase``
+      alternates liquid (1) and ice (2), ``ERA5_Surface_Wind_U10`` is 3.0, ``ERA5_Surface_Wind_V10`` is 4.0 and
+      ``CLDPIX_Cloud_Optical_Depth`` is 7.0;
+    * for ``CAM``, ``Cloud_Fraction_Camera`` spans 0..100 percent (the camera-timescale CAM mode takes the
+      CF-CAM-CAMTIME file's own cloud fraction).
+
+    The returned writer takes the FMATCH ``mode`` (an ``OperationalMode``, default ``CAM``), ``n_footprints`` (the
+    radiometer-timescale footprint count, or the camera-timescale image count, each image segmented into two
+    pseudo-footprints so no grid cell is padded; default 8) and a keyword-only ``directory`` (defaults to the test's
+    ``tmp_path``), and returns the path of the product, written in ``directory``.
+    """
+
+    def _write(
+        mode: OperationalMode = OperationalMode.CAM, n_footprints: int = 8, *, directory: Path | None = None
+    ) -> Path:
+        directory = Path(directory or tmp_path)
+        upstream = directory / "upstream"
+        upstream.mkdir(parents=True, exist_ok=True)
+        if mode in (OperationalMode.CAM_CAMTIME, OperationalMode.IMAGER_CAMTIME):
+            upstream_file = cf_cam_camtime_file_factory(
+                directory=upstream, n_images=n_footprints, n_pixels_x=2, n_pixels_y=1
+            )
+        else:
+            upstream_file = l1b_radiometer_file_factory(n_footprints, directory=upstream)
+
+        runner_config = next(config for config in RUNNER_CONFIGS.values() if config.mode is mode)
+        inputs, cloud_fraction_camera = run_footprint_matching(upstream_file, runner_config)
+        definition = load_fmatch_definition(mode)
+        dataset = assemble_fmatch_dataset(
+            mode,
+            inputs,
+            definition=definition,
+            algorithm_version="1.0.0",
+            input_files=upstream_file.name,
+            cloud_fraction_camera=cloud_fraction_camera,
+            allow_placeholders=True,
+        )
+
+        def _set(name: str, values: np.ndarray) -> None:
+            column = dataset[name]
+            column.values[...] = np.reshape(values, column.shape)
+
+        n_cells = dataset["IGBP_Surface_Type"].size
+        _set("IGBP_Surface_Type", np.arange(n_cells) % 17 + 1)
+        if mode is OperationalMode.CAM:
+            _set("Cloud_Fraction_Camera", np.linspace(0.0, 100.0, n_cells))
+        if mode in (OperationalMode.IMAGER, OperationalMode.IMAGER_CAMTIME):
+            _set("CERES_SSF_Clear_Coverage", np.linspace(0.0, 100.0, n_cells))
+            _set("CLDPIX_Cloud_Particle_Phase", np.arange(n_cells) % 2 + 1)
+            # A distinct constant per source, so a reader that reads the wrong source variable is caught.
+            _set("ERA5_Surface_Wind_U10", np.full(n_cells, 3.0))
+            _set("ERA5_Surface_Wind_V10", np.full(n_cells, 4.0))
+            _set("CLDPIX_Cloud_Optical_Depth", np.full(n_cells, 7.0))
+
+        written = write_libera_data_product(
+            data_product_definition=definition,
+            data=dataset,
+            output_path=directory,
+            time_variable=fmatch_time_variable(mode),
+            strict=True,
+        )
+        return Path(str(written.path))
 
     return _write

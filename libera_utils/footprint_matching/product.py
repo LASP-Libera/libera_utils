@@ -1752,7 +1752,7 @@ def camtime_real_cell_mask(dataset: Dataset) -> np.ndarray:
     The camera-timescale grid is rectangular but ragged: images segmented into fewer subsections than
     the widest image leave padded trailing cells. A real footprint always has a finite center-pixel
     latitude, so a finite ``Latitude`` marks a real cell. The footprint reconstruction and any per-cell
-    variable read (e.g. ``Cloud_Fraction``) both use this mask, so they select the same cells in the
+    variable read (e.g. ``cam_cloud_fraction``) both use this mask, so they select the same cells in the
     same order.
 
     Parameters

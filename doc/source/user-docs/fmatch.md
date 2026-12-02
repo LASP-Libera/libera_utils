@@ -76,7 +76,7 @@ The manifest (see [Manifest Files](manifest_files.md)) lists every file the run 
 `processing_step_id`
 : The `ProcessingStepIdentifier` value of the product to write, one of the four in the table above. It can also be
 given with `--processing_step_id`. When both are given they must match, or the run raises
-`ProcessingStepIdMismatchError`; when neither is, it raises `ValueError`.
+`ProcessingStepIdMismatchError` (from `libera_utils.io.manifest`); when neither is, it raises `ValueError`.
 
 The runner parses every name in `files` once, as a Libera product or an external ancillary product (see the File
 Naming page), and picks its inputs by product ID: L1B `RAD-4CH` or `CF-CAM-CAMTIME` as the Libera input, CF-CAM for
@@ -183,7 +183,8 @@ cone-angle rate) that orients each footprint's PSF. FMATCH writes no row for a f
 any of those, other than the cone-angle rate; L1B writes them as fill where the boresight misses the Earth. A file
 with no usable footprint raises `ValueError`.
 
-FMATCH-CAM also writes CF-CAM's `Cloud_Fraction` (percent) as `Cloud_Fraction_Camera`. FMATCH writes L1B's
+FMATCH-CAM also needs CF-CAM, whose `cam_cloud_fraction` it writes as `Cloud_Fraction_Camera` in percent. The
+variable must state `units` `1`, a fraction, as the Camera Cloud Fraction algorithm writes it. FMATCH writes L1B's
 `radiometer_time`; it uses CF-CAM's `radiometer_time` only to find each footprint's row, which must equal the
 footprint's L1B time exactly:
 
@@ -192,13 +193,16 @@ footprint's L1B time exactly:
 - a CF-CAM row at the time of a footprint FMATCH writes no row for is ignored;
 - a CF-CAM row with a value inside the span that matches no L1B time raises `CloudFractionTimeMismatchError`, as do
   two rows at the same time, or no L1B time matching any row;
-- a missing CF-CAM input, or one without `Cloud_Fraction` or `radiometer_time`, raises `FmatchInputError`.
+- a missing CF-CAM input, one without `cam_cloud_fraction` or `radiometer_time`, or one whose `cam_cloud_fraction`
+  states no `units` or a unit other than `1`, raises `FmatchInputError`.
 
 ### Camera time
 
 The camera-timescale products read their pseudo-footprints, one per real cell of the `CAMERA_TIME` by
 `PSEUDOFOOTPRINT` grid, from `CF-CAM-CAMTIME` (`product.pseudofootprints_from_camtime_dataset`). FMATCH-CAM-CAMTIME
-also reads `Cloud_Fraction` from it. A missing pseudo-footprint variable raises `FmatchInputError`.
+also reads `cam_cloud_fraction` from it, a fraction that must state `units` `1`, and converts it to percent, as
+FMATCH-CAM does for CF-CAM. A missing pseudo-footprint variable, or a `cam_cloud_fraction` missing or stating another
+unit, raises `FmatchInputError`.
 
 ## What the product carries
 
@@ -211,6 +215,10 @@ Each variable a product definition declares is filled one of three ways:
   `PSF_Coverage_Fraction` and `Quality_Flag`.
 - **Fill**: a footprint with no usable sample for a variable gets `NaN`, or `-1` for an integer category
   (`product.FMATCH_INTEGER_FILL_VALUE`).
+
+`CLDPIX_Cloud_Particle_Phase` is the mode over the footprint's cloudy pixels only (CER_CLDPIX `water_cloud` and
+`ice_cloud`), so clear or no-retrieval pixels cannot outvote a cloud; a footprint with no cloudy pixel gets `-1`, and
+`CLDPIX_Cloud_Mask` still records its clear pixels.
 
 Coverage is the fraction of the PSF's energy backed by usable samples, the lowest across the active sources.
 Following the CERES coverage rule (Footprint Matching design doc, sections 2.4.2.7 and 2.8.1.1.3;

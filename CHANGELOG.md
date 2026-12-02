@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.30.0] - 2026-12-02
+
+_Note:_ The changes below to the FMATCH and SCENE-ID products, their inputs, their runs and their Python API are not
+breaking: no operational processing step uses them yet, so this is a minor release that existing `5.x` dependency
+specifications accept.
+
+### Added
+
+- SCENE-ID-IMAGER and SCENE-ID-IMAGER-CAMTIME runners (`aux-scene-id-imager`, `aux-scene-id-imager-camtime`), with their product definitions and the `FootprintData.from_fmatch_imager` / `from_fmatch_imager_camtime` readers. SCENE-ID-IMAGER runs ERBE, unfiltering and TRMM, SCENE-ID-IMAGER-CAMTIME runs ERBE and TRMM, and `Scene_ID_TRMM` is `uint16` for TRMM's IDs up to 650. Both carry their FMATCH input's `Latitude` and `Longitude`, and both readers raise `ValueError` when `CERES_SSF_Clear_Coverage` has no finite value or one outside [0, 100] percent. (#93)
+- SCENE-ID-CAM carries FMATCH-CAM's `Latitude` and `Longitude`. (#93)
+- `libera_utils.io.manifest.resolve_processing_step_id`, which FMATCH and SCENE-ID share. (#93)
+
+### Changed
+
+- FMATCH-CAM reads CF-CAM's `cam_cloud_fraction` instead of `Cloud_Fraction`, a fraction stating `units` `1`, and converts it to percent; a missing or other `units` raises `FmatchInputError`. (#93)
+- FMATCH-CAM-CAMTIME reads CF-CAM-CAMTIME's `cam_cloud_fraction` instead of `Cloud_Fraction`, a fraction stating `units` `1`, and converts it to percent, as FMATCH-CAM does for CF-CAM; a missing variable or other `units` raises `FmatchInputError`. (#93)
+- SCENE-ID picks its variant from `configuration["processing_step_id"]` or `--processing_step_id`, as FMATCH does. `LIBERA_SCENE_ID_VARIANT`, `SCENE_ID_VARIANT_ENV` and `resolve_runner_config_from_env` are removed, and `RUNNER_CONFIGS` is keyed by `ProcessingStepIdentifier`. (#93)
+- `ProcessingStepIdMismatchError` and `PROCESSING_STEP_ID_CONFIGURATION_KEY` move to `libera_utils.io.manifest`. (#93)
+- SCENE-ID-CAM reads FMATCH-CAM instead of CERES SSF, so its step declares FMATCH-CAM as input, and `SceneIdRunnerConfig.input_product_id` no longer accepts `None`. (#93)
+- The TRMM variables are `Surface_Wind`, `Cloud_Phase` and `Cloud_Optical_Depth`, and the `TRMM.csv` columns and scene bins follow. (#93)
+- FMATCH-IMAGER's and FMATCH-IMAGER-CAMTIME's `CLDPIX_Cloud_Particle_Phase` is the PSF-weighted mode over the footprint's cloudy CLDPIX pixels only (`water_cloud` 1, `ice_cloud` 2), and -1 when it has none; it no longer holds 3 (`no_cloud_retrieval`) or 4 (`clear`). A partly cloudy footprint whose pixels are mostly clear now gets its cloud's phase, so SCENE-ID-IMAGER and SCENE-ID-IMAGER-CAMTIME give it a TRMM scene. `CLDPIX_Cloud_Mask` still records clear pixels. (#93)
+- SCENE-ID reads FMATCH variables by their product names, from local or S3 paths through `smart_open` and the `h5netcdf` engine, and only the variables it uses. A footprint with no IGBP code is left unmatched (scene ID 0), and a granule in which no footprint has one raises `ValueError`. (#93)
+- The SCENE-ID-CAM and SCENE-ID-CAM-CAMTIME readers raise `ValueError` when `Cloud_Fraction_Camera` has no finite value or a value outside [0, 100] percent, where they logged a warning or passed it on. (#93)
+- SCENE-ID's integer variables declare `_FillValue: -1` (`SCENE_ID_INTEGER_FILL_VALUE`) and hold it where they have no value, as FMATCH's do: `IGBP_Surface_Type` is `int16` as FMATCH declares it, `Surface_Type` and the `Scene_Bin_*_Surface_Type_Min`/`_Max` bounds are `int8` (were `uint8` holding 0), and the camera-timescale `Camera_Pixel_*` bounds declare it too. The variables SCENE-ID copies from FMATCH carry FMATCH's attributes. A footprint with no surface type still has scene ID 0. `calculate_trmm_surface_type` returns float and passes NaN through. (#93)
+- `collect_input_files`, and so every SCENE-ID run, raises `ValueError` naming a manifest file whose name does not parse as a Libera data product filename, where it skipped it. (#93)
+- `map_cldpix_phase_to_trmm`, and so the SCENE-ID-IMAGER readers, raise `ValueError` for a CLDPIX phase code other than `water_cloud` (1) or `ice_cloud` (2), where it mapped it to NaN; regenerate an FMATCH-IMAGER product written by 5.29.0, whose phase can hold 3 or 4. (#93)
+- The SCENE-ID-CAM and SCENE-ID-CAM-CAMTIME `Cloud_Fraction` `long_name` names its source, FMATCH's `Cloud_Fraction_Camera` from CF-CAM or CF-CAM-CAMTIME. (#93)
+- The SCENE-ID runner logs its manifest, files and written product as structured records, as FMATCH does. (#93)
+
+### Removed
+
+- `FootprintData.from_ceres_ssf`; read a FMATCH product with a `FootprintData.from_fmatch_*` reader. (#93)
+- `calculate_cloud_fraction_weighted_optical_depth`, `calculate_cloud_phase` and `FootprintVariables`' `OPTICAL_DEPTH_LOWER`/`_UPPER`, `CLOUD_FRACTION_LOWER`/`_UPPER` and `CLOUD_PHASE_LOWER`/`_UPPER`; the FMATCH-IMAGER readers supply `Cloud_Optical_Depth` and `Cloud_Phase`. (#93)
+- SCENE-ID-CAM-CAMTIME no longer runs the unfiltering classification, which runs on the radiometer timescale only; its `Scene_ID_Unfiltering` and `Scene_Bin_Unfiltering_*` variables are removed. (#93)
+- `CalculationSpec.dependent_calculations`, which no calculated variable uses. (#93)
+- `SceneIdRunnerConfig.output_product_id`; the written product's id comes from its product definition's `ProductID`. (#93)
+
 ## [5.29.0] - 2026-12-01
 
 _Note:_ The changes below to `libera_utils.footprint_matching` are not breaking: no operational processing step
@@ -1216,7 +1253,8 @@ _Note:_ NOM-HK L1A changes the shape and dtype of five variables (replacing per-
 - Stub out project structure
 - Switch to Poetry for project dependency configuration and build management
 
-[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.29.0...HEAD
+[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.30.0...HEAD
+[5.30.0]: https://github.com/LASP-Libera/libera_utils/compare/5.29.0...5.30.0
 [5.29.0]: https://github.com/LASP-Libera/libera_utils/compare/5.28.0...5.29.0
 [5.28.0]: https://github.com/LASP-Libera/libera_utils/compare/5.27.0...5.28.0
 [5.27.0]: https://github.com/LASP-Libera/libera_utils/compare/5.26.0...5.27.0

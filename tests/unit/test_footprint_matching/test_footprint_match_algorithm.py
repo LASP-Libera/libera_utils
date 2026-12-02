@@ -1,7 +1,6 @@
 """Unit tests for ``footprint_match_algorithm``: the processing step dispatch, the input selection, the
 camera-timescale inputs and the manifest-driven runner."""
 
-import functools
 import logging
 import re
 import shutil
@@ -15,12 +14,10 @@ import xarray as xr
 from cloudpathlib import S3Path
 
 from libera_utils.constants import DataProductIdentifier, ProcessingStepIdentifier
-from libera_utils.footprint_matching import footprint_match_algorithm, product
+from libera_utils.footprint_matching import footprint_match_algorithm
 from libera_utils.footprint_matching.footprint_match_algorithm import (
-    PROCESSING_STEP_ID_CONFIGURATION_KEY,
     RUNNER_CONFIGS,
     CloudFractionTimeMismatchError,
-    ProcessingStepIdMismatchError,
     RadiometerCloudFraction,
     _load_camtime_footprints,
     _materialize_ancillary_inputs,
@@ -38,7 +35,12 @@ from libera_utils.footprint_matching.product import FmatchInputError
 from libera_utils.footprint_matching.readers.registry import ReaderRegistry
 from libera_utils.footprint_matching.types import FmatchCoverageFlag, OperationalMode
 from libera_utils.io.filenaming import LiberaDataProductFilename
-from libera_utils.io.manifest import Manifest, ManifestType
+from libera_utils.io.manifest import (
+    PROCESSING_STEP_ID_CONFIGURATION_KEY,
+    Manifest,
+    ManifestType,
+    ProcessingStepIdMismatchError,
+)
 from tests.plugins.manifest_fixtures import FMATCH_STAGED_GRANULE_NAMES, FMATCH_STAGED_IGBP_TILE_NAME
 
 # The shortened real CF-CAM granule under tests/test_data/footprint_matching; its README says what was kept.
@@ -59,24 +61,6 @@ def ancillary_manifest(tmp_path, generate_input_manifest_local, stage_fmatch_anc
         return generate_input_manifest_local(*input_files, *granules.values(), configuration=_step_configuration(step))
 
     return _write
-
-
-@pytest.fixture
-def fake_aggregation(monkeypatch, fake_sources):
-    """Aggregate from the fake readers whatever granules are staged, so a run needs no real ancillary files.
-
-    The fake readers produce only their own columns, so the runner's product write is made to fill the columns of
-    the mode's real readers; the real-granule run in ``tests/integration/test_fmatch.py`` writes every column. The
-    staged granules are empty files with no date to read, so the granule date check is skipped
-    (``TestCheckAncillaryGranuleDates`` tests it on real granules).
-    """
-    monkeypatch.setattr(product, "build_sources", lambda mode, source_file_paths: fake_sources)
-    monkeypatch.setattr(footprint_match_algorithm, "check_ancillary_granule_dates", lambda *args: None)
-    monkeypatch.setattr(
-        footprint_match_algorithm,
-        "write_fmatch_product",
-        functools.partial(product.write_fmatch_product, allow_placeholders=True),
-    )
 
 
 def _step_configuration(step: ProcessingStepIdentifier) -> dict:
@@ -114,7 +98,7 @@ class TestResolveRunnerConfig:
         manifest = Manifest(
             manifest_type=ManifestType.INPUT, configuration={PROCESSING_STEP_ID_CONFIGURATION_KEY: value}
         )
-        with pytest.raises(ValueError, match="not an FMATCH processing step"):
+        with pytest.raises(ValueError, match="not a FMATCH processing step"):
             resolve_runner_config(manifest)
 
 
@@ -128,13 +112,14 @@ class TestCameraTimescaleInputs:
     def test_cam_camtime_loader_aligns_cloud_fraction_with_footprints(
         self, cf_cam_camtime_file_factory, cf_cam_camtime_dataset_factory
     ):
+        """The CF-CAM-CAMTIME cloud fraction is converted to percent and kept for the real cells only."""
         cf_file = cf_cam_camtime_file_factory(n_images=2, n_pixels_x=2, n_pixels_y=2, n_padded=3)
 
         footprints, cloud_fraction = _load_camtime_footprints(cf_file, with_cloud_fraction=True)
 
         assert len(footprints) == 5
-        expected = cf_cam_camtime_dataset_factory(n_images=2, n_pixels_x=2, n_pixels_y=2)["Cloud_Fraction"].values
-        np.testing.assert_allclose(cloud_fraction, expected.ravel()[:5])
+        expected = cf_cam_camtime_dataset_factory(n_images=2, n_pixels_x=2, n_pixels_y=2)["cam_cloud_fraction"].values
+        np.testing.assert_allclose(cloud_fraction, 100.0 * expected.ravel()[:5], rtol=1e-6)
 
     def test_imager_camtime_loader_reads_no_cloud_fraction(self, cf_cam_camtime_file_factory):
         cf_file = cf_cam_camtime_file_factory(n_images=1)
@@ -147,8 +132,28 @@ class TestCameraTimescaleInputs:
     def test_cam_camtime_loader_raises_without_cloud_fraction(self, cf_cam_camtime_file_factory):
         cf_file = cf_cam_camtime_file_factory(with_cloud_fraction=False)
 
-        with pytest.raises(FmatchInputError, match="Cloud_Fraction"):
+        with pytest.raises(FmatchInputError, match="no cam_cloud_fraction variable"):
             _load_camtime_footprints(cf_file, with_cloud_fraction=True)
+
+    @pytest.mark.parametrize("units", [None, "percent", "%"])
+    def test_cam_camtime_loader_rejects_a_cloud_fraction_not_a_fraction(self, cf_cam_camtime_file_factory, units):
+        """A CF-CAM-CAMTIME ``cam_cloud_fraction`` stating no unit, or one other than ``1``, raises.
+
+        FMATCH-CAM-CAMTIME converts the fraction to the percent ``Cloud_Fraction_Camera``, so a value already in
+        percent would be published as a cloud fraction 100 times too large.
+        """
+        cf_file = cf_cam_camtime_file_factory(cloud_fraction_units=units)
+
+        with pytest.raises(FmatchInputError, match=rf"states units {units!r} for cam_cloud_fraction"):
+            _load_camtime_footprints(cf_file, with_cloud_fraction=True)
+
+    def test_imager_camtime_loader_does_not_check_the_cloud_fraction_units(self, cf_cam_camtime_file_factory):
+        cf_file = cf_cam_camtime_file_factory(n_images=1, cloud_fraction_units=None)
+
+        footprints, cloud_fraction = _load_camtime_footprints(cf_file, with_cloud_fraction=False)
+
+        assert len(footprints) == 9
+        assert cloud_fraction is None
 
     @pytest.mark.parametrize("step", list(RUNNER_CONFIGS))
     def test_only_cam_camtime_reads_the_camtime_cloud_fraction(self, step):
@@ -278,8 +283,6 @@ class TestMaterializeAncillaryInputs:
 
 
 IGBP_ARCHIVE_NAME = "MODIS-IGBP_061_20250724_R20261020T120000000000.zip"
-MASK_ARCHIVE_NAME = "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip"
-MASK_SAMPLE = "EASE2_M36km.LOCImask_land50_coast0km.964x406_subset.bin"
 
 
 def _write_zip(path: Path, entries: dict[str, bytes]) -> Path:
@@ -347,24 +350,6 @@ class TestUnpackVersionArchives:
         assert local == {"IGBP": [local_dir / "IGBP" / tile_name]}
         assert (local_dir / "IGBP" / tile_name).read_bytes() == tile_bytes
         assert not (local_dir / "IGBP" / IGBP_ARCHIVE_NAME).exists()
-
-    def test_mask_archive_unpacks_the_global_grids(self, tmp_path, fmatch_real_data_path):
-        grid_name = MASK_SAMPLE.replace("_subset", "")
-        grid_bytes = (fmatch_real_data_path / MASK_SAMPLE).read_bytes()
-        archive = _write_zip(
-            tmp_path / MASK_ARCHIVE_NAME,
-            {
-                f"2000/global/{grid_name}": grid_bytes,
-                f"2000/global/{grid_name.replace('.bin', '.png')}": b"png",
-                "2000/temperate/EASE2_T25km.LOCImask_land50_coast0km.1388x540.bin": b"temperate",
-                "2000/00README.txt": b"readme",
-            },
-        )
-
-        local = _materialize_ancillary_inputs({"LandOceanMask": [archive]}, tmp_path / "local")
-
-        assert local == {"LandOceanMask": [tmp_path / "local" / "LandOceanMask" / grid_name]}
-        assert local["LandOceanMask"][0].read_bytes() == grid_bytes
 
     def test_archive_among_other_granules_raises(self, tmp_path, igbp_tile):
         tile_name, tile_bytes = igbp_tile
@@ -552,7 +537,7 @@ class TestRunAlgorithm:
         with xr.open_dataset(input_file) as l1b:
             times = l1b["radiometer_time"].values
         # CF-CAM covers only some footprints, listed out of time order, and writes one as fill.
-        cf_cam_file = cf_cam_file_factory(times[[5, 1, 2]], np.array([50.0, 10.0, np.nan]))
+        cf_cam_file = cf_cam_file_factory(times[[5, 1, 2]], np.array([0.5, 0.25, np.nan]))
         manifest_path = ancillary_manifest(CAM, input_file, cf_cam_file)
 
         output_manifest = Manifest.from_file(run_algorithm(manifest_path))
@@ -560,7 +545,7 @@ class TestRunAlgorithm:
         with xr.open_dataset(Path(str(output_manifest.files[0]))) as written:
             cloud_fraction = written["Cloud_Fraction_Camera"].values
         expected = np.full(8, np.nan, dtype=np.float32)
-        expected[[1, 5]] = [10.0, 50.0]
+        expected[[1, 5]] = [25.0, 50.0]
         np.testing.assert_array_equal(cloud_fraction, expected)
 
     @pytest.mark.usefixtures("fake_aggregation", "dropbox")
@@ -571,7 +556,7 @@ class TestRunAlgorithm:
         with xr.open_dataset(input_file) as l1b:
             times = l1b["radiometer_time"].values
         # CF-CAM has a value at the first footprint, which the L1B read drops for its non-finite geolocation.
-        cf_cam_file = cf_cam_file_factory(times[[0, 3]], np.array([70.0, 30.0]))
+        cf_cam_file = cf_cam_file_factory(times[[0, 3]], np.array([0.75, 0.25]))
         manifest_path = ancillary_manifest(CAM, input_file, cf_cam_file)
 
         output_manifest = Manifest.from_file(run_algorithm(manifest_path))
@@ -579,7 +564,7 @@ class TestRunAlgorithm:
         with xr.open_dataset(Path(str(output_manifest.files[0]))) as written:
             cloud_fraction = written["Cloud_Fraction_Camera"].values
         expected = np.full(6, np.nan, dtype=np.float32)
-        expected[1] = 30.0
+        expected[1] = 25.0
         np.testing.assert_array_equal(cloud_fraction, expected)
 
     @pytest.mark.usefixtures("fake_aggregation", "dropbox")
@@ -620,7 +605,7 @@ _WINDOWED_READERS = [
 class TestCheckAncillaryGranuleDates:
     """A granule dated more than its reader's window from the input's footprint times is rejected before aggregation.
 
-    The real NISE granule covers 2026-06-10 (00:00 to 00:00 the next day), and the NISE reader, which reads one
+    The real NISE granule covers 2026-06-11 (00:00 to 00:00 the next day), and the NISE reader, which reads one
     granule per day, accepts only a granule overlapping the footprint times.
     """
 
@@ -645,16 +630,16 @@ class TestCheckAncillaryGranuleDates:
         assert ReaderRegistry.get(reader_key).GRANULE_DATE_WINDOW == np.timedelta64(0, "D")
 
     def test_same_day_granule_passes(self, nise):
-        """The NISE granule of 2026-06-10 is accepted for footprints on 2026-06-10."""
-        check_ancillary_granule_dates(nise, self._day("2026-06-10"))
+        """The NISE granule of 2026-06-11 is accepted for footprints on 2026-06-11."""
+        check_ancillary_granule_dates(nise, self._day("2026-06-11"))
 
-    @pytest.mark.parametrize("date", ["2026-06-08", "2026-06-09", "2026-06-11", "2026-06-12"])
+    @pytest.mark.parametrize("date", ["2026-06-09", "2026-06-10", "2026-06-12", "2026-06-13"])
     def test_granule_of_another_day_raises(self, nise, fmatch_real_ancillary_granules, date):
-        """The NISE granule of 2026-06-10 is rejected for footprints on an adjacent day or farther away."""
+        """The NISE granule of 2026-06-11 is rejected for footprints on an adjacent day or farther away."""
         with pytest.raises(FmatchInputError, match="outside their reader's window") as excinfo:
             check_ancillary_granule_dates(nise, self._day(date))
         message = str(excinfo.value)
-        assert f"NISE: {fmatch_real_ancillary_granules['NISE'].name} covers 2026-06-10T00:00:00Z" in message
+        assert f"NISE: {fmatch_real_ancillary_granules['NISE'].name} covers 2026-06-11T00:00:00Z" in message
         assert f"footprint times, {date}T03:00:00Z to {date}T21:00:00Z" in message
 
     @pytest.mark.parametrize("reader_key", _WINDOWED_READERS)
@@ -687,19 +672,20 @@ class TestCheckAncillaryGranuleDates:
     def test_message_names_every_granule_outside_its_window(self, fmatch_real_ancillary_granules):
         granules = {key: [fmatch_real_ancillary_granules[key]] for key in ("NISE", "CERES_SSF", "VIIRS_AOD")}
 
-        # The NISE granule (2026-06-10) covers the footprints; CERES_SSF (2023-01-01) and VIIRS_AOD (2026-09-27) do not.
+        # At 2026-06-12T00:30 the CERES_SSF granule (2026-06-11, 00 UTC hour) is within its one-day window; the NISE and
+        # VIIRS_AOD granules, each covering 2026-06-11, are not within their zero-day windows.
         with pytest.raises(FmatchInputError, match="^2 ancillary granule") as excinfo:
-            check_ancillary_granule_dates(granules, self._day("2026-06-10"))
+            check_ancillary_granule_dates(granules, np.array(["2026-06-12T00:30:00"], dtype="datetime64[ns]"))
         message = str(excinfo.value)
-        assert f"CERES_SSF: {fmatch_real_ancillary_granules['CERES_SSF'].name}" in message
+        assert f"NISE: {fmatch_real_ancillary_granules['NISE'].name}" in message
         assert f"VIIRS_AOD: {fmatch_real_ancillary_granules['VIIRS_AOD'].name}" in message
         assert "(window 0 hours either side)" in message
-        assert "NISE:" not in message
+        assert "CERES_SSF:" not in message
         assert "List in the input manifest's files, instead of these, granules that overlap" in message
 
     @pytest.mark.parametrize("date", ["2010-01-01", "2026-06-11", "2040-12-31"])
     def test_igbp_granule_of_any_year_passes(self, fmatch_real_ancillary_granules, date):
-        """IGBP's annual map (here 2024) is applied to later dates, so its date is never checked."""
+        """IGBP's annual map (here 2025) is applied to later dates, so its date is never checked."""
         check_ancillary_granule_dates({"IGBP": [fmatch_real_ancillary_granules["IGBP"]]}, self._day(date))
 
     def test_reader_without_a_window_is_not_read(self, tmp_path):
@@ -722,14 +708,14 @@ class TestCheckAncillaryGranuleDates:
         """
         check_ancillary_granule_dates(nise, footprint_time)
         with pytest.raises(FmatchInputError, match="outside their reader's window"):
-            check_ancillary_granule_dates(nise, np.concatenate([footprint_time, self._day("2026-06-12")]))
+            check_ancillary_granule_dates(nise, np.concatenate([footprint_time, self._day("2026-06-13")]))
 
     def test_nat_footprint_times_are_ignored(self, nise):
-        times = np.concatenate([self._day("2026-06-10"), np.array(["NaT"], dtype="datetime64[ns]")])
+        times = np.concatenate([self._day("2026-06-11"), np.array(["NaT"], dtype="datetime64[ns]")])
         check_ancillary_granule_dates(nise, times)
 
         with pytest.raises(FmatchInputError, match="NISE"):
-            check_ancillary_granule_dates(nise, np.concatenate([self._day("2026-06-12"), times[-1:]]))
+            check_ancillary_granule_dates(nise, np.concatenate([self._day("2026-06-13"), times[-1:]]))
 
     def test_unreadable_granule_metadata_raises(self, tmp_path):
         granule = tmp_path / "AERDB_D3_no_coverage.nc"
@@ -804,18 +790,18 @@ class TestLiberaInputsFromS3:
 
     def test_cf_cam_input_reads_from_s3(self, cf_cam_file_factory, create_mock_bucket, write_file_to_s3):
         times = np.datetime64("2026-06-11T00:00:00", "ns") + np.arange(3) * np.timedelta64(10, "ms")
-        cf_cam_file = cf_cam_file_factory(times, np.array([0.0, 10.0, 20.0]))
+        cf_cam_file = cf_cam_file_factory(times, np.array([0.0, 0.25, 0.5]))
         bucket = create_mock_bucket()
         s3_cf_cam = write_file_to_s3(cf_cam_file, S3Path(f"s3://{bucket.name}/cf/{cf_cam_file.name}"))
 
         cloud_fraction = load_cf_cam_cloud_fraction([s3_cf_cam])
 
         np.testing.assert_array_equal(cloud_fraction.radiometer_time, times)
-        np.testing.assert_array_equal(cloud_fraction.cloud_fraction, [0.0, 10.0, 20.0])
+        np.testing.assert_array_equal(cloud_fraction.cloud_fraction, [0.0, 25.0, 50.0])
 
 
 class TestLoadCfCamCloudFraction:
-    """CF-CAM is read once per run, sorted by radiometer time, and must carry Cloud_Fraction."""
+    """CF-CAM is read once per run, sorted by radiometer time, and must carry cam_cloud_fraction with its units."""
 
     TIMES = np.datetime64("2026-06-11T00:00:00", "ns") + np.arange(6) * np.timedelta64(10, "ms")
 
@@ -824,22 +810,38 @@ class TestLoadCfCamCloudFraction:
             load_cf_cam_cloud_fraction([])
 
     def test_file_without_cloud_fraction_raises(self, cf_cam_file_factory):
-        cf_cam_file = cf_cam_file_factory(self.TIMES, cloud_fraction_variable="cam_cloud_fraction")
+        cf_cam_file = cf_cam_file_factory(self.TIMES, cloud_fraction_variable="Cloud_Fraction")
 
-        with pytest.raises(FmatchInputError, match="no Cloud_Fraction variable"):
+        with pytest.raises(FmatchInputError, match="no cam_cloud_fraction variable"):
+            load_cf_cam_cloud_fraction([cf_cam_file])
+
+    def test_fraction_is_converted_to_percent(self, cf_cam_file_factory):
+        fraction = np.array([0.0, 0.25, 0.5, 0.75, 1.0, np.nan], dtype=np.float32)
+        cf_cam_file = cf_cam_file_factory(self.TIMES, fraction, units="1")
+
+        values = load_cf_cam_cloud_fraction([cf_cam_file]).cloud_fraction
+
+        np.testing.assert_array_equal(values, np.array([0.0, 25.0, 50.0, 75.0, 100.0, np.nan], dtype=np.float32))
+        assert values.dtype == np.float32
+
+    @pytest.mark.parametrize("units", [None, "percent", "fraction", "%"])
+    def test_missing_or_unknown_units_raise(self, cf_cam_file_factory, units):
+        cf_cam_file = cf_cam_file_factory(self.TIMES, units=units)
+
+        with pytest.raises(FmatchInputError, match=rf"states units {units!r} for cam_cloud_fraction"):
             load_cf_cam_cloud_fraction([cf_cam_file])
 
     def test_files_are_combined_in_time_order_with_fill_as_nan(self, tmp_path, cf_cam_file_factory):
         (tmp_path / "a").mkdir()
         (tmp_path / "b").mkdir()
-        late = cf_cam_file_factory(self.TIMES[3:], np.array([30.0, np.nan, 50.0]), directory=tmp_path / "a")
-        early = cf_cam_file_factory(self.TIMES[:3], np.array([0.0, 10.0, 20.0]), directory=tmp_path / "b")
+        late = cf_cam_file_factory(self.TIMES[3:], np.array([0.375, np.nan, 0.625]), directory=tmp_path / "a")
+        early = cf_cam_file_factory(self.TIMES[:3], np.array([0.0, 0.125, 0.25]), directory=tmp_path / "b")
 
         cloud_fraction = load_cf_cam_cloud_fraction([late, early])
 
         np.testing.assert_array_equal(cloud_fraction.radiometer_time, self.TIMES)
         np.testing.assert_array_equal(
-            cloud_fraction.cloud_fraction, np.array([0.0, 10.0, 20.0, 30.0, np.nan, 50.0], dtype=np.float32)
+            cloud_fraction.cloud_fraction, np.array([0.0, 12.5, 25.0, 37.5, np.nan, 62.5], dtype=np.float32)
         )
         assert cloud_fraction.file_names == (late.name, early.name)
 
@@ -926,12 +928,9 @@ class TestRealCfCamFile:
         return fmatch_real_data_path / REAL_CF_CAM_FILE
 
     @pytest.fixture
-    def renamed_cf_cam(self, real_cf_cam, tmp_path) -> Path:
-        """A copy of the real granule with ``cam_cloud_fraction`` renamed ``Cloud_Fraction`` and nothing else changed."""
-        copy = Path(shutil.copy(real_cf_cam, tmp_path / real_cf_cam.name))
-        with netCDF4.Dataset(copy, "a") as dataset:
-            dataset.renameVariable("cam_cloud_fraction", "Cloud_Fraction")
-        return copy
+    def writable_cf_cam(self, real_cf_cam, tmp_path) -> Path:
+        """A copy of the real granule a test can change."""
+        return Path(shutil.copy(real_cf_cam, tmp_path / real_cf_cam.name))
 
     @staticmethod
     def _raw(path: Path, name: str) -> np.ndarray:
@@ -940,33 +939,33 @@ class TestRealCfCamFile:
             dataset.set_auto_maskandscale(False)
             return dataset[name][:]
 
-    def test_granule_naming_its_cloud_fraction_cam_cloud_fraction_is_rejected(self, real_cf_cam):
-        with pytest.raises(FmatchInputError, match="no Cloud_Fraction variable"):
-            load_cf_cam_cloud_fraction([real_cf_cam])
+    def test_times_decode_and_the_fraction_reads_as_percent(self, real_cf_cam):
+        stored = self._raw(real_cf_cam, "radiometer_time")
 
-    def test_times_decode_from_nanoseconds_since_the_ccsds_epoch(self, renamed_cf_cam):
-        stored = self._raw(renamed_cf_cam, "radiometer_time")
-
-        cloud_fraction = load_cf_cam_cloud_fraction([renamed_cf_cam])
+        cloud_fraction = load_cf_cam_cloud_fraction([real_cf_cam])
 
         expected = np.datetime64("1958-01-01T00:00:00", "ns") + stored.astype("timedelta64[ns]")
         np.testing.assert_array_equal(cloud_fraction.radiometer_time, expected)
-        np.testing.assert_array_equal(cloud_fraction.cloud_fraction, self._raw(renamed_cf_cam, "Cloud_Fraction"))
+        # The granule states units "1", a fraction.
+        np.testing.assert_array_equal(
+            cloud_fraction.cloud_fraction, self._raw(real_cf_cam, "cam_cloud_fraction") * np.float32(100.0)
+        )
         assert cloud_fraction.cloud_fraction.dtype == np.float32
 
-    def test_fill_value_reads_as_nan(self, renamed_cf_cam):
+    def test_fill_value_reads_as_nan(self, writable_cf_cam):
         fill = np.float32(-999.0)
-        with netCDF4.Dataset(renamed_cf_cam, "a") as dataset:
-            assert dataset["Cloud_Fraction"].getncattr("_FillValue") == fill
-            dataset["Cloud_Fraction"][2] = fill
+        with netCDF4.Dataset(writable_cf_cam, "a") as dataset:
+            dataset.set_auto_maskandscale(False)
+            assert dataset["cam_cloud_fraction"].getncattr("_FillValue") == fill
+            dataset["cam_cloud_fraction"][2] = fill
 
-        values = load_cf_cam_cloud_fraction([renamed_cf_cam]).cloud_fraction
+        values = load_cf_cam_cloud_fraction([writable_cf_cam]).cloud_fraction
 
         assert np.isnan(values[2])
         assert np.isfinite(np.delete(values, 2)).all()
 
-    def test_rows_match_footprints_by_exact_time(self, renamed_cf_cam):
-        cloud_fraction = load_cf_cam_cloud_fraction([renamed_cf_cam])
+    def test_rows_match_footprints_by_exact_time(self, real_cf_cam):
+        cloud_fraction = load_cf_cam_cloud_fraction([real_cf_cam])
         cf_times = cloud_fraction.radiometer_time
         # L1B footprints at every CF-CAM time plus one 5 ms later, which CF-CAM does not cover.
         footprint_time = np.sort(np.concatenate([cf_times, cf_times + np.timedelta64(5, "ms")]))
@@ -977,8 +976,8 @@ class TestRealCfCamFile:
         np.testing.assert_array_equal(values[covered], cloud_fraction.cloud_fraction)
         assert np.isnan(values[~covered]).all()
 
-    def test_row_with_no_footprint_at_its_time_raises(self, renamed_cf_cam):
-        cloud_fraction = load_cf_cam_cloud_fraction([renamed_cf_cam])
+    def test_row_with_no_footprint_at_its_time_raises(self, real_cf_cam):
+        cloud_fraction = load_cf_cam_cloud_fraction([real_cf_cam])
 
         granule_time = np.delete(cloud_fraction.radiometer_time, 6)
 

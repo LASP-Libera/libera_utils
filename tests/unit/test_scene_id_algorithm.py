@@ -1,36 +1,35 @@
 """Unit tests for SCENE-ID runner helper logic in ``libera_utils.scene_identification.scene_id_algorithm``.
 
 These are pure-logic tests that need no real data or product write — e.g. the manifest input-selection rules in
-:func:`collect_input_files` and the ``LIBERA_SCENE_ID_VARIANT`` dispatch in :func:`resolve_runner_config_from_env`.
+:func:`collect_input_files` and the ``processing_step_id`` dispatch in :func:`resolve_runner_config`.
 The full manifest-in / product-out behavior is covered by the integration tests in ``tests/integration/test_scene_id.py``.
 """
 
-from datetime import UTC, datetime
-
+import numpy as np
 import pytest
+import xarray as xr
 
-from libera_utils.constants import DataProductIdentifier
-from libera_utils.io.filenaming import LiberaDataProductFilename
-from libera_utils.io.manifest import Manifest, ManifestType
+from libera_utils.constants import DataProductIdentifier, ProcessingStepIdentifier
+from libera_utils.io.manifest import (
+    PROCESSING_STEP_ID_CONFIGURATION_KEY,
+    Manifest,
+    ManifestType,
+    ProcessingStepIdMismatchError,
+)
+from libera_utils.io.product_definition import LiberaDataProductDefinition
 from libera_utils.scene_identification.scene_id_algorithm import (
     RUNNER_CONFIGS,
-    SCENE_ID_VARIANT_ENV,
+    _fill_missing_integer_values,
     collect_input_files,
-    resolve_runner_config_from_env,
+    resolve_runner_config,
 )
+from tests.plugins.manifest_fixtures import libera_product_filename
 
-# A CERES SSF filename: not a Libera product name, so it stands in for the placeholder-mode input.
+CAM = ProcessingStepIdentifier.aux_scene_id_cam
+IMAGER = ProcessingStepIdentifier.aux_scene_id_imager
+
+# A CERES SSF filename: not a Libera product name, so selecting SCENE-ID inputs from it raises.
 SSF_INPUT_NAME = "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_101103.2023010100.nc"
-
-
-def _libera_product_name(product_id: DataProductIdentifier) -> str:
-    """Build a valid Libera data-product filename string for the given product id."""
-    return LiberaDataProductFilename.from_filename_parts(
-        product_name=product_id,
-        version="V1-0-0",
-        utc_start=datetime(2023, 1, 1, tzinfo=UTC),
-        utc_end=datetime(2023, 1, 1, 23, 59, 59, tzinfo=UTC),
-    ).path.name
 
 
 class TestCollectInputFiles:
@@ -43,50 +42,127 @@ class TestCollectInputFiles:
         # collect_input_files selects purely by filename, so the listed files need not exist
         return Manifest(manifest_type=ManifestType.INPUT, files=[f"{self._INPUT_DIR}/{name}" for name in filenames])
 
-    def test_product_mode_keeps_only_matching_product(self):
-        """In Libera-product mode only files with the configured product id are kept."""
-        wanted = _libera_product_name(DataProductIdentifier.aux_fmatch_cam_camtime)
-        other = _libera_product_name(DataProductIdentifier.l1b_rad)
-        manifest = self._manifest(wanted, other, SSF_INPUT_NAME)
+    # Built once: a Libera filename carries its creation time as the revision, so a second call names another file.
+    _CAM_CAMTIME = libera_product_filename(DataProductIdentifier.aux_fmatch_cam_camtime)
+    _CAM = libera_product_filename(DataProductIdentifier.aux_fmatch_cam)
+    _IMAGER = libera_product_filename(DataProductIdentifier.aux_fmatch_imager)
+    _IMAGER_CAMTIME = libera_product_filename(DataProductIdentifier.aux_fmatch_imager_camtime)
+    _OTHER = libera_product_filename(DataProductIdentifier.l1b_rad)
 
-        selected = collect_input_files(manifest, DataProductIdentifier.aux_fmatch_cam_camtime)
+    @pytest.mark.parametrize(
+        ("product_id", "filenames", "expected"),
+        [
+            pytest.param(
+                DataProductIdentifier.aux_fmatch_cam_camtime,
+                [_CAM_CAMTIME, _OTHER],
+                [_CAM_CAMTIME],
+                id="mixed",
+            ),
+            pytest.param(DataProductIdentifier.aux_fmatch_cam, [_OTHER, _CAM], [_CAM], id="cam-mixed"),
+            pytest.param(
+                DataProductIdentifier.aux_fmatch_imager_camtime,
+                [_IMAGER_CAMTIME, _IMAGER],
+                [_IMAGER_CAMTIME],
+                id="imager-camtime-mixed",
+            ),
+            pytest.param(DataProductIdentifier.aux_fmatch_cam_camtime, [_OTHER], [], id="another-libera-product-only"),
+        ],
+    )
+    def test_keeps_only_matching_product(self, product_id, filenames, expected):
+        """Only files with the configured product id are kept; files of other Libera products are skipped."""
+        manifest = self._manifest(*filenames)
 
-        assert selected == [f"{self._INPUT_DIR}/{wanted}"]
+        selected = collect_input_files(manifest, product_id)
 
-    def test_placeholder_mode_keeps_only_non_libera_files(self):
-        """In placeholder mode the CERES SSF input is kept, though it parses as an ancillary filename."""
-        libera_product = _libera_product_name(DataProductIdentifier.l1b_rad)
-        manifest = self._manifest(libera_product, SSF_INPUT_NAME)
+        assert selected == [f"{self._INPUT_DIR}/{name}" for name in expected]
 
-        selected = collect_input_files(manifest, None)
+    @pytest.mark.parametrize("unparsable", [SSF_INPUT_NAME, "not_a_libera_file.txt"])
+    def test_unparsable_name_raises(self, unparsable):
+        """A manifest file whose name is not a Libera product filename raises, naming the file.
 
-        assert selected == [f"{self._INPUT_DIR}/{SSF_INPUT_NAME}"]
+        Skipping it would drop a misnamed input from the run and report only that no input was found.
+        """
+        manifest = self._manifest(self._CAM, unparsable)
+
+        with pytest.raises(ValueError, match=f"{unparsable} does not parse as a Libera data product filename"):
+            collect_input_files(manifest, DataProductIdentifier.aux_fmatch_cam)
 
 
-class TestRunnerDispatch:
-    """LIBERA_SCENE_ID_VARIANT selects the SCENE-ID runner config that the CLI handler runs."""
+def _manifest_naming(step: str | None) -> Manifest:
+    """An input manifest whose configuration names ``step``, or names no step when ``step`` is ``None``."""
+    configuration = {} if step is None else {PROCESSING_STEP_ID_CONFIGURATION_KEY: str(step)}
+    return Manifest(manifest_type=ManifestType.INPUT, configuration=configuration)
 
-    @pytest.mark.parametrize("variant", sorted(RUNNER_CONFIGS))
-    def test_variant_selects_its_config(self, monkeypatch, variant):
-        """Each registry key in the environment variable selects that registry entry."""
-        monkeypatch.setenv(SCENE_ID_VARIANT_ENV, variant)
 
-        assert resolve_runner_config_from_env() is RUNNER_CONFIGS[variant]
+class TestResolveRunnerConfig:
+    """The input manifest's configuration, or the command line, names the processing step whose config runs."""
 
-    @pytest.mark.parametrize("value", [None, "", "  "])
-    def test_unset_variant_raises(self, monkeypatch, value):
-        """A missing or blank variable is an error rather than a silent default variant."""
-        if value is None:
-            monkeypatch.delenv(SCENE_ID_VARIANT_ENV, raising=False)
-        else:
-            monkeypatch.setenv(SCENE_ID_VARIANT_ENV, value)
+    @pytest.mark.parametrize("step", list(RUNNER_CONFIGS))
+    def test_manifest_step_selects_its_config(self, step):
+        assert resolve_runner_config(_manifest_naming(step)) is RUNNER_CONFIGS[step]
 
-        with pytest.raises(ValueError, match="is not set"):
-            resolve_runner_config_from_env()
+    @pytest.mark.parametrize("step", [IMAGER, str(IMAGER)])
+    def test_command_line_step_selects_its_config(self, step):
+        assert resolve_runner_config(_manifest_naming(None), step) is RUNNER_CONFIGS[IMAGER]
 
-    def test_unknown_variant_raises(self, monkeypatch):
-        """A value naming no registry entry is rejected, listing the valid variants."""
-        monkeypatch.setenv(SCENE_ID_VARIANT_ENV, "imager")
+    def test_matching_steps_select_the_config(self):
+        assert resolve_runner_config(_manifest_naming(CAM), str(CAM)) is RUNNER_CONFIGS[CAM]
 
-        with pytest.raises(ValueError, match="'imager' is not a SCENE-ID variant"):
-            resolve_runner_config_from_env()
+    def test_different_steps_raise(self):
+        with pytest.raises(ProcessingStepIdMismatchError, match="aux-scene-id-cam.*aux-scene-id-imager"):
+            resolve_runner_config(_manifest_naming(CAM), IMAGER)
+
+    def test_no_step_raises(self):
+        """A manifest naming no step is an error rather than a silent default variant."""
+        with pytest.raises(ValueError, match="No SCENE-ID processing step was given"):
+            resolve_runner_config(_manifest_naming(None))
+
+    @pytest.mark.parametrize("value", [str(ProcessingStepIdentifier.aux_fmatch_cam), "cam"])
+    def test_step_that_is_not_scene_id_raises(self, value):
+        """A step naming no registry entry, including an old variant name, is rejected."""
+        with pytest.raises(ValueError, match="is not a SCENE-ID processing step"):
+            resolve_runner_config(_manifest_naming(value))
+
+
+class TestFillMissingIntegerValues:
+    """_fill_missing_integer_values writes a variable's declared _FillValue into its NaN cells, and refuses a variable
+    that declares none or one its dtype cannot hold."""
+
+    @staticmethod
+    def _definition(surface_type_dtype: str, fill_value: int | None = -1) -> LiberaDataProductDefinition:
+        """The shipped SCENE-ID-IMAGER definition, with Surface_Type declared as ``surface_type_dtype`` and
+        ``_FillValue`` ``fill_value`` (none when ``None``)."""
+        definition = LiberaDataProductDefinition.from_yaml(RUNNER_CONFIGS[IMAGER].product_definition_path)
+        surface_type = definition.variables["Surface_Type"]
+        attributes = {k: v for k, v in surface_type.attributes.items() if k != "_FillValue"}
+        if fill_value is not None:
+            attributes["_FillValue"] = fill_value
+        surface_type = surface_type.model_copy(update={"dtype": surface_type_dtype, "attributes": attributes})
+        return definition.model_copy(update={"variables": {"Surface_Type": surface_type}})
+
+    def test_nan_becomes_the_declared_fill_in_the_declared_dtype(self):
+        dataset = xr.Dataset({"Surface_Type": ("RADIOMETER_TIME", np.array([2.0, np.nan], dtype=np.float32))})
+
+        filled = _fill_missing_integer_values(dataset, self._definition("int8", fill_value=-7))
+
+        assert filled["Surface_Type"].dtype == np.int8
+        np.testing.assert_array_equal(filled["Surface_Type"].values, [2, -7])
+
+    def test_missing_value_with_no_declared_fill_raises(self):
+        dataset = xr.Dataset({"Surface_Type": ("RADIOMETER_TIME", np.array([2.0, np.nan], dtype=np.float32))})
+
+        with pytest.raises(ValueError, match="Surface_Type has missing values but declares no _FillValue"):
+            _fill_missing_integer_values(dataset, self._definition("int8", fill_value=None))
+
+    def test_unsigned_dtype_with_a_missing_value_raises(self):
+        dataset = xr.Dataset({"Surface_Type": ("RADIOMETER_TIME", np.array([2.0, np.nan], dtype=np.float32))})
+
+        with pytest.raises(ValueError, match="Surface_Type declares _FillValue -1.*signed integer dtype"):
+            _fill_missing_integer_values(dataset, self._definition("uint8"))
+
+    def test_no_missing_value_needs_no_fill(self):
+        dataset = xr.Dataset({"Surface_Type": ("RADIOMETER_TIME", np.array([2.0, 3.0], dtype=np.float32))})
+
+        filled = _fill_missing_integer_values(dataset, self._definition("uint8", fill_value=None))
+
+        np.testing.assert_array_equal(filled["Surface_Type"].values, [2, 3])

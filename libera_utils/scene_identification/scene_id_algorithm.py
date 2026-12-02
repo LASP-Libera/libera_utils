@@ -1,21 +1,24 @@
 """SCENE-ID algorithm runners for the Libera radiometer.
 
-This module is the single home for every SCENE-ID runner. The radiometer-timescale (``SCENE-ID-CAM``) and
-camera-timescale (``SCENE-ID-CAM-CAMTIME``) products are structurally identical: read an input manifest, keep the
-input files of a particular product, run scene identification on each footprint, write the resulting SCENE-ID
-product, and emit an output manifest. They differ only by a handful of parameters:
+This module is the single home for every SCENE-ID runner. The radiometer-timescale
+(``SCENE-ID-CAM``, ``SCENE-ID-IMAGER``) and camera-timescale
+(``SCENE-ID-CAM-CAMTIME``, ``SCENE-ID-IMAGER-CAMTIME``) products are structurally identical: read an input
+manifest, keep the FMATCH input files of a particular product, run scene identification on each footprint, write
+the resulting SCENE-ID product, and emit an output manifest. They differ only by a handful of parameters:
 
-* which product id counts as an input (``FMATCH-CAM-CAMTIME``, or ``None`` for the CERES SSF placeholder CAM uses),
+* which FMATCH product id counts as an input (``FMATCH-CAM`` vs ``FMATCH-CAM-CAMTIME`` etc.),
 * which :class:`~libera_utils.scene_identification.scene_id.FootprintData` factory reads it,
 * which product-definition YAML / time variable the output is written against,
 * which scene classifications are run, and
 * logging labels.
 
 :func:`run_algorithm` is parameterized by a small :class:`SceneIdRunnerConfig`. The concrete runners are just
-the :data:`SceneIdRunnerConfig` values collected in ``RUNNER_CONFIGS``, keyed by variant name (``"cam"``,
-``"cam-camtime"``). Every variant runs from the one ``libera-utils scene-id <manifest>`` command, and so from one
-container image: :func:`scene_id_cli_handler` selects the config named by the ``LIBERA_SCENE_ID_VARIANT`` environment
-variable, which each processing step sets.
+the four :data:`SceneIdRunnerConfig` values collected in ``RUNNER_CONFIGS``, keyed by the ``ProcessingStepIdentifier``
+that writes each product (``aux-scene-id-cam``, ``aux-scene-id-cam-camtime``, ``aux-scene-id-imager``,
+``aux-scene-id-imager-camtime``). Every variant runs from the one ``libera-utils scene-id <manifest>`` command, and so
+from one container image: the input manifest's ``configuration["processing_step_id"]``, or the
+``--processing_step_id`` option, names the step to run, as for FMATCH. A new SCENE-ID variant is one config plus one
+registry entry, no new module.
 """
 
 import argparse
@@ -27,17 +30,24 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
+import xarray as xr
 from cloudpathlib import AnyPath, S3Path
 
 from libera_utils import Manifest
 from libera_utils.config import config
-from libera_utils.constants import DataProductIdentifier
+from libera_utils.constants import DataProductIdentifier, ProcessingStepIdentifier
 from libera_utils.io.filenaming import LiberaDataProductFilename
-from libera_utils.io.netcdf import write_libera_data_product
+from libera_utils.io.manifest import resolve_processing_step_id
+from libera_utils.io.netcdf import fill_in_dtype, write_libera_data_product
 from libera_utils.io.product_definition import ALGORITHM_VERSION_ATTRIBUTE, LiberaDataProductDefinition
 from libera_utils.logutil import configure_task_logging
 from libera_utils.scene_identification import FootprintData
-from libera_utils.scene_identification.scene_id import standard_scene_definitions
+from libera_utils.scene_identification.scene_definitions import SCENE_ID_INTEGER_FILL_VALUE
+from libera_utils.scene_identification.scene_id import (
+    CAMERA_TIME_VARIABLE,
+    RADIOMETER_TIME_DIMENSION,
+    standard_scene_definitions,
+)
 from libera_utils.version import version
 
 logger = logging.getLogger(__name__)
@@ -49,30 +59,23 @@ class SceneIdRunnerConfig:
 
     Attributes
     ----------
-    input_product_id : DataProductIdentifier or None
-        The Libera product id that counts as an input for this runner (e.g. ``aux_fmatch_cam_camtime``). Files with
-        any other product id (or unparsable names) are skipped. Pass ``None`` for the placeholder mode used by
-        SCENE-ID-CAM today, where the input is a raw CERES SSF file that is *not* a Libera product: in that mode the
-        runner keeps exactly the manifest files that do **not** parse as a Libera product filename. See
-        :func:`collect_input_files`.
-    output_product_id : DataProductIdentifier
-        The SCENE-ID product this runner emits. Used only for documentation/logging; the written filename's product id
-        is driven by the product definition's ``ProductID`` attribute.
-    reader : Callable[[Path], FootprintData]
-        The :class:`~libera_utils.scene_identification.scene_id.FootprintData` factory that reads one input file (e.g. ``FootprintData.from_ceres_ssf`` or
+    input_product_id : DataProductIdentifier
+        The Libera product id that counts as an input for this runner (e.g. ``aux_fmatch_cam`` or
+        ``aux_fmatch_cam_camtime``). Files of any other Libera product are skipped. See :func:`collect_input_files`.
+    reader : Callable[[str | Path | S3Path], FootprintData]
+        The :class:`~libera_utils.scene_identification.scene_id.FootprintData` factory that reads one input file (e.g. ``FootprintData.from_fmatch_cam`` or
         ``FootprintData.from_fmatch_cam_camtime``).
     product_definition_path : Path
         Path to the SCENE-ID product-definition YAML the output is validated/written against.
     time_variable : str
         Name of the datetime64 coordinate variable in the written product (``RADIOMETER_TIME`` or ``CAMERA_TIME``).
     scene_types : list[str]
-        Scene classification types to run (CAM runs ``["erbe", "unfiltering"]``).
+        Scene classification types to run (e.g. SCENE-ID-CAM runs ``["erbe", "unfiltering"]``).
     log_prefix : str
         Short label used in task-log filenames (e.g. ``scene_id_cam`` / ``scene_id_cam_camtime``).
     """
 
-    input_product_id: DataProductIdentifier | None
-    output_product_id: DataProductIdentifier
+    input_product_id: DataProductIdentifier
     reader: Callable[[str | Path | S3Path], FootprintData]
     product_definition_path: Path
     time_variable: str
@@ -83,80 +86,109 @@ class SceneIdRunnerConfig:
 # --- Per-variant runner configs ------------------------------------------------------------------------------------
 #
 # Each config below is a complete SCENE-ID runner. The comment on each records the domain rationale for its parameter
-# choices; the shared engine (run_algorithm and friends) is otherwise identical across every runner.
+# choices; the shared engine (run_algorithm and friends) is otherwise identical across every config in RUNNER_CONFIGS.
 
-# SCENE-ID-CAM (radiometer timescale): the lowest-latency (camera / near-real-time) product. The operational input is
-# FMATCH-CAM, but that reader is not implemented yet (the FMATCH step is a separate milestone), so this runner
-# currently reads placeholder CERES SSF files via from_ceres_ssf. CERES SSF files are NOT Libera products, so
-# input_product_id is None to select the "keep non-Libera-product files" input-collection mode in collect_input_files.
-# Runs ERBE and unfiltering (both keyed off Surface_Type and Cloud_Fraction) but not TRMM, whose variables are absent.
-# TODO[LIBSDC-794]: switch reader to FootprintData.from_fmatch_cam and input_product_id to aux_fmatch_cam once the
-# FMATCH-CAM product format is available.
+# SCENE-ID-CAM (radiometer timescale): the lowest-latency (camera / near-real-time) product. Input is FMATCH-CAM
+# (one footprint per RADIOMETER_TIME carrying the Libera-camera-derived cloud fraction). Runs ERBE and unfiltering
+# (both keyed off Surface_Type and Cloud_Fraction) but not TRMM, whose classification variables are unavailable.
 CAM_CONFIG = SceneIdRunnerConfig(
-    input_product_id=None,
-    output_product_id=DataProductIdentifier.aux_scene_id_cam,
-    reader=FootprintData.from_ceres_ssf,
+    input_product_id=DataProductIdentifier.aux_fmatch_cam,
+    reader=FootprintData.from_fmatch_cam,
     product_definition_path=Path(config.get("SCENE_ID_CAM_PRODUCT_DEFINITION")),
-    time_variable="RADIOMETER_TIME",
+    time_variable=RADIOMETER_TIME_DIMENSION,
     scene_types=["erbe", "unfiltering"],
     log_prefix="scene_id_cam",
 )
 
-# SCENE-ID-CAM-CAMTIME (camera timescale): reads FMATCH-CAM-CAMTIME on the 2-D (CAMERA_TIME, PSEUDOFOOTPRINT) grid.
-# Beyond the CAM classifications it carries the FMATCH footprint *identifier* variables (inclusive camera pixel-block
-# bounds, PSF bounding box, boresight geolocation) straight through from the input via from_fmatch_cam_camtime and
-# scene_id_cam_camtime.yml, so a classified scene traces back to the exact camera pixels and ground footprint.
+# SCENE-ID-CAM-CAMTIME (camera timescale): reads FMATCH-CAM-CAMTIME on the 2-D (CAMERA_TIME, PSEUDOFOOTPRINT) grid
+# and runs ERBE only; unfiltering runs on the radiometer timescale. It carries FMATCH's footprint identifiers (camera
+# pixel-block bounds, PSF bounding box, geolocation) through unchanged.
 CAM_CAMTIME_CONFIG = SceneIdRunnerConfig(
     input_product_id=DataProductIdentifier.aux_fmatch_cam_camtime,
-    output_product_id=DataProductIdentifier.aux_scene_id_cam_camtime,
     reader=FootprintData.from_fmatch_cam_camtime,
     product_definition_path=Path(config.get("SCENE_ID_CAM_CAMTIME_PRODUCT_DEFINITION")),
-    time_variable="CAMERA_TIME",
-    scene_types=["erbe", "unfiltering"],
+    time_variable=CAMERA_TIME_VARIABLE,
+    scene_types=["erbe"],
     log_prefix="scene_id_cam_camtime",
 )
 
-# Registry of every SCENE-ID runner, keyed by the variant name the LIBERA_SCENE_ID_VARIANT environment variable
-# selects. Adding a variant is one config plus one entry.
-RUNNER_CONFIGS: dict[str, SceneIdRunnerConfig] = {
-    "cam": CAM_CONFIG,
-    "cam-camtime": CAM_CAMTIME_CONFIG,
+# SCENE-ID-IMAGER (radiometer timescale): input is FMATCH-IMAGER (one footprint per RADIOMETER_TIME carrying the
+# CERES SSF clear coverage for cloud fraction, the CLDPIX cloud optical depth and particle phase for TRMM, the
+# ERA5 winds for surface wind, and the IGBP surface type). Because those extra TRMM inputs are present it runs the
+# full TRMM classification in addition to ERBE and unfiltering. from_fmatch_imager raises a clear error if handed a
+# file lacking the CERES_SSF/CLDPIX variables (e.g. a FMATCH-CAM product).
+IMAGER_CONFIG = SceneIdRunnerConfig(
+    input_product_id=DataProductIdentifier.aux_fmatch_imager,
+    reader=FootprintData.from_fmatch_imager,
+    product_definition_path=Path(config.get("SCENE_ID_IMAGER_PRODUCT_DEFINITION")),
+    time_variable=RADIOMETER_TIME_DIMENSION,
+    scene_types=["erbe", "unfiltering", "trmm"],
+    log_prefix="scene_id_imager",
+)
+
+# SCENE-ID-IMAGER-CAMTIME (camera timescale): reads FMATCH-IMAGER-CAMTIME on the 2-D (CAMERA_TIME, PSEUDOFOOTPRINT)
+# grid and runs ERBE and TRMM; unfiltering runs on the radiometer timescale. Like SCENE-ID-CAM-CAMTIME it carries
+# FMATCH's footprint identifiers through unchanged.
+IMAGER_CAMTIME_CONFIG = SceneIdRunnerConfig(
+    input_product_id=DataProductIdentifier.aux_fmatch_imager_camtime,
+    reader=FootprintData.from_fmatch_imager_camtime,
+    product_definition_path=Path(config.get("SCENE_ID_IMAGER_CAMTIME_PRODUCT_DEFINITION")),
+    time_variable=CAMERA_TIME_VARIABLE,
+    scene_types=["erbe", "trmm"],
+    log_prefix="scene_id_imager_camtime",
+)
+
+# Registry of every SCENE-ID runner, keyed by the processing step that writes its product. The input manifest's
+# configuration["processing_step_id"] (or --processing_step_id) selects the entry. Adding a variant is one config plus
+# one entry.
+RUNNER_CONFIGS: dict[ProcessingStepIdentifier, SceneIdRunnerConfig] = {
+    ProcessingStepIdentifier.aux_scene_id_cam: CAM_CONFIG,
+    ProcessingStepIdentifier.aux_scene_id_cam_camtime: CAM_CAMTIME_CONFIG,
+    ProcessingStepIdentifier.aux_scene_id_imager: IMAGER_CONFIG,
+    ProcessingStepIdentifier.aux_scene_id_imager_camtime: IMAGER_CAMTIME_CONFIG,
 }
 
-# Environment variable naming the RUNNER_CONFIGS entry to run; set per processing step.
-SCENE_ID_VARIANT_ENV = "LIBERA_SCENE_ID_VARIANT"
 
+def resolve_runner_config(
+    manifest: Manifest, processing_step_id: str | ProcessingStepIdentifier | None = None
+) -> SceneIdRunnerConfig:
+    """Select the SCENE-ID runner config for the processing step a run is for.
 
-def resolve_runner_config_from_env() -> SceneIdRunnerConfig:
-    """Select the SCENE-ID runner config named by the ``LIBERA_SCENE_ID_VARIANT`` environment variable.
+    The step comes from the input manifest's ``configuration["processing_step_id"]``, from ``processing_step_id``
+    (the ``--processing_step_id`` command-line option), or from both when they agree; see
+    :func:`~libera_utils.io.manifest.resolve_processing_step_id`.
+
+    Parameters
+    ----------
+    manifest : Manifest
+        The run's input manifest.
+    processing_step_id : str | ProcessingStepIdentifier, optional
+        The processing step given outside the manifest, as a ``ProcessingStepIdentifier`` or its value (e.g.
+        ``"aux-scene-id-cam"``).
 
     Returns
     -------
     SceneIdRunnerConfig
-        The ``RUNNER_CONFIGS`` entry for the named variant.
+        The ``RUNNER_CONFIGS`` entry for the step.
 
     Raises
     ------
+    ~libera_utils.io.manifest.ProcessingStepIdMismatchError
+        If the manifest and ``processing_step_id`` both name a step and the two differ.
     ValueError
-        If the variable is not set or names no entry in ``RUNNER_CONFIGS``.
+        If neither names a step, or the step named is not one of the SCENE-ID processing steps.
     """
-    variant = os.getenv(SCENE_ID_VARIANT_ENV, "").strip()
-    if not variant:
-        raise ValueError(f"{SCENE_ID_VARIANT_ENV} environment variable is not set")
-    if variant not in RUNNER_CONFIGS:
-        raise ValueError(
-            f"{SCENE_ID_VARIANT_ENV}={variant!r} is not a SCENE-ID variant; expected one of {sorted(RUNNER_CONFIGS)}"
-        )
-    return RUNNER_CONFIGS[variant]
+    return RUNNER_CONFIGS[resolve_processing_step_id(manifest, processing_step_id, RUNNER_CONFIGS, "SCENE-ID")]
 
 
 def scene_id_cli_handler(parsed_args: argparse.Namespace) -> Path | S3Path:
-    """Run the SCENE-ID variant selected by ``LIBERA_SCENE_ID_VARIANT`` from an input manifest.
+    """Run the SCENE-ID variant an input manifest is for.
 
     Parameters
     ----------
     parsed_args : argparse.Namespace
-        Parsed CLI arguments. Uses ``parsed_args.manifest`` (the input manifest path).
+        Parsed CLI arguments. Uses ``parsed_args.manifest`` (the input manifest path) and
+        ``parsed_args.processing_step_id`` (the ``--processing_step_id`` option, or ``None``).
 
     Returns
     -------
@@ -165,22 +197,32 @@ def scene_id_cli_handler(parsed_args: argparse.Namespace) -> Path | S3Path:
 
     Raises
     ------
+    ~libera_utils.io.manifest.ProcessingStepIdMismatchError
+        If the manifest and ``--processing_step_id`` name different processing steps.
+    FileNotFoundError
+        If an input file or the product definition does not exist.
     ValueError
-        If ``LIBERA_SCENE_ID_VARIANT`` is not set or names no SCENE-ID variant.
+        If no SCENE-ID processing step is named, if the ``PROCESSING_PATH`` environment variable is not set, if a
+        manifest file's name does not parse as a Libera data product filename, if the manifest lists no input of the
+        runner's product, or if an input cannot be classified: it lacks a variable the reader reads, no footprint has
+        an ``IGBP_Surface_Type``, its cloud-fraction source is all fill or outside [0, 100] percent, its CLDPIX
+        phase holds a code other than 1 or 2, or an ``IGBP_Surface_Type`` is not a whole number 1 to 20.
     """
-    runner_config = resolve_runner_config_from_env()
-    return run_algorithm(AnyPath(parsed_args.manifest), runner_config)
+    return run_algorithm(AnyPath(parsed_args.manifest), parsed_args.processing_step_id)
 
 
-def run_algorithm(manifest_path: Path | S3Path, config: SceneIdRunnerConfig) -> Path | S3Path:
+def run_algorithm(
+    manifest_path: Path | S3Path, processing_step_id: str | ProcessingStepIdentifier | None = None
+) -> Path | S3Path:
     """Run a SCENE-ID processing workflow from an input manifest.
 
     Parameters
     ----------
     manifest_path : Path | S3Path
-        Path to the input manifest file listing the input file(s).
-    config : SceneIdRunnerConfig
-        The per-runner parameters (input/output product, reader, definition, time variable, scene types, log label).
+        Path to the input manifest file listing the FMATCH input file(s).
+    processing_step_id : str | ProcessingStepIdentifier, optional
+        The SCENE-ID processing step to run, when the manifest's ``configuration["processing_step_id"]`` does not name
+        it; see :func:`resolve_runner_config`.
 
     Returns
     -------
@@ -189,28 +231,42 @@ def run_algorithm(manifest_path: Path | S3Path, config: SceneIdRunnerConfig) -> 
 
     Raises
     ------
+    ~libera_utils.io.manifest.ProcessingStepIdMismatchError
+        If the manifest and ``processing_step_id`` name different processing steps.
+    FileNotFoundError
+        If an input file or the product definition does not exist.
     ValueError
-        If the ``PROCESSING_PATH`` environment variable is not set, or if the manifest references no usable inputs.
+        If no SCENE-ID processing step is named, if the ``PROCESSING_PATH`` environment variable is not set, if a
+        manifest file's name does not parse as a Libera data product filename, if the manifest lists no input of the
+        runner's product, or if an input cannot be classified: it lacks a variable the reader reads, no footprint has
+        an ``IGBP_Surface_Type``, its cloud-fraction source is all fill or outside [0, 100] percent, its CLDPIX
+        phase holds a code other than 1 or 2, or an ``IGBP_Surface_Type`` is not a whole number 1 to 20.
     """
-    now = datetime.now(UTC)
-    configure_task_logging(f"{config.log_prefix}_{now}")
-
-    # Step 1: Read the input manifest.
-    logger.info("Step 1: Reading the input manifest file")
-    input_manifest = Manifest.from_file(manifest_path)
-    logger.info(f"Loaded manifest with {len(input_manifest.files)} files")
+    # Step 1: Read the input manifest and select the runner it is for.
+    input_manifest = Manifest.from_file(AnyPath(manifest_path))
+    config = resolve_runner_config(input_manifest, processing_step_id)
+    configure_task_logging(f"{config.log_prefix}_{datetime.now(UTC)}")
+    logger.info(
+        {
+            "msg": "Step 1: Read the input manifest",
+            "runner": config.log_prefix,
+            "manifest": input_manifest.model_dump(mode="json"),
+        }
+    )
 
     dropbox_path = os.getenv("PROCESSING_PATH")
     if not dropbox_path:
         raise ValueError("PROCESSING_PATH environment variable is not set")
 
-    # Step 2: Collect the input file(s) from the manifest. In placeholder mode (input_product_id is None) these are
-    # non-Libera CERES SSF files; otherwise they are the configured Libera FMATCH product.
-    input_label = config.input_product_id.value if config.input_product_id is not None else "CERES SSF (placeholder)"
+    # Step 2: Collect the configured Libera FMATCH product file(s) from the manifest.
+    input_label = config.input_product_id.value
     logger.info("Step 2: Collecting %s input files from the manifest", input_label)
     input_file_paths = collect_input_files(input_manifest, config.input_product_id)
     if not input_file_paths:
-        raise ValueError(f"No {input_label} input files found in the input manifest")
+        raise ValueError(
+            f"The input manifest lists no {input_label} file, which {config.log_prefix} reads. Add the {input_label} "
+            "file(s) of the run to the input manifest's files."
+        )
 
     # Step 3: Run scene identification and write data product.
     logger.info("Step 3: Running scene identification and writing data products")
@@ -230,66 +286,59 @@ def run_algorithm(manifest_path: Path | S3Path, config: SceneIdRunnerConfig) -> 
     output_manifest = Manifest.output_manifest_from_input_manifest(input_manifest)
 
     # Step 5: Register the written data product file(s) on the output manifest.
-    logger.info(f"Step 5: Adding {len(output_data_file_paths)} data file(s) to the output manifest")
+    logger.info(
+        {
+            "msg": "Step 5: Adding data files to the output manifest",
+            "files": [str(output_file.path) for output_file in output_data_file_paths],
+        }
+    )
     output_manifest.add_files(*[output_file.path for output_file in output_data_file_paths])
 
     # Step 6: Write the output manifest to the dropbox.
     logger.info("Step 6: Writing the output manifest")
     output_manifest_filepath = output_manifest.write(dropbox_path)
-    logger.info(f"Output manifest written to: {output_manifest_filepath}")
+    logger.info({"msg": "Output manifest written", "path": str(output_manifest_filepath)})
 
     return output_manifest_filepath
 
 
-def collect_input_files(input_manifest: Manifest, input_product_id: DataProductIdentifier | None) -> list[str]:
+def collect_input_files(input_manifest: Manifest, input_product_id: DataProductIdentifier) -> list[str]:
     """Select the input files referenced by a manifest for a runner.
 
-    This supports two modes, distinguished by ``input_product_id``:
-
-    * **Libera-product mode** (``input_product_id`` is a :class:`~libera_utils.constants.DataProductIdentifier`):
-      the operational case. Keeps exactly the manifest files whose Libera product id equals ``input_product_id``.
-    * **Placeholder mode** (``input_product_id`` is ``None``): the case SCENE-ID-CAM uses, where the input is
-      a raw CERES SSF file. CERES SSF files are *not* Libera products, so they do not parse as a
-      ``LiberaDataProductFilename``. We use that fact to keep exactly the files that do **not** parse, and skip any
-      Libera-named ancillary files that might also appear in the manifest.
-
-    Files whose names do not parse as a ``LiberaDataProductFilename`` are skipped in Libera-product mode.
+    Keeps exactly the manifest files whose Libera product id equals ``input_product_id`` (e.g. ``aux_fmatch_cam`` or
+    ``aux_fmatch_cam_camtime``), and skips files of any other Libera product. A file whose name does not parse as a
+    ``LiberaDataProductFilename`` raises, so a misnamed input is not dropped from the run unnoticed.
 
     Parameters
     ----------
     input_manifest : Manifest
         The input manifest to inspect.
-    input_product_id : DataProductIdentifier or None
-        The Libera product id to keep (e.g. ``aux_fmatch_cam_camtime``), or ``None`` for the CERES SSF placeholder
-        mode.
+    input_product_id : DataProductIdentifier
+        The Libera product id to keep (e.g. ``aux_fmatch_cam`` or ``aux_fmatch_cam_camtime``).
 
     Returns
     -------
     list[str]
         The manifest filenames identified as inputs, in manifest order.
+
+    Raises
+    ------
+    ValueError
+        If a manifest file's name does not parse as a Libera data product filename.
     """
-    input_label = input_product_id.value if input_product_id is not None else "CERES SSF (placeholder)"
+    input_label = input_product_id.value
     input_file_paths: list[str] = []
     for filename in input_manifest.files:
         try:
             libera_filename = LiberaDataProductFilename(filename)
-        except ValueError:
-            # Not a Libera product name. In placeholder mode that is exactly the CERES SSF input we want; in
-            # Libera-product mode it cannot be an FMATCH input, so skip it.
-            # TODO[LIBSDC-794]: the non-Libera "placeholder" branch exists only because SCENE-ID-CAM currently reads
-            # raw CERES SSF input; it goes away once the FMATCH external products are available and every input is a
-            # Libera product selected by data_product_id.
-            if input_product_id is None:
-                logger.info("Recording %s input file: %s", input_label, filename)
-                input_file_paths.append(filename)
-            else:
-                logger.info("Skipping non-Libera-product file (not a %s input): %s", input_label, filename)
-            continue
-        # Parsed as a Libera product.
-        if input_product_id is None:
-            # Placeholder mode wants only non-Libera files, so a Libera-named file is not an input here.
-            logger.info("Skipping Libera-named file (not a %s input): %s", input_label, filename)
-        elif libera_filename.data_product_id is input_product_id:
+        except ValueError as err:
+            raise ValueError(
+                f"Input manifest file {filename} does not parse as a Libera data product filename, so SCENE-ID cannot "
+                f"tell whether it is the {input_label} input. List each input under its Libera product filename, and "
+                "only the files of this run."
+            ) from err
+        # Parsed as a Libera product; keep it only if it is the configured input product.
+        if libera_filename.data_product_id is input_product_id:
             logger.info("Recording %s input file: %s", input_label, filename)
             input_file_paths.append(filename)
         else:
@@ -308,7 +357,7 @@ def run_scene_identification(fmatch_file_path: str | Path | S3Path, config: Scen
     Parameters
     ----------
     fmatch_file_path : str | pathlib.Path | cloudpathlib.S3Path
-        Path (local or S3) to an input NetCDF file (a CERES SSF placeholder or a FMATCH product).
+        Path (local or S3) to an input FMATCH product NetCDF file.
     config : SceneIdRunnerConfig
         Runner parameters supplying the reader and scene types.
 
@@ -318,18 +367,74 @@ def run_scene_identification(fmatch_file_path: str | Path | S3Path, config: Scen
         The processed footprint data, with derived variables and scene IDs added, plus the observation-time variable
         used as the product's time axis.
 
+    Raises
+    ------
+    FileNotFoundError
+        If ``fmatch_file_path`` does not exist.
+    ValueError
+        If the reader cannot classify the input: it lacks a variable the reader reads, no footprint has an
+        ``IGBP_Surface_Type``, its cloud-fraction source is all fill or outside [0, 100] percent, its CLDPIX phase
+        holds a code other than 1 or 2, or an ``IGBP_Surface_Type`` is not a whole number 1 to 20.
+
     Notes
     -----
-    The reader (:meth:`~libera_utils.scene_identification.scene_id.FootprintData.from_ceres_ssf` / :meth:`~libera_utils.scene_identification.scene_id.FootprintData.from_fmatch_cam_camtime`) opens the file
+    The reader (e.g. :meth:`~libera_utils.scene_identification.scene_id.FootprintData.from_fmatch_cam` / :meth:`~libera_utils.scene_identification.scene_id.FootprintData.from_fmatch_cam_camtime`) opens the file
     through :func:`~libera_utils.io.smart_open.smart_open`, so local and S3 inputs are handled uniformly.
     """
     logger.info("Running scene identification on %s", fmatch_file_path)
     footprint_data = config.reader(fmatch_file_path)
-    # Run the configured classifications (CAM runs ERBE and unfiltering, not the default full set which also
-    # includes TRMM). With report_bin_bounds=True (the default), the property-bin bounds of each matched scene are
-    # also recorded. Both scene IDs and their bin bounds are part of the SCENE-ID product definition.
+    # Run the config's classifications. identify_scenes also records each matched scene's property-bin bounds, which
+    # the SCENE-ID product definitions declare.
     footprint_data.identify_scenes(scene_definitions=standard_scene_definitions(config.scene_types))
     return footprint_data
+
+
+def _fill_missing_integer_values(product_dataset: xr.Dataset, definition: LiberaDataProductDefinition) -> xr.Dataset:
+    """Cast float-held integer variables to their declared dtype, writing the declared ``_FillValue`` where NaN.
+
+    Classification carries integer categories such as ``Surface_Type`` as float so a footprint with a missing input
+    can hold NaN, and such a footprint is unmatched. Each integer variable that can be missing declares its
+    ``_FillValue`` in the SCENE-ID product definition (``SCENE_ID_INTEGER_FILL_VALUE``, -1, as FMATCH declares), and
+    takes it where it is NaN; a float variable keeps NaN. Every scene bounds ``Surface_Type``, so a footprint with a
+    missing surface type has scene ID 0, which flags the footprint as unmatched.
+
+    Parameters
+    ----------
+    product_dataset : xarray.Dataset
+        The product variables, as built from the footprint data.
+    definition : LiberaDataProductDefinition
+        The SCENE-ID product definition.
+
+    Returns
+    -------
+    xarray.Dataset
+        ``product_dataset`` with every integer-declared variable in its declared dtype.
+
+    Raises
+    ------
+    ValueError
+        If an integer variable holds NaN and declares no ``_FillValue``, or declares one its dtype cannot hold.
+    """
+    for name, variable_definition in definition.variables.items():
+        dtype = np.dtype(variable_definition.dtype)
+        if dtype.kind in "iu" and name in product_dataset and product_dataset[name].dtype.kind == "f":
+            values = product_dataset[name]
+            if not values.isnull().any():
+                product_dataset[name] = values.astype(dtype)
+                continue
+            fill_value = variable_definition.attributes.get("_FillValue")
+            if fill_value is None:
+                raise ValueError(
+                    f"{name} has missing values but declares no _FillValue. Declare _FillValue: "
+                    f"{SCENE_ID_INTEGER_FILL_VALUE} on {name} in the SCENE-ID product definition."
+                )
+            if fill_in_dtype(fill_value, dtype) is None:
+                raise ValueError(
+                    f"{name} declares _FillValue {fill_value}, which its dtype {dtype} cannot hold. Declare {name} "
+                    "with a signed integer dtype in the SCENE-ID product definition."
+                )
+            product_dataset[name] = values.fillna(fill_value).astype(dtype)
+    return product_dataset
 
 
 def create_and_write_data_product(
@@ -369,13 +474,13 @@ def create_and_write_data_product(
     product_dataset = footprint_data.to_time_product(config.time_variable)
 
     # Keep only the variables/coordinates declared in the product definition. FootprintData carries intermediate
-    # inputs (e.g. surface_wind_u/v, optical_depth_*, cloud_phase_*) that the classification consumes but that are
+    # inputs (e.g. clear_area, surface_wind_u/v) that the classification consumes but that are
     # not part of the SCENE-ID product; dropping them here keeps the written product to exactly its definition
     # rather than leaking undeclared variables (the conformance check does not flag extras).
     definition = LiberaDataProductDefinition.from_yaml(config.product_definition_path)
     declared = set(definition.coordinates) | set(definition.variables)
     keep = [name for name in product_dataset.variables if name in declared]
-    product_dataset = product_dataset[keep]
+    product_dataset = _fill_missing_integer_values(product_dataset[keep], definition)
 
     # Materialize any declared coordinate not yet present in .coords so the written product passes the coordinate
     # conformance check.
@@ -391,7 +496,6 @@ def create_and_write_data_product(
     product_dataset.attrs["InputGranules"] = input_file_name
     product_dataset.attrs[ALGORITHM_VERSION_ATTRIBUTE] = version()
 
-    logger.info("Writing %s data product for input %s", config.output_product_id.value, input_file_name)
     output_file_path = write_libera_data_product(
         data_product_definition=config.product_definition_path,
         data=product_dataset,
@@ -399,5 +503,11 @@ def create_and_write_data_product(
         time_variable=config.time_variable,
         strict=True,
     )
-    logger.info(f"Wrote data product to {output_file_path.path}")
+    logger.info(
+        {
+            "msg": "Wrote data product",
+            "product": output_file_path.data_product_id.value,
+            "path": str(output_file_path.path),
+        }
+    )
     return output_file_path
