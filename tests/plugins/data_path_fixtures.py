@@ -162,6 +162,15 @@ def test_ditl_camera_with_duplicate_packet(test_data_path):
 
 
 @pytest.fixture(scope="session")
+def test_iov_demux_nom_hk(test_data_path):
+    """Demuxed IOV NOM-HK (1057) ground CCSDS file holding one RAD ObsID 257 calibration run on 2025-12-12.
+
+    See test_data/packets/libera_iov_demux/notes.md for its contents.
+    """
+    return test_data_path / "packets/libera_iov_demux/LIBERA_SDC_1057_ccsds_2025_346_12_00_00"
+
+
+@pytest.fixture(scope="session")
 def test_ditl_demux_path(test_data_path):
     """Directory of demuxed single-APID ground CCSDS files.
 

@@ -30,6 +30,9 @@ logger = logging.getLogger(__name__)
 # Input manifest configuration key naming the processing step a run is for, and so the product it writes.
 PROCESSING_STEP_ID_CONFIGURATION_KEY: str = "processing_step_id"
 
+#: Format of the configuration's start_time and end_time, as Manifest.add_desired_time_range writes them (UTC).
+MANIFEST_TIME_FORMAT: str = "%Y-%m-%d:%H:%M:%S"
+
 
 class ManifestError(Exception):
     """Generic exception related to manifest file handling"""
@@ -488,8 +491,8 @@ class Manifest(BaseModel):
         end_datetime : datetime.datetime
             The desired end time for the range of data in this manifest
         """
-        self.configuration["start_time"] = start_datetime.strftime("%Y-%m-%d:%H:%M:%S")
-        self.configuration["end_time"] = end_datetime.strftime("%Y-%m-%d:%H:%M:%S")
+        self.configuration["start_time"] = start_datetime.strftime(MANIFEST_TIME_FORMAT)
+        self.configuration["end_time"] = end_datetime.strftime(MANIFEST_TIME_FORMAT)
 
     @classmethod
     def output_manifest_from_input_manifest(
@@ -598,8 +601,13 @@ def resolve_processing_step_id(
             f"to one of {sorted(steps_by_name)}."
         )
     if step_name not in steps_by_name:
+        source = (
+            f'the input manifest\'s configuration["{PROCESSING_STEP_ID_CONFIGURATION_KEY}"]'
+            if from_manifest is not None
+            else "--processing_step_id"
+        )
         raise ValueError(
             f"Processing step {step_name!r} is not a {algorithm} processing step; expected one of "
-            f"{sorted(steps_by_name)}."
+            f"{sorted(steps_by_name)}. Set {source} to one of them."
         )
     return steps_by_name[step_name]

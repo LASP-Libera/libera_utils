@@ -9,6 +9,7 @@ from libera_utils import cli, kernel_maker
 from libera_utils.aws import algorithm_registration, ecr_upload, l1a_join, s3_utilities
 from libera_utils.aws import manual_processing as mp
 from libera_utils.footprint_matching import footprint_match_algorithm
+from libera_utils.l1a import l1a_step
 from libera_utils.scene_identification import scene_id_algorithm
 
 
@@ -522,3 +523,32 @@ def test_fmatch_cli_rejects_a_step_that_is_not_fmatch(capsys):
     stderr = capsys.readouterr().err
     assert "invalid choice: 'aux-scene-id-cam'" in stderr
     assert "aux-fmatch-cam" in stderr
+
+
+@pytest.mark.parametrize("flag", [None, *[str(step) for step in l1a_step.L1A_STEPS]])
+def test_l1a_step_cli_dispatch(flag, monkeypatch):
+    """``l1a-step`` passes ``run_l1a_step`` the manifest path and the ``--processing_step_id`` value, if any."""
+    called_with = {}
+    monkeypatch.setattr(
+        l1a_step,
+        "run_l1a_step",
+        lambda manifest_path, processing_step_id: called_with.update(
+            manifest_path=manifest_path, processing_step_id=processing_step_id
+        ),
+    )
+    argv = ["l1a-step", "file.manifest"] + ([] if flag is None else ["--processing_step_id", flag])
+
+    args = cli.parse_cli_args(argv)
+    args.func(args)
+
+    assert called_with == {"manifest_path": Path("file.manifest"), "processing_step_id": flag}
+
+
+def test_l1a_step_cli_rejects_a_step_that_is_not_l1a(capsys):
+    """``--processing_step_id`` accepts only the L1A processing steps."""
+    with pytest.raises(SystemExit):
+        cli.parse_cli_args(["l1a-step", "file.manifest", "--processing_step_id", "l1b-rad"])
+
+    stderr = capsys.readouterr().err
+    assert "invalid choice: 'l1b-rad'" in stderr
+    assert "l1a-nom-hk" in stderr

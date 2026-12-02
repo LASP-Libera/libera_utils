@@ -14,6 +14,7 @@ from ulid import ULID
 from libera_utils.constants import ManifestType, ProcessingStepIdentifier
 from libera_utils.io.filenaming import ManifestFilename
 from libera_utils.io.manifest import (
+    MANIFEST_TIME_FORMAT,
     PROCESSING_STEP_ID_CONFIGURATION_KEY,
     Manifest,
     ManifestError,
@@ -117,6 +118,14 @@ class TestManifestConstruction:
 
         assert "start_time" in m.configuration.keys()
         assert "end_time" in m.configuration.keys()
+
+    def test_desired_time_range_format(self):
+        """The time range is written in MANIFEST_TIME_FORMAT and reads back to the same times."""
+        m = Manifest(manifest_type=ManifestType.INPUT)
+        m.add_desired_time_range(datetime(2028, 2, 15), datetime(2028, 2, 16, 0, 0, 1))
+
+        assert m.configuration["start_time"] == "2028-02-15:00:00:00"
+        assert datetime.strptime(m.configuration["end_time"], MANIFEST_TIME_FORMAT) == datetime(2028, 2, 16, 0, 0, 1)
 
 
 class TestFilenameAssignment:
@@ -657,3 +666,14 @@ class TestResolveProcessingStepId:
             resolve_processing_step_id(
                 self._manifest(ProcessingStepIdentifier.aux_fmatch_cam), None, self.STEPS, "SCENE-ID"
             )
+
+    def test_unknown_step_message_names_the_manifest_key(self):
+        """A step name from the manifest that is not the runner's is reported against the configuration key."""
+        manifest = Manifest(manifest_type=ManifestType.INPUT, configuration={"processing_step_id": "nope"})
+        with pytest.raises(ValueError, match=r'Set the input manifest\'s configuration\["processing_step_id"\]'):
+            resolve_processing_step_id(manifest, None, self.STEPS, "SCENE-ID")
+
+    def test_unknown_step_message_names_the_option(self):
+        """A step name from the command line that is not the runner's is reported against the option."""
+        with pytest.raises(ValueError, match="Set --processing_step_id to one of them"):
+            resolve_processing_step_id(self._manifest(), "aux-fmatch-cam", self.STEPS, "SCENE-ID")

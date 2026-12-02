@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The ten L1A processing steps, one per APID: `ProcessingStepIdentifier.l1a_sc_pos`, `l1a_rad_sample`, `l1a_wfov_sci`, `l1a_axis_sample`, `l1a_nom_hk`, `l1a_pev_sw_stat`, `l1a_pec_sw_stat`, `l1a_rad_full`, `l1a_cal_full` and `l1a_cal_sample`, each producing its APID's DECODED product. All ten share the ECR repository `l1a-docker-repo` (`L1A_SHARED_ECR_NAME`) and the state machine `l1a` (`L1A_SHARED_STATE_MACHINE`), so each one's `step_function_name` is `l1a-processing-step-function`.
+- `ProcessingStepIdentifier` members take an optional fourth element, `shared_state_machine`, which `step_function_name` is built from in place of the step's own name. Every existing step keeps its `step_function_name` and `ecr_name`.
+- `libera_utils.l1a.l1a_step.run_l1a_step`, run as `libera-utils l1a-step <manifest>` from the `libera-utils-l1a` Docker target: it decodes one UTC day of an APID's L0 files into the APID's L1A product, the step named by the manifest's `configuration["processing_step_id"]` or `--processing_step_id`. It reads the day from `configuration["start_time"]`, and unless `configuration["force"]` is `true` it applies the APID's day coverage policy to `configuration["l0_spans"]` (each file's `[start, end]`, ISO 8601 with a UTC offset), raising `DayCoverageIncompleteError` when the day falls short. It names the product from its science time (`CAMERA_TIME` for WFOV-SCI, the first sample group's time where there is one, packet time otherwise), writes it and, on `l1a-nom-hk`, the day's TRIMMED NOM-HK products into `PROCESSING_PATH`, and lists them in the output manifest. When a calibration run is too long to trim, it writes the output manifest listing the files written and then raises `TrimmedRunTooLongError`. A manifest it cannot run, a file that is not an L0 file of the step's APID, or a day whose product time has no value on the day itself raises `ValueError` before anything is written. See "The L1A processing step" in the L1A user guide.
+- `libera_utils.io.manifest.MANIFEST_TIME_FORMAT`, the format of a manifest configuration's `start_time` and `end_time`.
+
+### Changed
+
+- `LiberaDataProductFilename.processing_step_id` (`ProcessingStepIdentifier.from_data_product`) of an L1A DECODED product of the ten APIDs above is its L1A step, where it was `None`.
+- `resolve_processing_step_id`, and so `scene-id` and `fmatch`, ends its message for a step that is not one of the runner's by naming where to set it: the input manifest's `configuration["processing_step_id"]`, or `--processing_step_id`.
+
 ## [5.31.1] - 2026-12-04
 
 ### Changed
