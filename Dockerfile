@@ -119,3 +119,12 @@ ENTRYPOINT ["libera-utils", "scene-id"]
 FROM libera-utils AS libera-utils-fmatch
 
 ENTRYPOINT ["libera-utils", "fmatch"]
+
+
+# CLI for the L1A processing step from a manifest file, one image for every APID. The input manifest's
+# configuration["processing_step_id"], or --processing_step_id appended to the entrypoint, selects the APID's step
+# (e.g. "l1a-nom-hk").
+# -----------------------------------------------------------------------------------------------------------------
+FROM libera-utils AS libera-utils-l1a
+
+ENTRYPOINT ["libera-utils", "l1a-step"]

@@ -239,6 +239,47 @@ if completeness.is_complete:
 All datetimes in this API are timezone-aware UTC. The day window is `[D − B, D + 1 + B]`, where
 `B` is `DAY_BUFFER` (10 minutes); `day_bounds(day)` returns its ends and the day's.
 
+## The L1A processing step (`l1a-step`)
+
+`libera_utils.l1a.l1a_step.run_l1a_step` runs the daily assembly above for one APID and one day from
+an input manifest, as the algorithm of the SDC's L1A processing steps. There is one step per APID,
+`ProcessingStepIdentifier.l1a_*` (`l1a_step.L1A_STEPS`): SC-POS, RAD-SAMPLE, WFOV-SCI, AXIS-SAMPLE,
+NOM-HK, PEV-SW-STAT, PEC-SW-STAT, RAD-FULL, CAL-FULL and CAL-SAMPLE. All ten run from one image,
+the `libera-utils-l1a` Docker target (`libera-utils l1a-step <manifest>`), with one ECR repository
+(`L1A_SHARED_ECR_NAME`, `l1a-docker-repo`) and one state machine (`L1A_SHARED_STATE_MACHINE`, whose
+Step Function is `l1a-processing-step-function`).
+
+The input manifest lists the APID's L0 files that reach the day or its buffers, all flight L0 PDS
+files or all ground-test captures. Its configuration carries:
+
+| Key                  | Value                                                                                                                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `processing_step_id` | The `l1a-*` step, which names the APID. Required, or `--processing_step_id`.                                                                                                               |
+| `start_time`         | The start of the applicable day, as `Manifest.add_desired_time_range` writes it (`MANIFEST_TIME_FORMAT`, `%Y-%m-%d:%H:%M:%S`, UTC). Required.                                              |
+| `l0_spans`           | Each listed file's effective span, `{basename: [start, end]}`, ISO 8601 with a UTC offset: data time for a data-time-indexed APID, packet time otherwise. Required unless `force` is true. |
+| `force`              | Optional JSON boolean, default `false`. `true` skips the completeness check and writes the product from the data present.                                                                  |
+
+The step:
+
+1. Applies the [completeness check](#day-completeness-check) to `l0_spans` unless `force` is true,
+   raising `DayCoverageIncompleteError` with the window fraction and the policy when the day falls
+   short.
+2. Parses, trims, checks and measures the day as in [Daily L1A assembly](#daily-l1a-assembly),
+   logging each data-time axis's coverage.
+3. Names the product from its science time: `CAMERA_TIME` for WFOV-SCI, the first sample group's
+   time for an APID with sample groups (`ADGPS_JPSS_TIME` for SC-POS), and the packet time
+   otherwise. A day whose product time has no value on `D` itself, only in its buffers or none at
+   all, raises before anything is written, since its product would be named for another day.
+4. Writes the product into `PROCESSING_PATH` and, on `l1a-nom-hk`, the day's
+   [ObsID-trimmed NOM-HK products](#obsid-trimmed-nom-hk-products).
+5. Writes the output manifest, listing every file written. When a calibration run is too long to
+   trim (`TrimmedRunTooLongError`), the output manifest lists the day's product and its other
+   TRIMMED products, then the error is raised.
+
+A manifest the step cannot run (no step, a step that is not an L1A step, a missing or malformed
+key, a file that is not an L0 file of the step's APID, ground-test captures mixed with flight
+files) raises `ValueError` naming what to fix, before any packet is parsed.
+
 ## Day completeness check
 
 `libera_utils.l1a.day_coverage.evaluate_day_coverage` scores L0 time spans against the buffered
