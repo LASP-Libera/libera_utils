@@ -112,13 +112,14 @@ class TestCameraTimescaleInputs:
     def test_cam_camtime_loader_aligns_cloud_fraction_with_footprints(
         self, cf_cam_camtime_file_factory, cf_cam_camtime_dataset_factory
     ):
+        """The CF-CAM-CAMTIME cloud fraction is converted to percent and kept for the real cells only."""
         cf_file = cf_cam_camtime_file_factory(n_images=2, n_pixels_x=2, n_pixels_y=2, n_padded=3)
 
         footprints, cloud_fraction = _load_camtime_footprints(cf_file, with_cloud_fraction=True)
 
         assert len(footprints) == 5
-        expected = cf_cam_camtime_dataset_factory(n_images=2, n_pixels_x=2, n_pixels_y=2)["Cloud_Fraction"].values
-        np.testing.assert_allclose(cloud_fraction, expected.ravel()[:5])
+        expected = cf_cam_camtime_dataset_factory(n_images=2, n_pixels_x=2, n_pixels_y=2)["cam_cloud_fraction"].values
+        np.testing.assert_allclose(cloud_fraction, 100.0 * expected.ravel()[:5], rtol=1e-6)
 
     def test_imager_camtime_loader_reads_no_cloud_fraction(self, cf_cam_camtime_file_factory):
         cf_file = cf_cam_camtime_file_factory(n_images=1)
@@ -131,19 +132,19 @@ class TestCameraTimescaleInputs:
     def test_cam_camtime_loader_raises_without_cloud_fraction(self, cf_cam_camtime_file_factory):
         cf_file = cf_cam_camtime_file_factory(with_cloud_fraction=False)
 
-        with pytest.raises(FmatchInputError, match="Cloud_Fraction"):
+        with pytest.raises(FmatchInputError, match="no cam_cloud_fraction variable"):
             _load_camtime_footprints(cf_file, with_cloud_fraction=True)
 
-    @pytest.mark.parametrize("units", [None, "1", "%"])
-    def test_cam_camtime_loader_rejects_a_cloud_fraction_not_in_percent(self, cf_cam_camtime_file_factory, units):
-        """A CF-CAM-CAMTIME ``Cloud_Fraction`` stating no unit, or one other than percent, raises.
+    @pytest.mark.parametrize("units", [None, "percent", "%"])
+    def test_cam_camtime_loader_rejects_a_cloud_fraction_not_a_fraction(self, cf_cam_camtime_file_factory, units):
+        """A CF-CAM-CAMTIME ``cam_cloud_fraction`` stating no unit, or one other than ``1``, raises.
 
-        FMATCH-CAM-CAMTIME writes the values unchanged as the percent ``Cloud_Fraction_Camera``, so a fraction would
-        be published as a cloud fraction 100 times too small.
+        FMATCH-CAM-CAMTIME converts the fraction to the percent ``Cloud_Fraction_Camera``, so a value already in
+        percent would be published as a cloud fraction 100 times too large.
         """
         cf_file = cf_cam_camtime_file_factory(cloud_fraction_units=units)
 
-        with pytest.raises(FmatchInputError, match=rf"states units {units!r} for Cloud_Fraction"):
+        with pytest.raises(FmatchInputError, match=rf"states units {units!r} for cam_cloud_fraction"):
             _load_camtime_footprints(cf_file, with_cloud_fraction=True)
 
     def test_imager_camtime_loader_does_not_check_the_cloud_fraction_units(self, cf_cam_camtime_file_factory):

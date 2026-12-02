@@ -1473,10 +1473,10 @@ def cf_cam_camtime_dataset_factory() -> Callable[..., xr.Dataset]:
         Keyword-only. How many trailing cells of the last image are padding (fill) rather than real footprints, as
         when an image is segmented into fewer subsections than the widest one. Defaults to 0.
     with_cloud_fraction : bool, optional
-        Keyword-only. Whether to include the ``Cloud_Fraction`` variable (percent). Defaults to True.
+        Keyword-only. Whether to include the ``cam_cloud_fraction`` variable (a fraction). Defaults to True.
     cloud_fraction_units : str or None, optional
-        Keyword-only. The ``units`` attribute written on ``Cloud_Fraction``; ``None`` writes none. Defaults to
-        ``"percent"``, the unit FMATCH-CAM-CAMTIME requires.
+        Keyword-only. The ``units`` attribute written on ``cam_cloud_fraction``; ``None`` writes none. Defaults to
+        ``"1"``, the unit FMATCH-CAM-CAMTIME requires.
 
     and returns the dataset, with ``n_images * n_pixels_x * n_pixels_y - n_padded`` real footprint cells.
     """
@@ -1488,7 +1488,7 @@ def cf_cam_camtime_dataset_factory() -> Callable[..., xr.Dataset]:
         *,
         n_padded: int = 0,
         with_cloud_fraction: bool = True,
-        cloud_fraction_units: str | None = "percent",
+        cloud_fraction_units: str | None = "1",
     ) -> xr.Dataset:
         n_cells = n_pixels_x * n_pixels_y
         shape = (n_images, n_cells)
@@ -1518,7 +1518,7 @@ def cf_cam_camtime_dataset_factory() -> Callable[..., xr.Dataset]:
             "PSF_Bbox_Lon_Max": lon + 0.25,
         }
         if with_cloud_fraction:
-            floats["Cloud_Fraction"] = np.linspace(0.0, 100.0, n_images * n_cells).reshape(shape)
+            floats["cam_cloud_fraction"] = np.linspace(0.0, 1.0, n_images * n_cells).reshape(shape)
         ints = {
             "Center_Pixel_X": pixel_x,
             "Center_Pixel_Y": pixel_y,
@@ -1551,7 +1551,7 @@ def cf_cam_camtime_dataset_factory() -> Callable[..., xr.Dataset]:
             "dtype": "int64",
         }
         if with_cloud_fraction and cloud_fraction_units is not None:
-            dataset["Cloud_Fraction"].attrs["units"] = cloud_fraction_units
+            dataset["cam_cloud_fraction"].attrs["units"] = cloud_fraction_units
         return dataset
 
     return _build

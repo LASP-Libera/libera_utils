@@ -19,7 +19,7 @@ operational processing step uses them yet. Entries marked **BREAKING** change pu
 ### Changed
 
 - FMATCH-CAM reads CF-CAM's `cam_cloud_fraction` instead of `Cloud_Fraction`, a fraction stating `units` `1`, and converts it to percent; a missing or other `units` raises `FmatchInputError`. (#93)
-- FMATCH-CAM-CAMTIME raises `FmatchInputError` when CF-CAM-CAMTIME's `Cloud_Fraction` does not state `units` `percent`, where it took the values as percent unchecked. (#93)
+- FMATCH-CAM-CAMTIME reads CF-CAM-CAMTIME's `cam_cloud_fraction` instead of `Cloud_Fraction`, a fraction stating `units` `1`, and converts it to percent, as FMATCH-CAM does for CF-CAM; a missing variable or other `units` raises `FmatchInputError`. (#93)
 - **BREAKING:** SCENE-ID picks its variant from `configuration["processing_step_id"]` or `--processing_step_id`, as FMATCH does. `LIBERA_SCENE_ID_VARIANT`, `SCENE_ID_VARIANT_ENV` and `resolve_runner_config_from_env` are removed, and `RUNNER_CONFIGS` is keyed by `ProcessingStepIdentifier`. (#93)
 - **BREAKING:** `ProcessingStepIdMismatchError` and `PROCESSING_STEP_ID_CONFIGURATION_KEY` move to `libera_utils.io.manifest`. (#93)
 - **BREAKING:** SCENE-ID-CAM reads FMATCH-CAM instead of CERES SSF, so its step declares FMATCH-CAM as input, and `SceneIdRunnerConfig.input_product_id` no longer accepts `None`. (#93)

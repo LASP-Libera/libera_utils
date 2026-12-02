@@ -200,8 +200,9 @@ footprint's L1B time exactly:
 
 The camera-timescale products read their pseudo-footprints, one per real cell of the `CAMERA_TIME` by
 `PSEUDOFOOTPRINT` grid, from `CF-CAM-CAMTIME` (`product.pseudofootprints_from_camtime_dataset`). FMATCH-CAM-CAMTIME
-also reads `Cloud_Fraction` from it, which must state `units` `percent` and is written unchanged. A missing
-pseudo-footprint variable, or a `Cloud_Fraction` missing or stating another unit, raises `FmatchInputError`.
+also reads `cam_cloud_fraction` from it, a fraction that must state `units` `1`, and converts it to percent, as
+FMATCH-CAM does for CF-CAM. A missing pseudo-footprint variable, or a `cam_cloud_fraction` missing or stating another
+unit, raises `FmatchInputError`.
 
 ## What the product carries
 
