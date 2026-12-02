@@ -282,8 +282,6 @@ class TestMaterializeAncillaryInputs:
 
 
 IGBP_ARCHIVE_NAME = "MODIS-IGBP_061_20250724_R20261020T120000000000.zip"
-MASK_ARCHIVE_NAME = "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip"
-MASK_SAMPLE = "EASE2_M36km.LOCImask_land50_coast0km.964x406_subset.bin"
 
 
 def _write_zip(path: Path, entries: dict[str, bytes]) -> Path:
@@ -351,24 +349,6 @@ class TestUnpackVersionArchives:
         assert local == {"IGBP": [local_dir / "IGBP" / tile_name]}
         assert (local_dir / "IGBP" / tile_name).read_bytes() == tile_bytes
         assert not (local_dir / "IGBP" / IGBP_ARCHIVE_NAME).exists()
-
-    def test_mask_archive_unpacks_the_global_grids(self, tmp_path, fmatch_real_data_path):
-        grid_name = MASK_SAMPLE.replace("_subset", "")
-        grid_bytes = (fmatch_real_data_path / MASK_SAMPLE).read_bytes()
-        archive = _write_zip(
-            tmp_path / MASK_ARCHIVE_NAME,
-            {
-                f"2000/global/{grid_name}": grid_bytes,
-                f"2000/global/{grid_name.replace('.bin', '.png')}": b"png",
-                "2000/temperate/EASE2_T25km.LOCImask_land50_coast0km.1388x540.bin": b"temperate",
-                "2000/00README.txt": b"readme",
-            },
-        )
-
-        local = _materialize_ancillary_inputs({"LandOceanMask": [archive]}, tmp_path / "local")
-
-        assert local == {"LandOceanMask": [tmp_path / "local" / "LandOceanMask" / grid_name]}
-        assert local["LandOceanMask"][0].read_bytes() == grid_bytes
 
     def test_archive_among_other_granules_raises(self, tmp_path, igbp_tile):
         tile_name, tile_bytes = igbp_tile

@@ -636,10 +636,9 @@ def _materialize_ancillary_inputs(
 
     Local granules are passed through unchanged; each S3 granule is copied to ``local_dir/<reader key>/<name>``. A
     version archive (:class:`~libera_utils.io.filenaming.AncillaryVersionArchiveFilename`, the zip holding every
-    file of one version of IGBP or the land/ocean mask) is replaced by the product's files it holds, unpacked to
-    ``local_dir/<reader key>/`` (see :func:`_unpack_version_archive`); the local copy of an S3 archive is deleted once
-    unpacked. An archive must be its reader's only granule, which is checked for every reader before any granule is
-    copied.
+    file of one version of IGBP) is replaced by the product's files it holds, unpacked to ``local_dir/<reader key>/``
+    (see :func:`_unpack_version_archive`); the local copy of an S3 archive is deleted once unpacked. An archive must
+    be its reader's only granule, which is checked for every reader before any granule is copied.
 
     Parameters
     ----------
