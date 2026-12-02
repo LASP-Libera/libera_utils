@@ -62,46 +62,46 @@ their classes parse those names and do not build them. ERA5 is the exception: th
 | `ModisViirsDailyFilename`         | `VIIRS-NOAA20-AOD`, `-CLOUD-PROPERTIES`, `-BRDF` | `AERDB_D3_VIIRS_NOAA20.A2026270.021.2026274001051.nc`                                          | Collection (`021`)                                       | The `A` date (BRDF: the ninth day of its 16-day window) | The applicable day                  |
 | `ViirsSdrFilename`                | `VIIRS-NOAA20-M4-SDR`                            | `IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5` (or `ICDBG_`) | Creation time (`c` field)                                | The `d` (start) date                                    | The start and stop times (`t`, `e`) |
 | `NsidcNiseFilename`               | `NSIDC-ICE-SNOW`                                 | `NISE_AMSR2_20260610.HDFEOS`                                                                   | None: the name carries none (`VERSIONID` is in the file) | The named date                                          | The applicable day                  |
-| `AncillaryVersionArchiveFilename` | `MODIS-IGBP`, `NSIDC-LAND-OCEAN-MASK`            | `MODIS-IGBP_061_20250724_R20261020T120000000000.zip`                                           | IGBP: collection (`061`); mask: its version              | None: the product is version-partitioned                | None                                |
+| `NsidcLandOceanMaskFilename`      | `NSIDC-LAND-OCEAN-MASK`                          | `EASE2_M36km.LOCImask_land50_coast0km.964x406.bin`                                             | `1` (NSIDC-0609 dataset version)                         | None: the product is version-partitioned                | None                                |
+| `AncillaryVersionArchiveFilename` | `MODIS-IGBP`                                     | `MODIS-IGBP_061_20250724_R20261020T120000000000.zip`                                           | Collection (`061`)                                       | None: the product is version-partitioned                | None                                |
 | `Era5Filename`                    | `ERA5-PRESSURE-LEVEL`, `ERA5-SINGLE-LEVEL`       | `ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250101T230000_R20251028T120000000000.nc`      | Stream: `ERA5` (final) or `ERA5T` (preliminary)          | Date of `utc_start`                                     | The first and last hourly steps     |
 
 Every class gives `filename_parts.utc_start` and `utc_end`, the UTC period the file is used for. CERES gives its
 hour, and VIIRS L3 and NISE their day, each ending at the start of the next hour or day (end exclusive); the VJ143C1
 BRDF composite gives its `A` date, the ninth day of the 16-day retrieval window it is computed from (the 8 days before
 to the 7 after), the day the retrieval weights most (LP DAAC VJ143C1 product description); a VIIRS SDR granule gives
-its start and stop times (`t`, `e`); ERA5 gives its first and last hourly steps (end inclusive). They are `None` for a version archive and the files inside it,
-whose names give no period. The CERES and VIIRS forms fix the NOAA-20 platform their products name: other platforms' files are
+its start and stop times (`t`, `e`); ERA5 gives its first and last hourly steps (end inclusive). They are `None` for a version archive, the files inside it
+and a land/ocean mask grid, whose names give no period. The CERES and VIIRS forms fix the NOAA-20 platform their products name: other platforms' files are
 rejected.
 
-A daily product is archived under `<ProductID>/YYYY/MM/DD` for its applicable date.
+A daily product is archived under `<ProductID>/YYYY/MM/DD` for its applicable date. A land/ocean mask grid is
+ingested on its own and archived under `<ProductID>/<version>`, `NSIDC-LAND-OCEAN-MASK/1`; only the global (`M`)
+EASE-Grid 2.0 grids are accepted, as `.bin`.
 
 ### Version archives
 
-IGBP and the land/ocean mask are version-partitioned (`PartitionScheme.VERSION`): neither has a file per day, and
-one version is many files. Each version is ingested as one zip archive holding every file of that version, named by
-the SDC `<ProductID>_<version>_<production YYYYMMDD>_<revision>.zip`, and stored under
-`<ProductID>/<version>/<production YYYYMMDD>`:
+IGBP is version-partitioned (`PartitionScheme.VERSION`): it has no file per day, and one version is many files.
+Each version is ingested as one zip archive holding every file of that version, named by the SDC
+`<ProductID>_<version>_<production YYYYMMDD>_<revision>.zip`, and stored under
+`<ProductID>/<version>/<production YYYYMMDD>`. The land/ocean mask, also version-partitioned, is ingested one grid at
+a time, so a zip named for it is not a recognized form.
 
-- `version` is, for IGBP, the three-digit MCD12Q1 collection (`061`); for the mask, letters and digits.
+- `version` is the three-digit MCD12Q1 collection (`061`).
 - `production YYYYMMDD` is the UTC date the provider produced the version's files. An IGBP archive holds one map
-  year and is dated by its oldest tile's production date; a mask archive is dated by the date NSIDC produced that
-  version.
+  year and is dated by its oldest tile's production date.
 - `revision` is the time the SDC built the archive, `R` followed by `YYYYMMDDTHHMMSSffffff`.
 
 For example, `MODIS-IGBP_061_20250724_R20261020T120000000000.zip` is stored under `MODIS-IGBP/061/20250724`.
 
 The files inside an archive keep their providers' names, in any directory of the zip. Their classes parse those
-names so a reader can pick out the files it reads, but a tile or grid is ingested only inside its version archive:
+names so a reader can pick out the files it reads, but a tile is ingested only inside its version archive:
 `from_file_path` rejects one with a message naming its version archive. `AncillaryVersionArchiveFilename.member_filename`
 parses a file's name with its product's class, gives `None` for a file not in that form, such as a README or a browse
 image, and raises `ValueError` for a name in that form whose fields do not parse.
 
-| Class                        | Product                 | Form                                               | `version`                        |
-| ---------------------------- | ----------------------- | -------------------------------------------------- | -------------------------------- |
-| `ModisIgbpFilename`          | `MODIS-IGBP`            | `MCD12Q1.A2024001.h21v07.061.2025205222320.hdf`    | Collection (`061`)               |
-| `NsidcLandOceanMaskFilename` | `NSIDC-LAND-OCEAN-MASK` | `EASE2_M36km.LOCImask_land50_coast0km.964x406.bin` | `1` (NSIDC-0609 dataset version) |
-
-Only the global (`M`) EASE-Grid 2.0 mask grids are accepted, as `.bin`.
+| Class               | Product      | Form                                            | `version`          |
+| ------------------- | ------------ | ----------------------------------------------- | ------------------ |
+| `ModisIgbpFilename` | `MODIS-IGBP` | `MCD12Q1.A2024001.h21v07.061.2025205222320.hdf` | Collection (`061`) |
 
 Each ancillary file also gives `partition_key`, `version` and `revision` (see Partition Schemes). Its `revision` is
 the production time for the MODIS and VIIRS L3 products and an IGBP tile, the `R` field for ERA5 and a version
@@ -140,13 +140,13 @@ gives three properties:
   version `1`. `filename_parts.version` keeps the form in the name.
 - `revision`: the UTC time this revision of the file was made, or `None` where the name carries none.
 
-| Scheme     | Products                                                                             | Filename class                                                                   | `partition_key` example |
-| ---------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- | ----------------------- |
-| `TWO_HOUR` | L0                                                                                   | `L0Filename`, `LiberaGroundCcsdsFilename`                                        | `2025-11-14-12:00`      |
-| `HOURLY`   | `CERES-NOAA20-SSF`, `CERES-NOAA20-CLDPIX`                                            | `CeresFilename`                                                                  | `2023-01-01-00:00`      |
-| `DAILY`    | Any product that is produced daily (most Libera products and some external products) | `LiberaDataProductFilename` and the daily ancillaries                            | `2027-01-02`            |
-| `EVENT`    | The TRIMMED and CAL product of each calibration ObsID                                | `LiberaDataProductFilename`                                                      | `20270102T193000`       |
-| `VERSION`  | `ADM-CAM`, `ADM-IMAGER`, `MODIS-IGBP`, `NSIDC-LAND-OCEAN-MASK`                       | `LiberaVersionPartitionedDataProductFilename`, `AncillaryVersionArchiveFilename` | `1.2.3`, `061`          |
+| Scheme     | Products                                                                             | Filename class                                                                                                 | `partition_key` example |
+| ---------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| `TWO_HOUR` | L0                                                                                   | `L0Filename`, `LiberaGroundCcsdsFilename`                                                                      | `2025-11-14-12:00`      |
+| `HOURLY`   | `CERES-NOAA20-SSF`, `CERES-NOAA20-CLDPIX`                                            | `CeresFilename`                                                                                                | `2023-01-01-00:00`      |
+| `DAILY`    | Any product that is produced daily (most Libera products and some external products) | `LiberaDataProductFilename` and the daily ancillaries                                                          | `2027-01-02`            |
+| `EVENT`    | The TRIMMED and CAL product of each calibration ObsID                                | `LiberaDataProductFilename`                                                                                    | `20270102T193000`       |
+| `VERSION`  | `ADM-CAM`, `ADM-IMAGER`, `MODIS-IGBP`, `NSIDC-LAND-OCEAN-MASK`                       | `LiberaVersionPartitionedDataProductFilename`, `AncillaryVersionArchiveFilename`, `NsidcLandOceanMaskFilename` | `1.2.3`, `061`, `1`     |
 
 - **TWO_HOUR.** An EDOS PDS name carries no chunk start, so an `L0Filename`'s `partition_key` is `None`: the chunk
   start comes from its Construction Record. Its `revision` is the EDOS creation time in the name. The Construction
@@ -172,11 +172,12 @@ gives three properties:
   next version update). A Libera one is named by `LiberaVersionPartitionedDataProductFilename` with its data level
   and no time range, `LIBERA_<Level>_<ProductID>_V<Version>_R<Revision>.nc`, and archived once under
   `<ProductID>/<Version>`, with the version in the form the name carries. It has no `applicable_date`, and the period
-  it covers is recorded in the file's variables and metadata. Its key is its PEP 440 version. IGBP and the land/ocean
-  mask are ingested as version archives (`AncillaryVersionArchiveFilename`, see Version archives), each keyed by the
-  version its name carries. A tile or grid inside an archive is ingested only as part of it, never on its own. Parsed
-  on its own, an IGBP tile gives as its version and key the MCD12Q1 collection its name carries (`061`), and a mask
-  grid, whose name carries no version, the NSIDC-0609 dataset version `1`.
+  it covers is recorded in the file's variables and metadata. Its key is its PEP 440 version. IGBP is
+  ingested as version archives (`AncillaryVersionArchiveFilename`, see Version archives), each keyed by the version
+  its name carries; a tile inside an archive is ingested only as part of it, never on its own. Parsed on its own, an
+  IGBP tile gives as its version and key the MCD12Q1 collection its name carries (`061`). A land/ocean mask grid is
+  ingested on its own and archived under `NSIDC-LAND-OCEAN-MASK/1`; its name carries no version, so its version and
+  key are the NSIDC-0609 dataset version `1`.
 
 `LiberaDataProductFilename` accepts only DAILY and EVENT products, and `LiberaVersionPartitionedDataProductFilename`
 only VERSION products that are not ancillary; each rejects any other product where the name is made.

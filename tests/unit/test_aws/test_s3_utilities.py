@@ -16,7 +16,7 @@ from libera_utils.constants import DataLevel, DataProductIdentifier
 from libera_utils.io import filenaming
 
 # One sample file per external ancillary product, under the name ``put`` receives: the provider's name, or the SDC's
-# name for ERA5 and the version archives. VIIRS-NOAA20-M4-SDR ships radiance (IVCDB) and geolocation (ICDBG) files.
+# name for ERA5 and the IGBP version archive. VIIRS-NOAA20-M4-SDR ships radiance (IVCDB) and geolocation (ICDBG) files.
 EXTERNAL_PRODUCT_SAMPLES = {
     "CERES-NOAA20-CLDPIX": "CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2020041015.nc",
     "CERES-NOAA20-SSF": "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_101103.2023010100.nc",
@@ -26,7 +26,7 @@ EXTERNAL_PRODUCT_SAMPLES = {
     "VIIRS-NOAA20-M4-SDR-radiance": "IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5",
     "VIIRS-NOAA20-M4-SDR-geolocation": "ICDBG_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5",
     "NSIDC-ICE-SNOW": "NISE_AMSR2_20260610.HDFEOS",
-    "NSIDC-LAND-OCEAN-MASK": "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip",
+    "NSIDC-LAND-OCEAN-MASK": "EASE2_M36km.LOCImask_land50_coast0km.964x406.bin",
     "MODIS-IGBP": "MODIS-IGBP_061_20250724_R20261020T120000000000.zip",
     "ERA5-SINGLE-LEVEL": "ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250101T230000_R20251028T120000000000.nc",
     "ERA5-PRESSURE-LEVEL": "ECMWF_ERA5-PRESSURE-LEVEL_ERA5_20250101T000000_20250101T230000_R20251028T120000000000.nc",
@@ -359,7 +359,7 @@ class TestManualIngestPut:
             filenaming.LiberaVersionPartitionedDataProductFilename(
                 "some/dir/LIBERA_AUX_ADM-CAM_V3-14-159_R20270102T112233000000.nc"
             ),
-            filenaming.AncillaryVersionArchiveFilename("NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip"),
+            filenaming.NsidcLandOceanMaskFilename("EASE2_M36km.LOCImask_land50_coast0km.964x406.bin"),
         ]
         mock_manual_ingest.return_value = filenames
         args = argparse.Namespace(
@@ -420,10 +420,12 @@ class TestVerifyIngestion:
             ),
             pytest.param(filenaming.NsidcNiseFilename("NISE_AMSR2_20260610.HDFEOS"), id="nise"),
             pytest.param(
-                filenaming.AncillaryVersionArchiveFilename(
-                    "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip"
-                ),
+                filenaming.AncillaryVersionArchiveFilename("MODIS-IGBP_061_20250724_R20261020T120000000000.zip"),
                 id="version-archive",
+            ),
+            pytest.param(
+                filenaming.NsidcLandOceanMaskFilename("EASE2_M36km.LOCImask_land50_coast0km.964x406.bin"),
+                id="land-ocean-mask-grid",
             ),
             pytest.param(filenaming.L0Filename("P1590011SOMESCIENCEAAA99030231459001.PDS"), id="l0-pds"),
             pytest.param(filenaming.L0Filename("P1590011SOMESCIENCEAAA99030231459000.PDS"), id="l0-cr"),
