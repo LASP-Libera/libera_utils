@@ -210,20 +210,16 @@ NSIDC_LAND_OCEAN_MASK_REGEX = re.compile(
     r"\.(?P<columns>[0-9]+)x(?P<rows>[0-9]+)"
     r"\.bin$"
 )
-# A mask grid's name carries no version, and NSIDC-0609 has had only version 1, so every grid parses as "1". A grid of
-# a later version would still parse as "1"; its version archive is keyed by the version in the zip's name.
+# A mask grid's name carries no version, and NSIDC-0609 has had only version 1, so every grid parses as "1" and is
+# archived under NSIDC-LAND-OCEAN-MASK/1. A grid of a later version would still parse as "1".
 NSIDC_LAND_OCEAN_MASK_VERSION = "1"
+_NSIDC_LAND_OCEAN_MASK_FORM = "EASE2_M<resolution>km.LOCImask_land50_coast0km.<columns>x<rows>.bin"
 
-# The version-partitioned ancillary products (IGBP and the land/ocean mask) are ingested as one zip archive per
-# version, holding every file of that version, named by the SDC:
+# IGBP is ingested as one zip archive per version, holding every file of that version, named by the SDC:
 # ``<ProductID>_<version>_<production YYYYMMDD>_<revision>.zip``, archived under
-# ``<ProductID>/<version>/<production YYYYMMDD>``. The products are the DataProductIdentifier members at
-# DataLevel.ANC partitioned by PartitionScheme.VERSION.
-_ANCILLARY_ARCHIVE_PRODUCTS = tuple(
-    product
-    for product in DataProductIdentifier
-    if product.data_level is DataLevel.ANC and product.partition_scheme is PartitionScheme.VERSION
-)
+# ``<ProductID>/<version>/<production YYYYMMDD>``. The land/ocean mask, the other version-partitioned ancillary
+# product, is ingested one grid at a time (NsidcLandOceanMaskFilename).
+_ANCILLARY_ARCHIVE_PRODUCTS = (DataProductIdentifier.anc_modis_igbp,)
 
 ANCILLARY_VERSION_ARCHIVE_REGEX = re.compile(
     rf"^(?P<product_name>{'|'.join(re.escape(str(product)) for product in _ANCILLARY_ARCHIVE_PRODUCTS)})"
@@ -301,7 +297,7 @@ class AbstractValidFilename(ABC):
             If no filename class accepts the path. A ground-test capture or Libera data product name that is in its
             class's form but has a field the class rejects, such as a capture time that is not a two-hour bin start,
             is rejected with that class's message. A file that is ingested only inside a version archive (an
-            MCD12Q1 tile or an NSIDC-0609 grid) is rejected with a message naming that archive.
+            MCD12Q1 tile) is rejected with a message naming that archive.
         """
         for CandidateClass in (
             L0Filename,
@@ -313,6 +309,7 @@ class AbstractValidFilename(ABC):
             ModisViirsDailyFilename,
             ViirsSdrFilename,
             NsidcNiseFilename,
+            NsidcLandOceanMaskFilename,
             Era5Filename,
             AncillaryVersionArchiveFilename,
         ):
@@ -826,12 +823,12 @@ class _RejectedNameError(ValueError):
 
 
 def _version_archive_form(product: DataProductIdentifier) -> str:
-    """The name form of a version-partitioned ancillary product's version archive, for error messages.
+    """The name form of an ancillary product's version archive, for error messages.
 
     Parameters
     ----------
     product : DataProductIdentifier
-        A version-partitioned ancillary product.
+        An ancillary product ingested as a version archive (IGBP).
 
     Returns
     -------
@@ -839,6 +836,34 @@ def _version_archive_form(product: DataProductIdentifier) -> str:
         ``<ProductID>_<version>_<production YYYYMMDD>_<revision>.zip`` with the product's ID filled in.
     """
     return f"{product}_<version>_<production YYYYMMDD>_<revision>.zip"
+
+
+def _ancillary_version_ingest_instruction(product: DataProductIdentifier) -> str:
+    """How a version-partitioned ancillary product's files are ingested, as a sentence for error messages.
+
+    Parameters
+    ----------
+    product : DataProductIdentifier
+        A ``DataLevel.ANC`` product partitioned by ``PartitionScheme.VERSION``.
+
+    Returns
+    -------
+    : str
+        For IGBP, ingest inside its version archive; for the land/ocean mask, ingest each grid under its NSIDC name.
+
+    Raises
+    ------
+    ValueError
+        If the product is neither ingested as a version archive nor the land/ocean mask.
+    """
+    if product in _ANCILLARY_ARCHIVE_PRODUCTS:
+        return f"Ingest it inside its version archive, {_version_archive_form(product)}."
+    if product is DataProductIdentifier.anc_nsidc_land_ocean_mask:
+        return f"Ingest each grid under its NSIDC name, {_NSIDC_LAND_OCEAN_MASK_FORM} (NsidcLandOceanMaskFilename)."
+    raise ValueError(
+        f"{product} has no ingest form for a version-partitioned ancillary product. Add one to "
+        "_ancillary_version_ingest_instruction beside its filename class."
+    )
 
 
 def _validate_two_hour_bin_start(bin_start: datetime) -> datetime:
@@ -1115,7 +1140,7 @@ class LiberaDataProductFilename(AbstractDataProductFilename):
         product_id = DataProductIdentifier(parsed.product_name)
         if product_id.partition_scheme is PartitionScheme.VERSION:
             name_it = (
-                f"Ingest it inside its version archive, {_version_archive_form(product_id)}."
+                _ancillary_version_ingest_instruction(product_id)
                 if product_id.data_level is DataLevel.ANC
                 else "Name it with LiberaVersionPartitionedDataProductFilename."
             )
@@ -1411,8 +1436,9 @@ class LiberaVersionPartitionedDataProductFilename(AbstractDataProductFilename):
     A version-partitioned product, such as an ADM, is valid over more than one day (indefinitely until the next version
     update). Its filename carries no time range, so it has no applicable date. The period it covers is recorded in
     the file's variables and metadata. Only a DataProductIdentifier whose ``partition_scheme`` is
-    ``PartitionScheme.VERSION`` is accepted, and not an external ancillary (``DataLevel.ANC``) one, whose versions
-    are named by :class:`~libera_utils.io.filenaming.AncillaryVersionArchiveFilename`. A daily product is named by :class:`~libera_utils.io.filenaming.LiberaDataProductFilename`.
+    ``PartitionScheme.VERSION`` is accepted, and not an external ancillary (``DataLevel.ANC``) one: IGBP's versions
+    are named by :class:`~libera_utils.io.filenaming.AncillaryVersionArchiveFilename`, and the land/ocean mask's
+    grids by :class:`~libera_utils.io.filenaming.NsidcLandOceanMaskFilename`. A daily product is named by :class:`~libera_utils.io.filenaming.LiberaDataProductFilename`.
 
     Version-partitioned data product filenames follow the convention::
 
@@ -1471,9 +1497,8 @@ class LiberaVersionPartitionedDataProductFilename(AbstractDataProductFilename):
             )
         if product_id.data_level is DataLevel.ANC:
             raise ValueError(
-                f"{product_id} is an external ancillary product, so {_new_path.name} is not a valid filename for it: "
-                "each version is ingested as one zip named by AncillaryVersionArchiveFilename. Name it "
-                f"{_version_archive_form(product_id)}"
+                f"{product_id} is an external ancillary product, so {_new_path.name} is not a valid filename for it. "
+                f"{_ancillary_version_ingest_instruction(product_id)}"
             )
         if DataLevel(parsed.data_level) != product_id.data_level:
             raise ValueError(
@@ -1753,7 +1778,8 @@ class AncillaryDataProductFilename(AbstractDataProductFilename):
     composite gives its ``A`` date, the ninth day of the 16-day retrieval window it is computed from (the 8 days
     before to the 7 after), the day the retrieval weights most (LP DAAC VJ143C1 product description); a VIIRS SDR
     granule gives its start and stop times (``t``, ``e``); ERA5 gives its first and last hourly steps (end
-    inclusive). They are ``None`` for a version archive and the files inside it, whose names give no period.
+    inclusive). They are ``None`` for a version archive, the files inside it and a land/ocean mask grid, whose names
+    give no period.
 
     A CERES or NISE file's revision, and a NISE file's version, are in the file itself:
     :func:`~libera_utils.io.ancillary_metadata.read_ancillary_file_metadata` reads them. A filename class never
@@ -2079,7 +2105,7 @@ class ModisViirsDailyFilename(DailyAncillaryDataProductFilename):
 class AncillaryArchiveMemberFilename(AncillaryDataProductFilename):
     """Abstract base for the files of a version-partitioned ancillary product, held in its version archive.
 
-    IGBP and the land/ocean mask are ingested and archived as one zip per version, named by
+    IGBP is ingested and archived as one zip per version, named by
     :class:`~libera_utils.io.filenaming.AncillaryVersionArchiveFilename`. These classes parse the provider's name of
     a file inside that zip, so a reader can pick out the files it reads; a file of this kind is not ingested on its
     own, so :meth:`~libera_utils.io.filenaming.AbstractValidFilename.from_file_path` does not return one.
@@ -2252,19 +2278,25 @@ class NsidcNiseFilename(DailyAncillaryDataProductFilename):
         )
 
 
-class NsidcLandOceanMaskFilename(AncillaryArchiveMemberFilename):
+class NsidcLandOceanMaskFilename(AncillaryDataProductFilename):
     """Filename class for a grid of the NSIDC EASE-Grid 2.0 Land-Ocean-Coastline-Ice Masks (NSIDC-0609).
 
     Form: ``EASE2_M<resolution>km.LOCImask_land50_coast0km.<columns>x<rows>.bin``, a global (``M``) grid at
     3, 6.25, 9, 12.5, 25 or 36 km, e.g. ``EASE2_M36km.LOCImask_land50_coast0km.964x406.bin``. The browse images
     (``.png``) and the temperate (``T``) grids are not accepted.
 
-    The mask is version-partitioned (``PartitionScheme.VERSION``): its grids are ingested in one version archive,
-    and a grid has no applicable date. The name carries no version, so ``version`` is the NSIDC-0609 dataset
+    The mask is version-partitioned (``PartitionScheme.VERSION``): each grid is ingested on its own and archived
+    under ``<ProductID>/<version>``, ``NSIDC-LAND-OCEAN-MASK/1``, and a grid has no applicable date, so
+    ``utc_start`` / ``utc_end`` are ``None``. The name carries no version, so ``version`` is the NSIDC-0609 dataset
     version, ``"1"``.
     """
 
     _regex = NSIDC_LAND_OCEAN_MASK_REGEX
+
+    @property
+    def archive_prefix(self) -> str:
+        """Archive prefix ``<ProductID>/<version>``"""
+        return f"{self.data_product_id}/{self.filename_parts.version}"
 
     @staticmethod
     def _parse_match(d: dict[str, Any]) -> SimpleNamespace:
@@ -2282,8 +2314,8 @@ class NsidcLandOceanMaskFilename(AncillaryArchiveMemberFilename):
         """
         return SimpleNamespace(
             data_product_id=DataProductIdentifier.anc_nsidc_land_ocean_mask,
-            # TODO[LIBSDC-859]: Confirm the version Data Availability keys the mask on; its archive is keyed on the
-            # version in the zip's name
+            # TODO[LIBSDC-859]: Confirm the version Data Availability keys the mask on; the name carries none, so
+            # every grid is archived and keyed as version 1
             version=NSIDC_LAND_OCEAN_MASK_VERSION,
             revision=None,
             utc_start=None,
@@ -2297,17 +2329,16 @@ class NsidcLandOceanMaskFilename(AncillaryArchiveMemberFilename):
 class AncillaryVersionArchiveFilename(AncillaryDataProductFilename):
     """Filename class for the zip archive that holds every file of one version of a version-partitioned product.
 
-    IGBP (MCD12Q1 tiles) and the land/ocean mask (NSIDC-0609 grids) have no file per day, and one version is many
-    files, so the SDC ingests each version as one zip and names it
+    IGBP (MCD12Q1 tiles) has no file per day, and one version is many files, so the SDC ingests each version as one
+    zip and names it
     ``<ProductID>_<version>_<production YYYYMMDD>_<revision>.zip``, e.g.
     ``MODIS-IGBP_061_20250724_R20261020T120000000000.zip``.
 
-    - ``data_product_id`` is the product, one of the ``DataLevel.ANC`` products partitioned by
-      ``PartitionScheme.VERSION``.
-    - ``version`` is the version the archive holds: for IGBP the three-digit MCD12Q1 collection (``061``), for the
-      mask letters and digits.
-    - ``production_date`` is the UTC date the provider produced the version's files: for IGBP, one map year per
-      archive, the oldest tile's production date; for the mask, the date NSIDC produced that version.
+    - ``data_product_id`` is the product, ``MODIS-IGBP``. The land/ocean mask is ingested one grid at a time
+      (:class:`~libera_utils.io.filenaming.NsidcLandOceanMaskFilename`), so a zip named for it is not accepted.
+    - ``version`` is the version the archive holds, the three-digit MCD12Q1 collection (``061``).
+    - ``production_date`` is the UTC date the provider produced the version's files: one map year per archive, the
+      oldest tile's production date.
     - ``revision`` is the UTC time the SDC built the archive, ``R`` followed by ``YYYYMMDDTHHMMSSffffff``.
     - ``utc_start`` / ``utc_end`` are ``None``: the name gives no period.
 
@@ -2387,10 +2418,9 @@ class AncillaryVersionArchiveFilename(AncillaryDataProductFilename):
         )
 
 
-# The filename class of the files each version-partitioned ancillary product's archive holds, keyed by product.
+# The filename class of the files each version archive holds, keyed by the product ingested as a version archive.
 ANCILLARY_ARCHIVE_MEMBER_CLASSES: dict[DataProductIdentifier, type[AncillaryArchiveMemberFilename]] = {
     DataProductIdentifier.anc_modis_igbp: ModisIgbpFilename,
-    DataProductIdentifier.anc_nsidc_land_ocean_mask: NsidcLandOceanMaskFilename,
 }
 
 

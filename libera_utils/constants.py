@@ -86,10 +86,11 @@ class PartitionScheme(StrEnum):
       ``utc_start``. An ObsID that recurs within a day has one file, and one key, per occurrence.
     - VERSION: each file is valid over more than one day (indefinitely until the next version update). Its filename
       carries no time range, it is archived once under its product ID and version, and its key is its version in
-      PEP 440 form. A Libera product is named by LiberaVersionPartitionedDataProductFilename. An external ancillary
-      product with this scheme (IGBP and the land/ocean mask) is named by AncillaryVersionArchiveFilename: one
-      SDC-named zip per version, whose files keep their providers' names, archived under its version and production
-      date and keyed by its version as named.
+      PEP 440 form. A Libera product is named by LiberaVersionPartitionedDataProductFilename. IGBP is named by
+      AncillaryVersionArchiveFilename: one SDC-named zip per version, whose files keep their providers' names,
+      archived under its version and production date and keyed by its version as named. The land/ocean mask is
+      named by NsidcLandOceanMaskFilename: one file per grid under its NSIDC name, archived under its product ID and
+      version and keyed by that version.
 
     A new scheme needs:
 

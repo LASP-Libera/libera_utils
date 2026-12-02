@@ -1145,13 +1145,16 @@ def test_LiberaVersionPartitionedDataProductFilename_rejects_daily_filenames(pro
 def test_LiberaDataProductFilename_rejects_version_partitioned_products(product_id):
     """A version-partitioned product named with a time range is rejected where it is constructed, with the form to use
 
-    An ancillary one is ingested in its version archive; a Libera one is named by
-    LiberaVersionPartitionedDataProductFilename. from_file_path gives the same message rather than a generic one.
+    IGBP is ingested in its version archive, the land/ocean mask one grid at a time under its NSIDC name; a Libera one
+    is named by LiberaVersionPartitionedDataProductFilename. from_file_path gives the same message rather than a
+    generic one.
     """
     filename = (
         f"LIBERA_{product_id.data_level}_{product_id}_V1-2-3_20270102T000000_20270103T000000_R20270102T112233000000.nc"
     )
-    if product_id.data_level is DataLevel.ANC:
+    if product_id is DataProductIdentifier.anc_nsidc_land_ocean_mask:
+        expected = "has partition scheme VERSION.*Ingest each grid under its NSIDC name, EASE2_M<resolution>km"
+    elif product_id.data_level is DataLevel.ANC:
         expected = f"has partition scheme VERSION.*Ingest it inside its version archive, {product_id}_<version>"
     else:
         expected = "has partition scheme VERSION.*Name it with LiberaVersionPartitionedDataProductFilename"
@@ -1357,6 +1360,15 @@ ANCILLARY_SAMPLES = [
         dt.date(2026, 6, 11),
         "NSIDC-ICE-SNOW/2026/06/11",
         id="nise",
+    ),
+    pytest.param(
+        "EASE2_M36km.LOCImask_land50_coast0km.964x406_subset.bin",
+        filenaming.NsidcLandOceanMaskFilename,
+        DataProductIdentifier.anc_nsidc_land_ocean_mask,
+        "1",
+        None,
+        "NSIDC-LAND-OCEAN-MASK/1",
+        id="land-ocean-mask",
     ),
 ]
 
@@ -1703,11 +1715,6 @@ def test_ancillary_names_beyond_the_samples(name, filename_class, expected):
             id="archive-no-production-date",
         ),
         pytest.param(
-            "NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip",
-            filenaming.AncillaryVersionArchiveFilename,
-            id="archive-mask-no-production-date",
-        ),
-        pytest.param(
             "MODIS-IGBP_061_20251324_R20261020T120000000000.zip",
             filenaming.AncillaryVersionArchiveFilename,
             id="archive-production-date-month-13",
@@ -1739,14 +1746,6 @@ def test_ancillary_malformed_names_rejected(name, filename_class):
             "MODIS-IGBP/061/20250724",
             id="igbp",
         ),
-        pytest.param(
-            "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip",
-            DataProductIdentifier.anc_nsidc_land_ocean_mask,
-            "1",
-            dt.date(2000, 1, 1),
-            "NSIDC-LAND-OCEAN-MASK/1/20000101",
-            id="land-ocean-mask",
-        ),
     ],
 )
 def test_version_archive_name_parses(name, product, version, production_date, archive_prefix):
@@ -1767,14 +1766,28 @@ def test_version_archive_name_parses(name, product, version, production_date, ar
 
 
 def test_version_archive_covers_every_version_partitioned_ancillary_product():
-    """Every version-partitioned ancillary product has an archive form and a class for the files it holds."""
-    version_partitioned = {
-        product
-        for product in DataProductIdentifier
-        if product.data_level is DataLevel.ANC and product.partition_scheme is PartitionScheme.VERSION
-    }
+    """The version archive's products are those with a class for the files it holds: IGBP, not the land/ocean mask."""
+    assert (
+        set(filenaming.ANCILLARY_ARCHIVE_MEMBER_CLASSES)
+        == set(filenaming._ANCILLARY_ARCHIVE_PRODUCTS)
+        == {DataProductIdentifier.anc_modis_igbp}
+    )
 
-    assert set(filenaming.ANCILLARY_ARCHIVE_MEMBER_CLASSES) == version_partitioned
+
+def test_ancillary_version_ingest_instruction_raises_for_a_product_with_no_ingest_form():
+    """A product that is neither ingested as a version archive nor the land/ocean mask has no ingest advice."""
+    with pytest.raises(ValueError, match="has no ingest form"):
+        filenaming._ancillary_version_ingest_instruction(DataProductIdentifier.aux_adm_cam)
+
+
+def test_land_ocean_mask_archive_name_not_matched():
+    """A land/ocean mask zip is not a filename form: the mask is ingested one grid at a time."""
+    name = "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip"
+
+    with pytest.raises(ValueError, match="failed validation"):
+        filenaming.AncillaryVersionArchiveFilename(name)
+    with pytest.raises(ValueError, match="Unable to create a valid filename"):
+        filenaming.AbstractValidFilename.from_file_path(name)
 
 
 # Each archive member sample in tests/test_data/footprint_matching, with the archive that holds it, its member class,
@@ -1787,14 +1800,6 @@ ARCHIVE_MEMBER_SAMPLES = [
         DataProductIdentifier.anc_modis_igbp,
         "061",
         id="igbp",
-    ),
-    pytest.param(
-        "EASE2_M36km.LOCImask_land50_coast0km.964x406_subset.bin",
-        "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip",
-        filenaming.NsidcLandOceanMaskFilename,
-        DataProductIdentifier.anc_nsidc_land_ocean_mask,
-        "1",
-        id="land-ocean-mask",
     ),
 ]
 
@@ -1833,17 +1838,7 @@ def test_archive_member_sample_names_parse_only_inside_their_archive(
             "EASE2_M36km.LOCImask_land50_coast0km.964x406.bin",
             id="other-products-file",
         ),
-        pytest.param(
-            "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip",
-            "global/EASE2_M36km.LOCImask_land50_coast0km.964x406.png",
-            id="browse-image",
-        ),
-        pytest.param(
-            "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip",
-            "temperate/EASE2_T6.25km.LOCImask_land50_coast0km.5552x2160.bin",
-            id="temperate-grid",
-        ),
-        pytest.param("NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip", "global/", id="directory"),
+        pytest.param("MODIS-IGBP_061_20250724_R20261020T120000000000.zip", "tiles/", id="directory"),
     ],
 )
 def test_archive_member_filename_is_none_for_other_files(archive_name, member_name):

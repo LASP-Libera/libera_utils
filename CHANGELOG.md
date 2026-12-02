@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING:** The land/ocean mask (`NSIDC-LAND-OCEAN-MASK`) is ingested one NSIDC-0609 grid at a time, not as a version zip. `NsidcLandOceanMaskFilename` derives from `AncillaryDataProductFilename` instead of `AncillaryArchiveMemberFilename`, and its `archive_prefix` returns `NSIDC-LAND-OCEAN-MASK/1` instead of raising `TypeError`. `AbstractValidFilename.from_file_path` and `s3-utils put` accept a grid. `AncillaryVersionArchiveFilename` and `ANCILLARY_VERSION_ARCHIVE_REGEX` accept only `MODIS-IGBP`, so `from_file_path` and `put` no longer accept a mask zip, and `ANCILLARY_ARCHIVE_MEMBER_CLASSES` maps only `MODIS-IGBP`.
+
 ## [5.30.0] - 2026-12-02
 
 _Note:_ The changes below to the FMATCH and SCENE-ID products, their inputs, their runs and their Python API are not
