@@ -7,13 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- The SWC, LWC and solar diffuser combiners (`cal_combine_swc_*`, `cal_combine_lwc_*`, `cal_combine_solar_*`) declare the azimuth and elevation CK kernels (`spice_az_ck`, `spice_el_ck`) as required inputs, so `get_combiner_inputs` returns them after their L1A inputs.
-
 ### Changed
 
-- **BREAKING:** `get_combiner_inputs()` returns DAILY SPICE products (AZROT-CK, ELSCAN-CK) for the SWC, LWC and solar combiners. A consumer that declares or checks a combiner's inputs against it must add the CKs to those steps.
+- **BREAKING:** The SWC, LWC and solar diffuser combiners (`cal_combine_swc_*`, `cal_combine_lwc_*`, `cal_combine_solar_*`) declare the azimuth and elevation CK kernels (`spice_az_ck`, `spice_el_ck`) as required inputs, so `get_combiner_inputs()` returns these DAILY SPICE products after their L1A inputs. A consumer that declares or checks a combiner's inputs against it must add the CKs to those steps.
 - `data/cal_combiner_inputs.csv` `required_inputs` may name DAILY L1A or DAILY SPICE products; any other input, an EVENT-partitioned L1A product included, raises `ValueError` at import.
 
 ## [5.30.0] - 2026-12-02
