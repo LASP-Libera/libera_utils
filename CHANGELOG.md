@@ -10,9 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - An IGBP version archive (`AncillaryVersionArchiveFilename` for `MODIS-IGBP`) gives `utc_start` and `utc_end`: its production date at 00:00 UTC to two calendar years later, end exclusive, with Feb 29 moving to Mar 1. A land/ocean mask archive still gives `None`. (LIBSDC-859)
-- `NsidcNiseFilename.version` is `"1"`, the version the SDC records for a name that carries none (`NSIDC_NISE_VERSION`); the file's own `VERSIONID` is still read by `read_ancillary_file_metadata`. (LIBSDC-859)
-- A land/ocean mask archive's `archive_prefix` is `<ProductID>/<version>`; an IGBP archive keeps `<ProductID>/<version>/<production YYYYMMDD>`. Not breaking: no mask archive has been ingested into any SDC archive. (LIBSDC-859)
-- `AncillaryDataProductFilename.version` is annotated `-> str`: every ancillary class gives a version. (LIBSDC-859)
+- A land/ocean mask archive's `archive_prefix` is `<ProductID>/<version>`; an IGBP archive keeps `<ProductID>/<collection>/<production YYYYMMDD>`. Not breaking: no mask archive has been ingested into any SDC archive. (LIBSDC-859)
+- **BREAKING:** An IGBP version archive's `version` and `partition_key` are its production date as named (`20250724`), the oldest tile's, instead of its MCD12Q1 collection (`061`); the collection is `filename_parts.collection`, and the archive is still stored under `<ProductID>/<collection>/<production YYYYMMDD>`. A land/ocean mask archive's name carries NSIDC-0609's publication date where IGBP's carries its production date. (LIBSDC-859)
 
 ## [5.31.0] - 2026-12-03
 
