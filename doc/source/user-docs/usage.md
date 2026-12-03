@@ -26,8 +26,9 @@ subcommands:
     ecr-upload          Upload a docker image to the ECR repository for a specific algorithm and register its
                         version(s)
     step-function-trigger
-                        Manually trigger a single processing step for one applicable date
-    manual-processing   Manually run a custom processing DAG (or the default DAG) for one or more applicable dates
+                        Request one L2 team processing step for one applicable date
+    manual-processing   Request processing of one or more steps (and optionally their downstream steps) for one
+                        or more applicable dates
     l1a-processing      Request L1A 24-hour processing for an APID and an applicable date
     register-algorithm-image
                         Emit a NewAlgorithmImage event for an already-uploaded ECR image so the SDC Registrar
@@ -254,7 +255,70 @@ options:
   -v, --verbose         set DEBUG level logging output (otherwise set by LIBSDP_STREAM_LOG_LEVEL)
 ```
 
+### Sub-Command `manual-processing`
+
+Sends one manual processing request to the SDC event bus. The SDC runs the start steps (and, with
+`--process-downstream`, every step downstream of them) from its processing DAG, one run per date, as campaign runs
+that wait behind routine processing. Input products must already be ingested.
+
+The request is sent as the team that owns the start steps: the CLI assumes that team's L2 role and the event's source
+is `processing-request.<team>`. Start steps no L2 team owns (SPICE, L1B, SDC aux steps) are sent as
+`processing-request.admin` with your own credentials, which only SDC developers and CI may do. All start steps must
+belong to one team. With more than 3 dates, the CLI asks before sending; the request is sent unless you answer no.
+
+The CLI prints the request id. Keep it: the SDC answers the request in the CloudWatch log group
+`dagster-manual-request-log`, in a log stream named after it (accepted with its run ids, or rejected and why), and
+every run of the request is tagged `libera/request_id=<request id>` in the Dagster UI. `--verify` waits for that
+answer. The SDC checks the request against its DAG (your team owns every step in the run, each pinned step is in the
+run, each pinned product is an input of its step), so a request can be rejected after it is sent.
+
+```shell
+usage: libera-utils manual-processing [-h]
+                                      (--applicable-dates DATE [DATE ...] | --start-date START_DATE)
+                                      [--end-date END_DATE] --start-steps STEP [STEP ...]
+                                      [--process-downstream] [--run-config RUN_CONFIG]
+                                      [--campaign CAMPAIGN] [--verify] [--wait-time WAIT_TIME]
+                                      [--profile PROFILE]
+
+options:
+  -h, --help            show this help message and exit
+  --applicable-dates DATE [DATE ...]
+                        One or more applicable dates to process, one run per date. Format: YYYY-MM-DD
+  --start-date START_DATE
+                        First applicable date of a range to process, with --end-date.
+  --end-date END_DATE   Last applicable date (included) of a range to process, with --start-date.
+  --start-steps STEP [STEP ...]
+                        Processing step IDs to run, all owned by one team.
+  --process-downstream  Also run every step downstream of the start steps.
+  --run-config RUN_CONFIG
+                        Version pins, as a JSON object or the path to a JSON file holding one.
+  --campaign CAMPAIGN   Campaign id the runs are tagged with. Default: manual-requests-<current UTC time>.
+  --verify              Wait for the SDC's answer in the request log.
+  --wait-time WAIT_TIME
+                        Maximum time in seconds to wait for the SDC's answer. Default is 120.
+  --profile PROFILE     AWS profile name of your own (SSO) login.
+```
+
+`--run-config` pins versions for some steps of the run, one entry per step. `algorithm_version` replaces the
+step's algorithm image version spec, and `input_version_specs` the version specs of some of its own inputs, keyed by
+product id. A spec is a PEP 440 specifier (`"==1.2.0"`, `">=1.0,<2.0"`) or a list of exact versions. Steps left out
+use the versions the processing DAG gives them.
+
+```shell
+# One step, one date:
+libera-utils manual-processing --applicable-dates 2026-11-23 --start-steps l1b-cam --campaign l1b-cam-november
+# A step and everything downstream of it over a date range, pinning an L2 step's algorithm version:
+libera-utils manual-processing --start-date 2026-11-22 --end-date 2026-11-23 --start-steps l1b-cam \
+    --process-downstream --run-config '{"l2-unf-rad-cam": {"algorithm_version": "==1.2.0"}}' --verify
+# Pins from a file, here pinning the version of an input:
+#   pins.json: {"l2-toa-flux-cam": {"input_version_specs": {"UNF-RAD-CAM": "==1.2.0"}}}
+libera-utils manual-processing --applicable-dates 2026-11-22 --start-steps l2-toa-flux-cam --run-config pins.json
+```
+
 ### Sub-Command `step-function-trigger`
+
+Sends the same request as `manual-processing` with fewer options: one step owned by your L2 team, one date, without
+its downstream steps. SDC-owned steps are requested with `manual-processing`.
 
 ```shell
 usage: libera-utils step-function-trigger [-h] [--verify] [--wait-time WAIT_TIME]
@@ -262,15 +326,15 @@ usage: libera-utils step-function-trigger [-h] [--verify] [--wait-time WAIT_TIME
                                           algorithm_name applicable_day
 
 positional arguments:
-  algorithm_name        Processing step identifier to run
-  applicable_day        Day of data to run. Format: YYYY-MM-DD
+  algorithm_name        ID of the L2 team algorithm (processing step) you want to run.
+  applicable_day        Day of data you want to run. Format: YYYY-MM-DD
 
 options:
   -h, --help            show this help message and exit
-  --verify              Poll the Coordination Table to verify that the job was created
+  --verify              Wait for the SDC's answer in the request log.
   --wait-time WAIT_TIME
-                        Maximum verification wait in seconds. Default is 60.
-  --profile PROFILE     AWS profile name to use. If not set, the default profile is used.
+                        Maximum time in seconds to wait for the SDC's answer. Default is 120.
+  --profile PROFILE     AWS profile name of your own (SSO) login.
 ```
 
 ### Sub-Command `l1a-processing`

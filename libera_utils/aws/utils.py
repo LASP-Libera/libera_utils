@@ -35,8 +35,9 @@ def get_l2_team_role_session(
 
     Libera SDC users authenticate (via their AWS config/SSO or an explicit profile) to a "base" role that grants no
     permissions directly but is permitted to assume one or more L2 team roles. This includes the generic
-    ``LiberaUtils`` role (used by ``s3-utils put`` and ``manual-processing``) as well as per-team L2 roles (used by
-    ``ecr-upload`` to push to a specific algorithm's ECR repo). This function resolves the base credentials, assumes
+    ``LiberaUtils`` role (used by ``s3-utils put``) as well as per-team L2 roles (used by ``ecr-upload`` to push to a
+    specific algorithm's ECR repo, and by ``manual-processing`` and ``step-function-trigger`` to send a team's
+    processing request). This function resolves the base credentials, assumes
     the requested role, and returns a new session backed by the assumed-role credentials.
 
     Parameters

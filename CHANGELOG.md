@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING:** `manual-processing` and `step-function-trigger` send a manual processing request for the SDC's Dagster orchestration (LIBSDC-920), which a `legacy` SDC account does not read. The event's source is `processing-request.<team>`, the lowercased L2 role name of the team that owns every start step, sent with that team's role, or `processing-request.admin`, sent with the caller's own credentials, when no L2 team owns any start step; start steps of more than one team are an error. The detail carries `request_id`, `requester` (the caller's identity), `campaign_id`, `applicable_dates`, `start_processing_step_ids`, `process_downstream` and `run_config`, and no longer `dag` or `job_ids`.
+- **BREAKING:** `manual-processing` takes dates as `--applicable-dates DATE [DATE ...]` or `--start-date`/`--end-date` instead of positional arguments, requires `--start-steps` with at least one step, replaces `--no-process-downstream` with `--process-downstream` (downstream steps are off by default), replaces `--dag-config` with `--run-config` (version pins, a JSON object or a path to one, checked for valid step ids, product ids and version specs before sending), and adds `--campaign` (default `manual-requests-<current UTC time>`). With more than 3 dates it asks before sending and sends unless the user answers no.
+- **BREAKING:** `step-function-trigger` accepts only a step an L2 team owns, and never requests downstream steps.
+- `--verify` on both commands waits for the SDC's answer in the `dagster-manual-request-log` CloudWatch log stream named after the request id, instead of polling the Coordination Table: it raises `ValueError` with the reason when the request was rejected, and logs the run ids when it was accepted. `--wait-time` defaults to 120 seconds. Both commands log the request id.
+- **BREAKING:** `start_manual_processing` and `step_function_trigger` take `profile_name` instead of `boto_session`, and return the request id. `start_manual_processing` takes the start steps as its second argument, and `run_config`, `campaign_id` and `allow_admin` instead of `custom_dag_config` and `job_ids`.
+
+### Added
+
+- `libera_utils.aws.manual_processing`: `build_request_detail`, `send_request`, `verify_request`, `parse_run_config` with the `NodeVersionPins` model, `expand_date_range`, `team_for_steps`, `request_source` and `requester_from_identity`.
+
+### Removed
+
+- `_validate_dag_config`, `_verify_jobs_created` and `_verify_start_nodes_running`, and the `make_coordination_table` test fixture.
+
 ## [5.30.0] - 2026-12-02
 
 _Note:_ The changes below to the FMATCH and SCENE-ID products, their inputs, their runs and their Python API are not
