@@ -704,7 +704,7 @@ class ProcessingStepIdentifier(StrEnum):
 
     # Calibration combiner steps: one step per CAL product, all sharing one ECR repository.
     # Each consumes the TRIMMED NOM-HK product of its ObsID (data/obsid_registry.csv) and the
-    # L1A inputs listed for it in data/cal_combiner_inputs.csv.
+    # DAILY L1A and SPICE inputs listed for it in data/cal_combiner_inputs.csv.
     # Gain and Noise Calibration (ObsID 512 + 515)
     cal_combine_gain = (
         "cal-combine-gain",
