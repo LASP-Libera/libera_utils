@@ -1152,7 +1152,7 @@ def test_LiberaDataProductFilename_rejects_version_partitioned_products(product_
         f"LIBERA_{product_id.data_level}_{product_id}_V1-2-3_20270102T000000_20270103T000000_R20270102T112233000000.nc"
     )
     if product_id.data_level is DataLevel.ANC:
-        expected = f"has partition scheme VERSION.*Ingest it inside its version archive, {product_id}_<version>"
+        expected = f"has partition scheme VERSION.*Ingest it inside its version archive, {product_id}_<"
     else:
         expected = "has partition scheme VERSION.*Name it with LiberaVersionPartitionedDataProductFilename"
     with pytest.raises(ValueError, match=expected):
@@ -1353,7 +1353,7 @@ ANCILLARY_SAMPLES = [
         "NISE_AMSR2_20260611_subset.HDFEOS",
         filenaming.NsidcNiseFilename,
         DataProductIdentifier.anc_nsidc_ice_snow,
-        "1",
+        None,
         dt.date(2026, 6, 11),
         "NSIDC-ICE-SNOW/2026/06/11",
         id="nise",
@@ -1729,7 +1729,7 @@ def test_ancillary_names_beyond_the_samples(name, filename_class, expected):
         pytest.param(
             "MODIS-IGBP_2025_20250724_R20261020T120000000000.zip",
             filenaming.AncillaryVersionArchiveFilename,
-            id="archive-igbp-version-not-collection",
+            id="archive-igbp-collection-not-three-digits",
         ),
     ],
 )
@@ -1743,12 +1743,13 @@ def test_ancillary_malformed_names_rejected(name, filename_class):
 
 
 @pytest.mark.parametrize(
-    ("name", "product", "version", "production_date", "utc_start", "utc_end", "archive_prefix"),
+    ("name", "product", "collection", "version", "production_date", "utc_start", "utc_end", "archive_prefix"),
     [
         pytest.param(
             "MODIS-IGBP_061_20250724_R20261020T120000000000.zip",
             DataProductIdentifier.anc_modis_igbp,
             "061",
+            "20250724",
             dt.date(2025, 7, 24),
             dt.datetime(2025, 7, 24, tzinfo=dt.UTC),
             dt.datetime(2027, 7, 24, tzinfo=dt.UTC),
@@ -1758,6 +1759,7 @@ def test_ancillary_malformed_names_rejected(name, filename_class):
         pytest.param(
             "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip",
             DataProductIdentifier.anc_nsidc_land_ocean_mask,
+            None,
             "1",
             dt.date(2000, 1, 1),
             None,
@@ -1767,16 +1769,22 @@ def test_ancillary_malformed_names_rejected(name, filename_class):
         ),
     ],
 )
-def test_version_archive_name_parses(name, product, version, production_date, utc_start, utc_end, archive_prefix):
-    """A version archive's name gives its product, version, production date, revision, coverage and archive prefix:
-    IGBP is stored by version and production date and covers two calendar years from that date, and the mask is
-    stored by version and has no coverage."""
+def test_version_archive_name_parses(
+    name, product, collection, version, production_date, utc_start, utc_end, archive_prefix
+):
+    """A version archive's name gives its product, collection, version, date, revision, coverage and archive prefix:
+    IGBP's version and partition key are its production date, it is stored by collection and production date and
+    covers two calendar years from that date; the mask's version is the one in its name, and it is stored by version
+    and has no coverage."""
     fn = filenaming.AbstractValidFilename.from_file_path(name)
 
     assert type(fn) is filenaming.AncillaryVersionArchiveFilename
     assert _accepting_classes(name) == [filenaming.AncillaryVersionArchiveFilename]
     assert fn.data_product_id is product
+    assert fn.filename_parts.collection == collection
     assert fn.filename_parts.version == version
+    assert fn.version == version
+    assert fn.partition_key == version
     assert fn.filename_parts.production_date == production_date
     assert fn.filename_parts.revision == dt.datetime(2026, 10, 20, 12, tzinfo=dt.UTC)
     assert fn.filename_parts.utc_start == utc_start
@@ -1841,7 +1849,7 @@ def test_archive_member_sample_names_parse_only_inside_their_archive(
         _ = member.archive_prefix
     with pytest.raises(ValueError, match="ingested only inside its version archive") as excinfo:
         filenaming.AbstractValidFilename.from_file_path(upstream_name)
-    assert f"{product}_<version>_<production YYYYMMDD>_<revision>.zip" in str(excinfo.value)
+    assert filenaming._version_archive_form(product) in str(excinfo.value)
 
 
 @pytest.mark.parametrize(
@@ -2071,7 +2079,7 @@ def test_L0Filename_has_no_partition_key_or_version(name):
         (
             filenaming.AncillaryVersionArchiveFilename,
             "MODIS-IGBP_061_20250724_R20261020T120000000000.zip",
-            "061",
+            "20250724",
             dt.datetime(2026, 10, 20, 12, tzinfo=dt.UTC),
         ),
         (
