@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `libera_utils.aws.manual_processing`: `build_request_detail`, `send_request`, `verify_request`, `parse_run_config` with the `NodeVersionPins` model, `expand_date_range`, `login_role`, `is_admin_login`, `team_for_steps`, `request_source` and `requester_from_identity`.
 
+- Declare `packaging` as a dependency; `filenaming` and `manual_processing` import it.
+
 ### Removed
 
 - `_validate_dag_config`, `_verify_jobs_created` and `_verify_start_nodes_running`, and the `make_coordination_table` test fixture.
