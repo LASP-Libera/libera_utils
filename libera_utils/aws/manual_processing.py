@@ -819,8 +819,35 @@ def step_function_trigger(
     )
 
 
+def _look_up_status(parsed_args: argparse.Namespace, request_options: dict[str, Any]) -> None:
+    """Handle ``--status``: look up a request sent earlier (``request_status``) instead of sending one.
+
+    Parameters
+    ----------
+    parsed_args : argparse.Namespace
+        The parsed CLI arguments, with ``status``, ``wait_time`` and ``profile``.
+    request_options : dict[str, Any]
+        The command's options for sending a request, by their CLI names, with their values; any one given is an error.
+
+    Raises
+    ------
+    ValueError
+        If a request option was given with ``--status``.
+    """
+    given = [option for option, value in request_options.items() if value]
+    if given:
+        raise ValueError(f"--status looks up a request and takes only --wait-time and --profile, not {given}.")
+    request_status(
+        parsed_args.status,
+        profile_name=parsed_args.profile,
+        wait_time=parsed_args.wait_time if parsed_args.wait_time is not None else 0,
+    )
+
+
 def step_function_trigger_cli_handler(parsed_args: argparse.Namespace) -> None:
     """CLI handler function for the ``step-function-trigger`` subcommand.
+
+    With ``--status``, looks up a request sent earlier; otherwise sends one for the step and day.
 
     Parameters
     ----------
@@ -833,12 +860,25 @@ def step_function_trigger_cli_handler(parsed_args: argparse.Namespace) -> None:
     )
     logger.debug(f"CLI args: {parsed_args}")
 
+    if parsed_args.status:
+        _look_up_status(
+            parsed_args,
+            {
+                "algorithm_name": parsed_args.algorithm_name,
+                "applicable_day": parsed_args.applicable_day,
+                "--verify": parsed_args.verify,
+            },
+        )
+        return
+    if not (parsed_args.algorithm_name and parsed_args.applicable_day):
+        raise ValueError("algorithm_name and applicable_day are required to send a request.")
+
     step_function_trigger(
         parsed_args.algorithm_name,
         parsed_args.applicable_day,
         profile_name=parsed_args.profile,
         verify=parsed_args.verify,
-        wait_time=parsed_args.wait_time,
+        wait_time=parsed_args.wait_time if parsed_args.wait_time is not None else DEFAULT_VERIFY_WAIT_SECONDS,
     )
 
 
@@ -861,24 +901,19 @@ def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
     logger.debug(f"CLI args: {parsed_args}")
 
     if parsed_args.status:
-        request_options = {
-            "--applicable-dates": parsed_args.applicable_dates,
-            "--start-date": parsed_args.start_date,
-            "--end-date": parsed_args.end_date,
-            "--start-steps": parsed_args.start_steps,
-            "--process-downstream": parsed_args.process_downstream,
-            "--run-config": parsed_args.run_config,
-            "--campaign": parsed_args.campaign,
-            "-y": parsed_args.yes,
-            "--verify": parsed_args.verify,
-        }
-        given = [option for option, value in request_options.items() if value]
-        if given:
-            raise ValueError(f"--status looks up a request and takes only --wait-time and --profile, not {given}.")
-        request_status(
-            parsed_args.status,
-            profile_name=parsed_args.profile,
-            wait_time=parsed_args.wait_time if parsed_args.wait_time is not None else 0,
+        _look_up_status(
+            parsed_args,
+            {
+                "--applicable-dates": parsed_args.applicable_dates,
+                "--start-date": parsed_args.start_date,
+                "--end-date": parsed_args.end_date,
+                "--start-steps": parsed_args.start_steps,
+                "--process-downstream": parsed_args.process_downstream,
+                "--run-config": parsed_args.run_config,
+                "--campaign": parsed_args.campaign,
+                "-y": parsed_args.yes,
+                "--verify": parsed_args.verify,
+            },
         )
         return
 

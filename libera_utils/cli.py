@@ -210,17 +210,30 @@ def parse_cli_args(cli_args: list):
         description="Request one processing step, owned by your L2 team, for one applicable date, without its "
         "downstream steps. Sends the same manual processing request as manual-processing, as your team, from an L2 "
         "developer login only; SDC developers use manual-processing. Input products must already be ingested into the "
-        "SDC.",
+        "SDC. With --status, looks up a request sent earlier instead.",
     )
     sfn_trigger_parser.set_defaults(func=mp.step_function_trigger_cli_handler)
+    # Optional for argparse so that --status can stand alone; the handler requires both to send a request.
     sfn_trigger_parser.add_argument(
         "algorithm_name",
         type=str,
+        nargs="?",
         choices=[str(step) for step in ProcessingStepIdentifier if step.l2_team_iam_role is not None],
-        help="ID of the L2 team algorithm (processing step) you want to run.",
+        help="ID of the L2 team algorithm (processing step) you want to run; required to send a request.",
     )
     sfn_trigger_parser.add_argument(
-        "applicable_day", type=str, help="Day of data you want to run. Format of date: YYYY-MM-DD"
+        "applicable_day",
+        type=str,
+        nargs="?",
+        help="Day of data you want to run; required to send a request. Format of date: YYYY-MM-DD",
+    )
+    sfn_trigger_parser.add_argument(
+        "--status",
+        type=str,
+        metavar="REQUEST_ID",
+        help="Look up a request sent earlier, by the request id the command printed, instead of sending one: whether "
+        "the SDC accepted or rejected it, its run, whether it failed, and the products it has archived so far. Takes "
+        "only --wait-time and --profile.",
     )
     sfn_trigger_parser.add_argument(
         "--verify",
@@ -231,9 +244,10 @@ def parse_cli_args(cli_args: list):
     sfn_trigger_parser.add_argument(
         "--wait-time",
         type=float,
-        default=mp.DEFAULT_VERIFY_WAIT_SECONDS,
-        help="Maximum time in seconds to wait for the SDC's answer (only used with --verify). "
-        f"Default is {mp.DEFAULT_VERIFY_WAIT_SECONDS}.",
+        default=None,
+        help="Maximum time in seconds to wait, with --verify for the SDC's answer and the products, with --status for "
+        f"anything still missing. Default is {mp.DEFAULT_VERIFY_WAIT_SECONDS} with --verify, 0 (look once) with "
+        "--status.",
     )
     sfn_trigger_parser.add_argument(
         "--profile",

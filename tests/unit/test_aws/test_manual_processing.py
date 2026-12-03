@@ -801,19 +801,67 @@ def test_manual_processing_cli_handler_three_dates_do_not_ask(mock_start, mock_i
     mock_start.assert_called_once()
 
 
+def _step_function_trigger_args(**changes) -> argparse.Namespace:
+    """Build a step-function-trigger Namespace for one team step and one day, changed by ``changes``."""
+    args = {
+        "func": mp.step_function_trigger_cli_handler,
+        "algorithm_name": "l2-cf-cam",
+        "applicable_day": "2030-01-01",
+        "status": None,
+        "verify": True,
+        "wait_time": 60,
+        "profile": "test-profile",
+    }
+    args.update(changes)
+    return argparse.Namespace(**args)
+
+
+@pytest.mark.parametrize(("wait_time", "expected"), [(60, 60), (None, mp.DEFAULT_VERIFY_WAIT_SECONDS)])
 @patch("libera_utils.aws.manual_processing.step_function_trigger")
-def test_step_function_trigger_cli_handler(mock_trigger):
-    args = argparse.Namespace(
-        func=mp.step_function_trigger_cli_handler,
-        algorithm_name="l2-cf-cam",
-        applicable_day="2030-01-01",
-        wait_time=60,
-        verify=True,
-        profile="test-profile",
+def test_step_function_trigger_cli_handler(mock_trigger, wait_time, expected):
+    mp.step_function_trigger_cli_handler(_step_function_trigger_args(wait_time=wait_time))
+
+    mock_trigger.assert_called_once_with(
+        "l2-cf-cam", "2030-01-01", profile_name="test-profile", verify=True, wait_time=expected
+    )
+
+
+@pytest.mark.parametrize(("wait_time", "expected"), [(None, 0), (600, 600)])
+@patch("libera_utils.aws.manual_processing.step_function_trigger")
+@patch("libera_utils.aws.manual_processing.request_status")
+def test_step_function_trigger_cli_handler_status_looks_up_the_request(mock_status, mock_trigger, wait_time, expected):
+    request_id = str(ULID())
+    args = _step_function_trigger_args(
+        status=request_id, algorithm_name=None, applicable_day=None, verify=False, wait_time=wait_time
     )
 
     mp.step_function_trigger_cli_handler(args)
 
-    mock_trigger.assert_called_once_with(
-        "l2-cf-cam", "2030-01-01", profile_name="test-profile", verify=True, wait_time=60
-    )
+    mock_status.assert_called_once_with(request_id, profile_name="test-profile", wait_time=expected)
+    mock_trigger.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "changes", [{"algorithm_name": "l2-cf-cam"}, {"applicable_day": "2030-01-01"}, {"verify": True}]
+)
+@patch("libera_utils.aws.manual_processing.step_function_trigger")
+@patch("libera_utils.aws.manual_processing.request_status")
+def test_step_function_trigger_cli_handler_status_takes_no_request_options(mock_status, mock_trigger, changes):
+    args = _step_function_trigger_args(status=str(ULID()), algorithm_name=None, applicable_day=None, verify=False)
+    for name, value in changes.items():
+        setattr(args, name, value)
+
+    with pytest.raises(ValueError, match="--status looks up a request and takes only --wait-time and --profile"):
+        mp.step_function_trigger_cli_handler(args)
+
+    mock_status.assert_not_called()
+    mock_trigger.assert_not_called()
+
+
+@pytest.mark.parametrize("changes", [{"algorithm_name": None}, {"applicable_day": None}])
+@patch("libera_utils.aws.manual_processing.step_function_trigger")
+def test_step_function_trigger_cli_handler_needs_a_step_and_a_day(mock_trigger, changes):
+    with pytest.raises(ValueError, match="algorithm_name and applicable_day are required to send a request"):
+        mp.step_function_trigger_cli_handler(_step_function_trigger_args(**changes))
+
+    mock_trigger.assert_not_called()

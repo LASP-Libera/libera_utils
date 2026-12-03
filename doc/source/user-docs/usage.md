@@ -321,8 +321,8 @@ libera-utils manual-processing --applicable-dates 2026-11-22 --start-steps l2-to
 ```
 
 `--status <request id>` looks up a request sent earlier with `manual-processing` or `step-function-trigger`, by the
-request id the command printed: whether the SDC accepted it (and its runs) or rejected it (and why), any run that
-failed, and the products its runs have archived so far. It looks once, or waits up to `--wait-time` for what is
+request id the command printed (`step-function-trigger --status` makes the same lookup): whether the SDC accepted it
+(and its runs) or rejected it (and why), any run that failed, and the products its runs have archived so far. It looks once, or waits up to `--wait-time` for what is
 still missing. It reads with an SDC developer's own login, or through the `LiberaUtils` role for an L2 developer.
 
 ```shell
@@ -335,23 +335,30 @@ libera-utils manual-processing --status 01KB8Z5W7Q2R3S4T5V6W7X8Y9Z --wait-time 3
 ### Sub-Command `step-function-trigger`
 
 Sends the same request as `manual-processing` with fewer options: one step owned by your L2 team, one date, without
-its downstream steps, from an L2 developer login only. SDC developers use `manual-processing`.
+its downstream steps, from an L2 developer login only. SDC developers use `manual-processing`. With
+`--status <request id>`, it looks up a request sent earlier instead, the same lookup as `manual-processing --status`.
 
 ```shell
-usage: libera-utils step-function-trigger [-h] [--verify] [--wait-time WAIT_TIME]
+usage: libera-utils step-function-trigger [-h] [--status REQUEST_ID] [--verify] [--wait-time WAIT_TIME]
                                           [--profile PROFILE]
-                                          algorithm_name applicable_day
+                                          [algorithm_name] [applicable_day]
 
 positional arguments:
-  algorithm_name        ID of the L2 team algorithm (processing step) you want to run.
-  applicable_day        Day of data you want to run. Format: YYYY-MM-DD
+  algorithm_name        ID of the L2 team algorithm (processing step) you want to run; required to send a request.
+  applicable_day        Day of data you want to run; required to send a request. Format: YYYY-MM-DD
 
 options:
   -h, --help            show this help message and exit
+  --status REQUEST_ID   Look up a request sent earlier instead of sending one. Takes only --wait-time and --profile.
   --verify              Wait for the SDC's answer, then for the products the run archives.
   --wait-time WAIT_TIME
-                        Maximum time in seconds to wait for the SDC's answer and the products. Default is 120.
+                        Maximum time in seconds to wait. Default is 120 with --verify, 0 (look once) with --status.
   --profile PROFILE     AWS profile name of your own (SSO) login.
+```
+
+```shell
+libera-utils step-function-trigger l2-cf-cam 2026-11-22 --verify
+libera-utils step-function-trigger --status 01KB8Z5W7Q2R3S4T5V6W7X8Y9Z
 ```
 
 ### Sub-Command `l1a-processing`
