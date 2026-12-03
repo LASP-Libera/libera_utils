@@ -251,9 +251,10 @@ def parse_cli_args(cli_args: list):
         description="Request processing by sending a manual processing request to the SDC event bus. An SDC "
         "developer or CI login sends it as admin, for any steps; an L2 developer login sends it as the L2 team that "
         "owns every start step. The SDC runs the steps from its processing DAG, one run per date. Input products must "
-        "already be ingested into the SDC.",
+        "already be ingested into the SDC. With --status, looks up a request sent earlier instead.",
     )
     manual_processing_parser.set_defaults(func=mp.manual_processing_cli_handler)
+    # One of these is required: the dates of a new request, or --status to look up an earlier one.
     dates_group = manual_processing_parser.add_mutually_exclusive_group(required=True)
     dates_group.add_argument(
         "--applicable-dates",
@@ -267,6 +268,14 @@ def parse_cli_args(cli_args: list):
         type=str,
         help="First applicable date of a range to process, with --end-date. Format: YYYY-MM-DD",
     )
+    dates_group.add_argument(
+        "--status",
+        type=str,
+        metavar="REQUEST_ID",
+        help="Look up a request sent earlier, by the request id the command printed, instead of sending one: whether "
+        "the SDC accepted or rejected it, its runs, any that failed, and the products its runs have archived so far. "
+        "Takes only --wait-time and --profile.",
+    )
     manual_processing_parser.add_argument(
         "--end-date",
         type=str,
@@ -276,9 +285,9 @@ def parse_cli_args(cli_args: list):
         "--start-steps",
         type=str,
         nargs="+",
-        required=True,
         choices=processing_steps,
-        help="Processing step IDs to run. From an L2 developer login, all owned by your team.",
+        help="Processing step IDs to run; required to send a request. From an L2 developer login, all owned by your "
+        "team.",
     )
     manual_processing_parser.add_argument(
         "--process-downstream",
@@ -312,35 +321,12 @@ def parse_cli_args(cli_args: list):
     manual_processing_parser.add_argument(
         "--wait-time",
         type=float,
-        default=mp.DEFAULT_VERIFY_WAIT_SECONDS,
-        help="Maximum time in seconds to wait for the SDC's answer (only used with --verify). "
-        f"Default is {mp.DEFAULT_VERIFY_WAIT_SECONDS}.",
+        default=None,
+        help="Maximum time in seconds to wait, with --verify for the SDC's answer and the products, with --status for "
+        f"anything still missing. Default is {mp.DEFAULT_VERIFY_WAIT_SECONDS} with --verify, 0 (look once) with "
+        "--status.",
     )
     manual_processing_parser.add_argument(
-        "--profile",
-        type=str,
-        help="AWS profile name of your own (SSO) login. If not set, the default profile is used.",
-    )
-
-    # ===========================
-    # MANUAL PROCESSING STATUS
-    # ===========================
-    status_parser = subparsers.add_parser(
-        "manual-processing-status",
-        help="Look up a manual processing request by its request id",
-        description="Look up a request sent with manual-processing or step-function-trigger, by the request id the "
-        "command printed: whether the SDC accepted or rejected it, its runs, any that failed, and the products its "
-        "runs have archived so far.",
-    )
-    status_parser.set_defaults(func=mp.request_status_cli_handler)
-    status_parser.add_argument("request_id", type=str, help="The request id the command printed when it sent it.")
-    status_parser.add_argument(
-        "--wait-time",
-        type=float,
-        default=0,
-        help="Maximum time in seconds to wait for anything still missing. Default is 0: look once.",
-    )
-    status_parser.add_argument(
         "--profile",
         type=str,
         help="AWS profile name of your own (SSO) login. If not set, the default profile is used.",

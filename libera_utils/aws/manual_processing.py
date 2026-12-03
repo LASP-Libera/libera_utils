@@ -845,8 +845,9 @@ def step_function_trigger_cli_handler(parsed_args: argparse.Namespace) -> None:
 def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
     """CLI handler function for the ``manual-processing`` subcommand.
 
-    Builds the date list from ``--applicable-dates`` or ``--start-date``/``--end-date``, asks for confirmation when
-    there are more than 3 dates (unless ``-y``), and sends the request.
+    With ``--status``, looks up a request sent earlier (``request_status``). Otherwise builds the date list from
+    ``--applicable-dates`` or ``--start-date``/``--end-date``, asks for confirmation when there are more than 3 dates
+    (unless ``-y``), and sends the request.
 
     Parameters
     ----------
@@ -859,6 +860,30 @@ def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
     )
     logger.debug(f"CLI args: {parsed_args}")
 
+    if parsed_args.status:
+        request_options = {
+            "--applicable-dates": parsed_args.applicable_dates,
+            "--start-date": parsed_args.start_date,
+            "--end-date": parsed_args.end_date,
+            "--start-steps": parsed_args.start_steps,
+            "--process-downstream": parsed_args.process_downstream,
+            "--run-config": parsed_args.run_config,
+            "--campaign": parsed_args.campaign,
+            "-y": parsed_args.yes,
+            "--verify": parsed_args.verify,
+        }
+        given = [option for option, value in request_options.items() if value]
+        if given:
+            raise ValueError(f"--status looks up a request and takes only --wait-time and --profile, not {given}.")
+        request_status(
+            parsed_args.status,
+            profile_name=parsed_args.profile,
+            wait_time=parsed_args.wait_time if parsed_args.wait_time is not None else 0,
+        )
+        return
+
+    if not parsed_args.start_steps:
+        raise ValueError("--start-steps is required to send a request.")
     if parsed_args.applicable_dates and (parsed_args.start_date or parsed_args.end_date):
         raise ValueError("Only one of --applicable-dates or --start-date/--end-date is allowed.")
     if parsed_args.applicable_dates:
@@ -890,22 +915,5 @@ def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
         run_config=run_config,
         campaign_id=parsed_args.campaign,
         verify=parsed_args.verify,
-        wait_time=parsed_args.wait_time,
+        wait_time=parsed_args.wait_time if parsed_args.wait_time is not None else DEFAULT_VERIFY_WAIT_SECONDS,
     )
-
-
-def request_status_cli_handler(parsed_args: argparse.Namespace) -> None:
-    """CLI handler function for the ``manual-processing-status`` subcommand.
-
-    Parameters
-    ----------
-    parsed_args : argparse.Namespace
-        The parsed object of CLI arguments.
-    """
-    now = datetime.now(UTC)
-    configure_task_logging(
-        f"manual_processing_status_{now}", limit_debug_loggers="libera_utils", console_log_level=logging.DEBUG
-    )
-    logger.debug(f"CLI args: {parsed_args}")
-
-    request_status(parsed_args.request_id, profile_name=parsed_args.profile, wait_time=parsed_args.wait_time)

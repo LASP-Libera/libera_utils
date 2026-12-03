@@ -10,7 +10,7 @@ This is the top level command that contains all the nested sub-commands.
 
 ```shell
 usage: libera-utils [-h] [--version]
-                    {make-kernel,ecr-upload,step-function-trigger,manual-processing,manual-processing-status,l1a-processing,register-algorithm-image,s3-utils} ...
+                    {make-kernel,ecr-upload,step-function-trigger,manual-processing,l1a-processing,register-algorithm-image,s3-utils} ...
 
 Libera SDC utilities CLI
 
@@ -21,7 +21,7 @@ options:
 subcommands:
   sub-commands for libera-utils CLI
 
-  {make-kernel,ecr-upload,step-function-trigger,manual-processing,manual-processing-status,l1a-processing,register-algorithm-image,s3-utils}
+  {make-kernel,ecr-upload,step-function-trigger,manual-processing,l1a-processing,register-algorithm-image,s3-utils}
     make-kernel         generate SPICE kernels from a manifest file
     ecr-upload          Upload a docker image to the ECR repository for a specific algorithm and register its
                         version(s)
@@ -29,8 +29,6 @@ subcommands:
                         Request one L2 team processing step for one applicable date
     manual-processing   Request processing of one or more steps (and optionally their downstream steps) for one
                         or more applicable dates
-    manual-processing-status
-                        Look up a manual processing request by its request id
     l1a-processing      Request L1A 24-hour processing for an APID and an applicable date
     register-algorithm-image
                         Emit a NewAlgorithmImage event for an already-uploaded ECR image so the SDC Registrar
@@ -270,7 +268,7 @@ and the event's source is `processing-request.<team>`. Any other login is not su
 the CLI asks before sending; the request is sent unless you answer no, and `-y` sends it without asking.
 
 The CLI prints the request id. Keep it: use it to look up the status of the request and its runs later, with
-`manual-processing-status`. `--verify` waits for the SDC's answer (accepted with its run ids, or rejected and why),
+`manual-processing --status <request id>`. `--verify` waits for the SDC's answer (accepted with its run ids, or rejected and why),
 then for the products its runs archive, and reports what is archived and what is not yet, all within `--wait-time`.
 Runs can take hours, so pass a long `--wait-time`, or look the request up later. The SDC
 checks the request against its processing DAG (your team owns every step in the run, each pinned step is in the run,
@@ -278,8 +276,9 @@ each pinned product is an input of its step), so a request can be rejected after
 
 ```shell
 usage: libera-utils manual-processing [-h]
-                                      (--applicable-dates DATE [DATE ...] | --start-date START_DATE)
-                                      [--end-date END_DATE] --start-steps STEP [STEP ...]
+                                      (--applicable-dates DATE [DATE ...] | --start-date START_DATE |
+                                       --status REQUEST_ID)
+                                      [--end-date END_DATE] [--start-steps STEP [STEP ...]]
                                       [--process-downstream] [--run-config RUN_CONFIG]
                                       [--campaign CAMPAIGN] [-y] [--verify] [--wait-time WAIT_TIME]
                                       [--profile PROFILE]
@@ -290,9 +289,10 @@ options:
                         One or more applicable dates to process, one run per date. Format: YYYY-MM-DD
   --start-date START_DATE
                         First applicable date of a range to process, with --end-date.
+  --status REQUEST_ID   Look up a request sent earlier instead of sending one. Takes only --wait-time and --profile.
   --end-date END_DATE   Last applicable date (included) of a range to process, with --start-date.
   --start-steps STEP [STEP ...]
-                        Processing step IDs to run, all owned by one team.
+                        Processing step IDs to run; required to send a request.
   --process-downstream  Also run every step downstream of the start steps.
   --run-config RUN_CONFIG
                         Version pins, as a JSON object or the path to a JSON file holding one.
@@ -300,7 +300,7 @@ options:
   -y, --yes             Send a request for more than 3 dates without asking first.
   --verify              Wait for the SDC's answer, then for the products the runs archive.
   --wait-time WAIT_TIME
-                        Maximum time in seconds to wait for the SDC's answer and the products. Default is 120.
+                        Maximum time in seconds to wait. Default is 120 with --verify, 0 (look once) with --status.
   --profile PROFILE     AWS profile name of your own (SSO) login.
 ```
 
@@ -318,6 +318,18 @@ libera-utils manual-processing --start-date 2026-11-22 --end-date 2026-11-23 --s
 # Pins from a file, here pinning the version of an input:
 #   pins.json: {"l2-toa-flux-cam": {"input_version_specs": {"UNF-RAD-CAM": "==1.2.0"}}}
 libera-utils manual-processing --applicable-dates 2026-11-22 --start-steps l2-toa-flux-cam --run-config pins.json
+```
+
+`--status <request id>` looks up a request sent earlier with `manual-processing` or `step-function-trigger`, by the
+request id the command printed: whether the SDC accepted it (and its runs) or rejected it (and why), any run that
+failed, and the products its runs have archived so far. It looks once, or waits up to `--wait-time` for what is
+still missing. It reads with an SDC developer's own login, or through the `LiberaUtils` role for an L2 developer.
+
+```shell
+# Look once:
+libera-utils manual-processing --status 01KB8Z5W7Q2R3S4T5V6W7X8Y9Z
+# Wait up to an hour for the products still missing:
+libera-utils manual-processing --status 01KB8Z5W7Q2R3S4T5V6W7X8Y9Z --wait-time 3600
 ```
 
 ### Sub-Command `step-function-trigger`
@@ -339,26 +351,6 @@ options:
   --verify              Wait for the SDC's answer, then for the products the run archives.
   --wait-time WAIT_TIME
                         Maximum time in seconds to wait for the SDC's answer and the products. Default is 120.
-  --profile PROFILE     AWS profile name of your own (SSO) login.
-```
-
-### Sub-Command `manual-processing-status`
-
-Looks up a request sent with `manual-processing` or `step-function-trigger`, by the request id the command printed:
-whether the SDC accepted it (and its runs) or rejected it (and why), any run that failed, and the products its runs
-have archived so far. It looks once, or waits up to `--wait-time` for what is still missing. It reads with an SDC
-developer's own login, or through the `LiberaUtils` role for an L2 developer.
-
-```shell
-usage: libera-utils manual-processing-status [-h] [--wait-time WAIT_TIME] [--profile PROFILE] request_id
-
-positional arguments:
-  request_id            The request id the command printed when it sent it.
-
-options:
-  -h, --help            show this help message and exit
-  --wait-time WAIT_TIME
-                        Maximum time in seconds to wait for anything still missing. Default is 0: look once.
   --profile PROFILE     AWS profile name of your own (SSO) login.
 ```
 
