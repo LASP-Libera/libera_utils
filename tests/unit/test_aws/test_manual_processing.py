@@ -601,7 +601,7 @@ def test_only_daily_products_are_checked():
 
 
 class TestRequestStatus:
-    """``manual-processing-status`` looks a request up later, reading as the sign-in allows."""
+    """``manual-processing --status`` looks a request up later, reading as the sign-in allows."""
 
     @patch("libera_utils.aws.manual_processing.verify_request")
     @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
@@ -635,22 +635,11 @@ class TestRequestStatus:
         mock_verify.assert_not_called()
 
 
-@patch("libera_utils.aws.manual_processing.request_status")
-def test_request_status_cli_handler(mock_status):
-    request_id = str(ULID())
-    args = argparse.Namespace(
-        func=mp.request_status_cli_handler, request_id=request_id, wait_time=30, profile="test-profile"
-    )
-
-    mp.request_status_cli_handler(args)
-
-    mock_status.assert_called_once_with(request_id, profile_name="test-profile", wait_time=30)
-
-
 def _manual_processing_args(**changes) -> argparse.Namespace:
     """Build a manual-processing Namespace with one date and one start step, changed by ``changes``."""
     args = {
         "func": mp.manual_processing_cli_handler,
+        "status": None,
         "applicable_dates": ["2026-11-23"],
         "start_date": None,
         "end_date": None,
@@ -694,6 +683,46 @@ def test_manual_processing_cli_handler_passes_every_option(mock_start):
 
 
 @patch("libera_utils.aws.manual_processing.start_manual_processing")
+def test_manual_processing_cli_handler_waits_the_default_without_wait_time(mock_start):
+    mp.manual_processing_cli_handler(_manual_processing_args(verify=True, wait_time=None))
+
+    assert mock_start.call_args.kwargs["wait_time"] == mp.DEFAULT_VERIFY_WAIT_SECONDS
+
+
+@pytest.mark.parametrize(("wait_time", "expected"), [(None, 0), (600, 600)])
+@patch("libera_utils.aws.manual_processing.start_manual_processing")
+@patch("libera_utils.aws.manual_processing.request_status")
+def test_manual_processing_cli_handler_status_looks_up_the_request(mock_status, mock_start, wait_time, expected):
+    request_id = str(ULID())
+    args = _manual_processing_args(
+        status=request_id, applicable_dates=None, start_steps=None, wait_time=wait_time, profile="test-profile"
+    )
+
+    mp.manual_processing_cli_handler(args)
+
+    mock_status.assert_called_once_with(request_id, profile_name="test-profile", wait_time=expected)
+    mock_start.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"start_steps": ["l1b-cam"]}, {"applicable_dates": ["2026-11-23"]}, {"verify": True}, {"campaign": "c"}],
+)
+@patch("libera_utils.aws.manual_processing.start_manual_processing")
+@patch("libera_utils.aws.manual_processing.request_status")
+def test_manual_processing_cli_handler_status_takes_no_request_options(mock_status, mock_start, changes):
+    args = _manual_processing_args(status=str(ULID()), applicable_dates=None, start_steps=None)
+    for name, value in changes.items():
+        setattr(args, name, value)
+
+    with pytest.raises(ValueError, match="--status looks up a request and takes only --wait-time and --profile"):
+        mp.manual_processing_cli_handler(args)
+
+    mock_status.assert_not_called()
+    mock_start.assert_not_called()
+
+
+@patch("libera_utils.aws.manual_processing.start_manual_processing")
 def test_manual_processing_cli_handler_expands_a_date_range(mock_start):
     args = _manual_processing_args(applicable_dates=None, start_date="2026-11-22", end_date="2026-11-23")
 
@@ -713,6 +742,7 @@ def test_manual_processing_cli_handler_expands_a_date_range(mock_start):
             "Only one of --applicable-dates or --start-date/--end-date",
         ),
         ({"run_config": '{"l1b-cam": {"algorithm_version": "bad spec"}}'}, "bad spec"),
+        ({"start_steps": None}, "--start-steps is required to send a request"),
     ],
 )
 @patch("libera_utils.aws.manual_processing.start_manual_processing")
