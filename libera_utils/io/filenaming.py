@@ -201,9 +201,6 @@ VIIRS_SDR_REGEX = re.compile(
 # NSIDC Near-real-time Ice and Snow Extent from AMSR2 (NISE_A2). The name carries no version or revision; both are
 # in the file's core metadata.
 NSIDC_NISE_REGEX = re.compile(r"^NISE_AMSR2_(?P<date>[0-9]{8})\.HDFEOS$")
-# The version the SDC records for a NISE file, whose name carries none ("External Data Acquisition": the name has no
-# version; the SDC records 1).
-NSIDC_NISE_VERSION = "1"
 
 # NSIDC EASE-Grid 2.0 Land-Ocean-Coastline-Ice Masks (NSIDC-0609), global (M) grids only, at the resolutions the
 # dataset provides.
@@ -217,11 +214,11 @@ NSIDC_LAND_OCEAN_MASK_REGEX = re.compile(
 # a later version would still parse as "1"; its version archive is keyed by the version in the zip's name.
 NSIDC_LAND_OCEAN_MASK_VERSION = "1"
 
-# The version-partitioned ancillary products (IGBP and the land/ocean mask) are ingested as one zip archive per
-# version, holding every file of that version, named by the SDC:
-# ``<ProductID>_<version>_<production YYYYMMDD>_<revision>.zip``. An IGBP archive, one map year, is archived under
-# ``<ProductID>/<version>/<production YYYYMMDD>`` and the mask under ``<ProductID>/<version>``. The products are the
-# DataProductIdentifier members at DataLevel.ANC partitioned by PartitionScheme.VERSION.
+# The version-partitioned ancillary products (IGBP and the land/ocean mask) are each ingested as one zip archive
+# holding every file of one version, named by the SDC: ``MODIS-IGBP_<collection>_<production YYYYMMDD>_<revision>.zip``
+# archived under ``<ProductID>/<collection>/<production YYYYMMDD>``, and
+# ``NSIDC-LAND-OCEAN-MASK_<version>_<publication YYYYMMDD>_<revision>.zip`` archived under ``<ProductID>/<version>``.
+# The products are the DataProductIdentifier members at DataLevel.ANC partitioned by PartitionScheme.VERSION.
 _ANCILLARY_ARCHIVE_PRODUCTS = tuple(
     product
     for product in DataProductIdentifier
@@ -230,15 +227,15 @@ _ANCILLARY_ARCHIVE_PRODUCTS = tuple(
 
 ANCILLARY_VERSION_ARCHIVE_REGEX = re.compile(
     rf"^(?P<product_name>{'|'.join(re.escape(str(product)) for product in _ANCILLARY_ARCHIVE_PRODUCTS)})"
-    r"_(?P<version>[A-Za-z0-9]+)"
+    r"_(?P<named_version>[A-Za-z0-9]+)"
     r"_(?P<production_date>[0-9]{8})"
     rf"_(?P<revision>{_REVISION_REGEX})"
     r"\.zip$"
 )
 
-# An IGBP version archive covers its production date to this many calendar years later ("Filenaming and Partitions",
-# "Coverage ends on external products": MODIS IGBP, production time to two calendar years later). The producer states
-# no validity period, so the span is the SDC's assumption.
+# An IGBP version archive covers its production date to this many calendar years later ("External Data Acquisition",
+# "IGBP valid for two years"). IGBP is released yearly, and two years lets reprocessing less than a year after a
+# release still use concurrent IGBP surface type data. The period is the SDC's choice; LP DAAC states none.
 _MODIS_IGBP_COVERAGE_YEARS = 2
 
 # ERA5 files from the Copernicus Climate Data Store, named by the SDC in the Libera data product form; the version
@@ -865,9 +862,13 @@ def _version_archive_form(product: DataProductIdentifier) -> str:
     Returns
     -------
     : str
-        ``<ProductID>_<version>_<production YYYYMMDD>_<revision>.zip`` with the product's ID filled in.
+        ``MODIS-IGBP_<collection>_<production YYYYMMDD>_<revision>.zip`` for IGBP, and
+        ``<ProductID>_<version>_<publication YYYYMMDD>_<revision>.zip`` with the product's ID filled in for the
+        land/ocean mask.
     """
-    return f"{product}_<version>_<production YYYYMMDD>_<revision>.zip"
+    if product is DataProductIdentifier.anc_modis_igbp:
+        return f"{product}_<collection>_<production YYYYMMDD>_<revision>.zip"
+    return f"{product}_<version>_<publication YYYYMMDD>_<revision>.zip"
 
 
 def _validate_two_hour_bin_start(bin_start: datetime) -> datetime:
@@ -1878,13 +1879,14 @@ class AncillaryDataProductFilename(AbstractDataProductFilename):
         return _format_partition_key(scheme, self.filename_parts.utc_start)
 
     @property
-    def version(self) -> str:
-        """The upstream version as provided in the filename, or the version the SDC records where the name carries
-        none (the NSIDC-0609 dataset version for a mask grid, ``"1"`` for NISE).
+    def version(self) -> str | None:
+        """The upstream version as provided in the filename, the version the SDC records for a product whose version
+        is in no file (the NSIDC-0609 dataset version for the land/ocean mask), the production date for an IGBP
+        archive, or None where the name carries none (NISE, whose version is in the file).
 
         Returns
         -------
-        str
+        str | None
             The version
         """
         return self.filename_parts.version
@@ -2243,10 +2245,9 @@ class NsidcNiseFilename(DailyAncillaryDataProductFilename):
     """Filename class for the NSIDC Near-real-time Ice and Snow Extent from AMSR2 (NISE_A2).
 
     Form: ``NISE_AMSR2_<YYYYMMDD>.HDFEOS``, e.g. ``NISE_AMSR2_20260610.HDFEOS``. ``applicable_date`` is the named
-    date, which ``utc_start`` / ``utc_end`` span. The name carries no version or revision: ``version`` is ``"1"``,
-    the version the SDC records, and ``revision`` is ``None``;
+    date, which ``utc_start`` / ``utc_end`` span. The name carries no version or revision, so both are ``None``;
     :func:`~libera_utils.io.ancillary_metadata.read_ancillary_file_metadata` reads the ``VERSIONID`` and
-    ``PRODUCTIONDATETIME`` in the file's core metadata.
+    ``PRODUCTIONDATETIME`` in the file's core metadata; the Data Ingester records that ``VERSIONID`` as its version.
     """
 
     _regex = NSIDC_NISE_REGEX
@@ -2275,7 +2276,7 @@ class NsidcNiseFilename(DailyAncillaryDataProductFilename):
         utc_end = utc_start + timedelta(days=1)
         return SimpleNamespace(
             data_product_id=DataProductIdentifier.anc_nsidc_ice_snow,
-            version=NSIDC_NISE_VERSION,
+            version=None,
             revision=None,
             applicable_date=applicable_date,
             utc_start=utc_start,
@@ -2327,22 +2328,25 @@ class AncillaryVersionArchiveFilename(AncillaryDataProductFilename):
     """Filename class for the zip archive that holds every file of one version of a version-partitioned product.
 
     IGBP (MCD12Q1 tiles) and the land/ocean mask (NSIDC-0609 grids) have no file per day, and one version is many
-    files, so the SDC ingests each version as one zip and names it
-    ``<ProductID>_<version>_<production YYYYMMDD>_<revision>.zip``, e.g.
-    ``MODIS-IGBP_061_20250724_R20261020T120000000000.zip``.
+    files, so the SDC zips each version into one file in data acquisition and names it
+    ``MODIS-IGBP_<collection>_<production YYYYMMDD>_<revision>.zip``, e.g.
+    ``MODIS-IGBP_061_20250724_R20261020T120000000000.zip``, or
+    ``NSIDC-LAND-OCEAN-MASK_<version>_<publication YYYYMMDD>_<revision>.zip``.
 
     - ``data_product_id`` is the product, one of the ``DataLevel.ANC`` products partitioned by
       ``PartitionScheme.VERSION``.
-    - ``version`` is the version the archive holds: for IGBP the three-digit MCD12Q1 collection (``061``), for the
-      mask letters and digits.
-    - ``production_date`` is the UTC date the provider produced the version's files: for IGBP, one map year per
-      archive, the oldest tile's production date; for the mask, the date NSIDC produced that version.
+    - ``collection`` is IGBP's three-digit MCD12Q1 collection (``061``), and ``None`` for the mask.
+    - ``production_date`` is the date in the name: for IGBP, one map year per archive, the oldest tile's production
+      date; for the mask, NSIDC-0609's publication date.
+    - ``version`` is the archive's version, and so its partition key: for IGBP the production date, ``YYYYMMDD``;
+      for the mask the version in the name, which the SDC sets to ``1`` because NSIDC-0609's version is in its
+      catalog only, never in a downloaded file.
     - ``revision`` is the UTC time the SDC built the archive, ``R`` followed by ``YYYYMMDDTHHMMSSffffff``.
     - ``utc_start`` / ``utc_end``: for IGBP, the production date at 00:00 UTC to two calendar years later (end
       exclusive; Feb 29 to Mar 1), the period the SDC assumes a map is valid for; ``None`` for the mask, valid for all
       time.
 
-    An IGBP archive is stored under ``<ProductID>/<version>/<production YYYYMMDD>``, one map year each, and a mask
+    An IGBP archive is stored under ``<ProductID>/<collection>/<production YYYYMMDD>``, one map year each, and a mask
     archive under ``<ProductID>/<version>``. The files inside it keep their
     providers' names; :meth:`member_filename` parses one with the product's
     :class:`~libera_utils.io.filenaming.AncillaryArchiveMemberFilename` class.
@@ -2352,11 +2356,11 @@ class AncillaryVersionArchiveFilename(AncillaryDataProductFilename):
 
     @property
     def archive_prefix(self) -> str:
-        """Archive prefix ``<ProductID>/<version>/<production YYYYMMDD>`` for IGBP, ``<ProductID>/<version>`` for the
-        mask"""
+        """Archive prefix ``<ProductID>/<collection>/<production YYYYMMDD>`` for IGBP, ``<ProductID>/<version>`` for
+        the mask"""
         parts = self.filename_parts
         if self.data_product_id is DataProductIdentifier.anc_modis_igbp:
-            return f"{self.data_product_id}/{parts.version}/{parts.production_date:%Y%m%d}"
+            return f"{self.data_product_id}/{parts.collection}/{parts.production_date:%Y%m%d}"
         return f"{self.data_product_id}/{parts.version}"
 
     def member_filename(self, name: str) -> AncillaryArchiveMemberFilename | None:
@@ -2403,25 +2407,27 @@ class AncillaryVersionArchiveFilename(AncillaryDataProductFilename):
         Raises
         ------
         ValueError
-            If an IGBP archive's version is not a three-digit MCD12Q1 collection, or the production date or the
-            revision is not a real UTC date or time.
+            If an IGBP archive's collection is not three digits, or the production date or the revision is not a real
+            UTC date or time.
         """
         data_product_id = DataProductIdentifier(d["product_name"])
-        if data_product_id is DataProductIdentifier.anc_modis_igbp and re.fullmatch(r"[0-9]{3}", d["version"]) is None:
+        is_igbp = data_product_id is DataProductIdentifier.anc_modis_igbp
+        if is_igbp and re.fullmatch(r"[0-9]{3}", d["named_version"]) is None:
             raise _NamedFormError(
-                f"an IGBP archive's version is its three-digit MCD12Q1 collection (e.g. 061), not {d['version']}. "
+                f"an IGBP archive names its three-digit MCD12Q1 collection (e.g. 061), not {d['named_version']}. "
                 f"Name it {_version_archive_form(data_product_id)}"
             )
         production_date = datetime.strptime(d["production_date"], "%Y%m%d").date()
         utc_start = utc_end = None
-        if data_product_id is DataProductIdentifier.anc_modis_igbp:
+        if is_igbp:
             utc_start = datetime.combine(production_date, datetime.min.time(), tzinfo=UTC)
             utc_end = datetime.combine(
                 _add_calendar_years(production_date, _MODIS_IGBP_COVERAGE_YEARS), datetime.min.time(), tzinfo=UTC
             )
         return SimpleNamespace(
             data_product_id=data_product_id,
-            version=d["version"],
+            collection=d["named_version"] if is_igbp else None,
+            version=d["production_date"] if is_igbp else d["named_version"],
             production_date=production_date,
             revision=_parse_revision(d["revision"]),
             utc_start=utc_start,

@@ -61,8 +61,8 @@ their classes parse those names and do not build them. ERA5 is the exception: th
 | `CeresFilename`                   | `CERES-NOAA20-SSF`, `-CLDPIX`                    | `CER_SSF_NOAA20-FM6-VIIRS_Edition1C_101103.2023010100.nc`                                      | Production strategy (`Edition1C`, `1P9test`)                  | Date of the granule's start hour                        | The hour                                                      |
 | `ModisViirsDailyFilename`         | `VIIRS-NOAA20-AOD`, `-CLOUD-PROPERTIES`, `-BRDF` | `AERDB_D3_VIIRS_NOAA20.A2026270.021.2026274001051.nc`                                          | Collection (`021`)                                            | The `A` date (BRDF: the ninth day of its 16-day window) | The applicable day                                            |
 | `ViirsSdrFilename`                | `VIIRS-NOAA20-M4-SDR`                            | `IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5` (or `ICDBG_`) | Creation time (`c` field)                                     | The `d` (start) date                                    | The start and stop times (`t`, `e`)                           |
-| `NsidcNiseFilename`               | `NSIDC-ICE-SNOW`                                 | `NISE_AMSR2_20260610.HDFEOS`                                                                   | `1`, the version the SDC records (`VERSIONID` is in the file) | The named date                                          | The applicable day                                            |
-| `AncillaryVersionArchiveFilename` | `MODIS-IGBP`, `NSIDC-LAND-OCEAN-MASK`            | `MODIS-IGBP_061_20250724_R20261020T120000000000.zip`                                           | IGBP: collection (`061`); mask: its version                   | None: the product is version-partitioned                | IGBP: production date to two calendar years later; mask: None |
+| `NsidcNiseFilename`               | `NSIDC-ICE-SNOW`                                 | `NISE_AMSR2_20260610.HDFEOS`                                                                   | None: `VERSIONID` is in the file                             | The named date                                          | The applicable day                                            |
+| `AncillaryVersionArchiveFilename` | `MODIS-IGBP`, `NSIDC-LAND-OCEAN-MASK`            | `MODIS-IGBP_061_20250724_R20261020T120000000000.zip`                                           | IGBP: production date (`20250724`); mask: its version (`1`)  | None: the product is version-partitioned                | IGBP: production date to two calendar years later; mask: None |
 | `Era5Filename`                    | `ERA5-PRESSURE-LEVEL`, `ERA5-SINGLE-LEVEL`       | `ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250101T230000_R20251028T120000000000.nc`      | Stream: `ERA5` (final) or `ERA5T` (preliminary)               | Date of `utc_start`                                     | The first and last hourly steps                               |
 
 Every class gives `filename_parts.utc_start` and `utc_end`, the UTC period the file is used for. CERES gives its
@@ -71,7 +71,8 @@ BRDF composite gives its `A` date, the ninth day of the 16-day retrieval window 
 to the 7 after), the day the retrieval weights most (LP DAAC VJ143C1 product description); a VIIRS SDR granule gives
 its start and stop times (`t`, `e`); ERA5 gives its first and last hourly steps (end inclusive). An IGBP version
 archive gives its production date at 00:00 UTC to two calendar years later (end exclusive; Feb 29 to Mar 1), the
-period the SDC assumes a map is valid for, since the producer states none. They are `None` for a land/ocean mask
+period the SDC sets a map as valid for: IGBP is released yearly, and two years lets reprocessing less than a year
+after a release still use concurrent IGBP surface type data. The producer states no period. They are `None` for a land/ocean mask
 archive and for the files inside any archive, whose names give no period. The CERES and VIIRS forms fix the NOAA-20 platform their products name: other platforms' files are
 rejected.
 
@@ -80,17 +81,22 @@ A daily product is archived under `<ProductID>/YYYY/MM/DD` for its applicable da
 ### Version archives
 
 IGBP and the land/ocean mask are version-partitioned (`PartitionScheme.VERSION`): neither has a file per day, and
-one version is many files. Each version is ingested as one zip archive holding every file of that version, named by
-the SDC `<ProductID>_<version>_<production YYYYMMDD>_<revision>.zip`. An IGBP archive is stored under
-`<ProductID>/<version>/<production YYYYMMDD>` and a mask archive under `<ProductID>/<version>`:
+one version is many files. Each version is zipped into one archive holding every file of that version in data
+acquisition, before ingest; neither `s3-utils put` nor the Data Ingester zips or renames a file. The SDC names an
+IGBP archive `MODIS-IGBP_<collection>_<production YYYYMMDD>_<revision>.zip`, stored under
+`<ProductID>/<collection>/<production YYYYMMDD>`, and a mask archive
+`NSIDC-LAND-OCEAN-MASK_<version>_<publication YYYYMMDD>_<revision>.zip`, stored under `<ProductID>/<version>`:
 
-- `version` is, for IGBP, the three-digit MCD12Q1 collection (`061`); for the mask, letters and digits.
-- `production YYYYMMDD` is the UTC date the provider produced the version's files. An IGBP archive holds one map
-  year and is dated by its oldest tile's production date; a mask archive is dated by the date NSIDC produced that
-  version.
+- `collection` is IGBP's three-digit MCD12Q1 collection (`061`).
+- `production YYYYMMDD` is an IGBP archive's date: it holds one map year and is dated by its oldest tile's
+  production date. That date is also the archive's `version` and partition key.
+- `version` is the mask's version, which the SDC sets to `1`: NSIDC-0609's version is in NSIDC's catalog (version 1
+  on its landing page), never in a downloaded file, and a later version would most likely keep the same grid names.
+- `publication YYYYMMDD` is NSIDC-0609's publication date.
 - `revision` is the time the SDC built the archive, `R` followed by `YYYYMMDDTHHMMSSffffff`.
 
-For example, `MODIS-IGBP_061_20250724_R20261020T120000000000.zip` is stored under `MODIS-IGBP/061/20250724`, and
+For example, `MODIS-IGBP_061_20250724_R20261020T120000000000.zip`, version `20250724`, is stored under
+`MODIS-IGBP/061/20250724`, and
 `NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip` under `NSIDC-LAND-OCEAN-MASK/1`.
 
 The files inside an archive keep their providers' names, in any directory of the zip. Their classes parse those
@@ -138,9 +144,10 @@ gives three properties:
   Dagster partition key, so libera_cdk's partitions definitions take their formats from `key_format`. Times are UTC.
 - `version`: in PEP 440 form for a Libera product (`V1-2-3RC1` becomes `1.2.3rc1`). An external product's version is
   as provided in the filename, in the provider's own form: the CERES production strategy (`Edition1C`), the MODIS or
-  VIIRS collection (`021`), the ERA5 stream (`ERA5` or `ERA5T`). Where the name carries none, it is the version the
-  SDC records: `1` for NISE, whose own `VERSIONID` is in the file, and the NSIDC-0609 dataset version `1` for a
-  land/ocean mask grid. `filename_parts.version` keeps the form in the name.
+  VIIRS collection (`021`), the ERA5 stream (`ERA5` or `ERA5T`). An IGBP archive's version is its production date
+  (`20250724`). The land/ocean mask's is the NSIDC-0609 dataset version `1`, which the SDC records because no file
+  carries it. NISE's is `None`: its `VERSIONID` is in the file, and the Data Ingester records that.
+  `filename_parts.version` keeps the form in the name.
 - `revision`: the UTC time this revision of the file was made, or `None` where the name carries none.
 
 | Scheme     | Products                                                                             | Filename class                                                                   | `partition_key` example |
@@ -176,8 +183,8 @@ gives three properties:
   and no time range, `LIBERA_<Level>_<ProductID>_V<Version>_R<Revision>.nc`, and archived once under
   `<ProductID>/<Version>`, with the version in the form the name carries. It has no `applicable_date`, and the period
   it covers is recorded in the file's variables and metadata. Its key is its PEP 440 version. IGBP and the land/ocean
-  mask are ingested as version archives (`AncillaryVersionArchiveFilename`, see Version archives), each keyed by the
-  version its name carries. A tile or grid inside an archive is ingested only as part of it, never on its own. Parsed
+  mask are ingested as version archives (`AncillaryVersionArchiveFilename`, see Version archives), IGBP keyed by its
+  production date and the mask by the version its name carries. A tile or grid inside an archive is ingested only as part of it, never on its own. Parsed
   on its own, an IGBP tile gives as its version and key the MCD12Q1 collection its name carries (`061`), and a mask
   grid, whose name carries no version, the NSIDC-0609 dataset version `1`.
 
