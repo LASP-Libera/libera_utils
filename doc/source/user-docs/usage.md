@@ -261,10 +261,11 @@ Sends one manual processing request to the SDC event bus. The SDC runs the start
 `--process-downstream`, every step downstream of them) from its processing DAG, one run per date, as campaign runs
 that wait behind routine processing. Input products must already be ingested.
 
-The request is sent as the team that owns the start steps: the CLI assumes that team's L2 role and the event's source
-is `processing-request.<team>`. Start steps no L2 team owns (SPICE, L1B, SDC aux steps) are sent as
-`processing-request.admin` with your own credentials, which only SDC developers and CI may do. All start steps must
-belong to one team. With more than 3 dates, the CLI asks before sending; the request is sent unless you answer no.
+Your SSO login decides how the request is sent. An SDC developer or CI login sends it as `processing-request.admin`
+with that login, for any start steps. An L2 developer login sends it as the team that owns the start steps: every
+start step must belong to one L2 team, the CLI assumes that team's L2 role (which works only for the team's members),
+and the event's source is `processing-request.<team>`. Any other login is not supported yet. With more than 3 dates,
+the CLI asks before sending; the request is sent unless you answer no.
 
 The CLI prints the request id. Keep it: the SDC answers the request in the CloudWatch log group
 `dagster-manual-request-log`, in a log stream named after it (accepted with its run ids, or rejected and why), and
@@ -318,7 +319,7 @@ libera-utils manual-processing --applicable-dates 2026-11-22 --start-steps l2-to
 ### Sub-Command `step-function-trigger`
 
 Sends the same request as `manual-processing` with fewer options: one step owned by your L2 team, one date, without
-its downstream steps. SDC-owned steps are requested with `manual-processing`.
+its downstream steps, from an L2 developer login only. SDC developers use `manual-processing`.
 
 ```shell
 usage: libera-utils step-function-trigger [-h] [--verify] [--wait-time WAIT_TIME]

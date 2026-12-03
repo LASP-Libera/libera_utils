@@ -208,8 +208,9 @@ def parse_cli_args(cli_args: list):
         "step-function-trigger",
         help="Request one L2 team processing step for one applicable date",
         description="Request one processing step, owned by your L2 team, for one applicable date, without its "
-        "downstream steps. Sends the same manual processing request as manual-processing, as your team. SDC-owned "
-        "steps are requested with manual-processing. Input products must already be ingested into the SDC.",
+        "downstream steps. Sends the same manual processing request as manual-processing, as your team, from an L2 "
+        "developer login only; SDC developers use manual-processing. Input products must already be ingested into the "
+        "SDC.",
     )
     sfn_trigger_parser.set_defaults(func=mp.step_function_trigger_cli_handler)
     sfn_trigger_parser.add_argument(
@@ -247,9 +248,10 @@ def parse_cli_args(cli_args: list):
         "manual-processing",
         help="Request processing of one or more steps (and optionally their downstream steps) for one or more "
         "applicable dates",
-        description="Request processing by sending a manual processing request to the SDC event bus, as the team "
-        "that owns the start steps (or as an SDC developer when no L2 team owns them). The SDC runs the steps from "
-        "its processing DAG, one run per date. Input products must already be ingested into the SDC.",
+        description="Request processing by sending a manual processing request to the SDC event bus. An SDC "
+        "developer or CI login sends it as admin, for any steps; an L2 developer login sends it as the L2 team that "
+        "owns every start step. The SDC runs the steps from its processing DAG, one run per date. Input products must "
+        "already be ingested into the SDC.",
     )
     manual_processing_parser.set_defaults(func=mp.manual_processing_cli_handler)
     dates_group = manual_processing_parser.add_mutually_exclusive_group(required=True)
@@ -276,7 +278,7 @@ def parse_cli_args(cli_args: list):
         nargs="+",
         required=True,
         choices=processing_steps,
-        help="Processing step IDs to run, all owned by one team.",
+        help="Processing step IDs to run. From an L2 developer login, all owned by your team.",
     )
     manual_processing_parser.add_argument(
         "--process-downstream",

@@ -6,14 +6,16 @@ processing DAG) on some applicable dates. Both CLIs here, ``manual-processing`` 
 request sensor reads it, checks it against the DAG, and starts one Dagster run per date, or rejects it.
 
 The event's source names who sent it: ``processing-request.<team>`` for an L2 team, where ``<team>`` is the team's L2
-role name lowercased, or ``processing-request.admin`` for SDC developers and CI. The team is found from the start
-steps (``ProcessingStepIdentifier.l2_team_iam_role``):
+role name lowercased, or ``processing-request.admin`` for SDC developers and CI. The caller's own login (its base
+role, read before any role is assumed) decides which:
 
-- every start step is owned by one L2 team: the CLI assumes that team's role and sends the team's source. IAM lets a
-  team role send only its own source, so the sensor can trust the source.
-- no start step is owned by an L2 team (SPICE, L1B and SDC aux steps): the CLI sends the admin source with the
-  caller's own credentials, which only SDC developers and CI may do.
-- start steps owned by different teams, or by a team and the SDC: an error, one team per request.
+- an admin login (``ADMIN_LOGIN_ROLES``: the SDC developers' SSO permission set, or CI's role): the CLI sends the
+  admin source with that login, for any start steps.
+- an L2 developer login (``L2_DEVELOPER_LOGIN_ROLES``): the start steps decide the team
+  (``ProcessingStepIdentifier.l2_team_iam_role``); every one must belong to one L2 team. The CLI assumes that team's
+  role, which AWS allows only for the team's members, and sends the team's source. IAM lets a team role send only its
+  own source, so the sensor can trust the source.
+- any other login: an error, since it is not supported yet.
 
 Nothing answers an EventBridge event, so the sensor writes its answer to a CloudWatch log stream named after the
 request's ``request_id``, in the request log (log group ``dagster-manual-request-log``). ``--verify`` reads it.
@@ -27,6 +29,7 @@ is an input of its node), so a request the CLI sends can still be rejected; ``--
 import argparse
 import json
 import logging
+import re
 import time
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated
@@ -58,6 +61,19 @@ PROCESSING_REQUEST_SOURCE_PREFIX = "processing-request."
 MANUAL_PROCESSING_EVENT_DETAIL_TYPE = "ManualProcessingEventDetail"
 # The team name of SDC developers and CI, who may request any node.
 ADMIN_TEAM = "admin"
+
+# Base roles (the role in a login's caller identity ARN, before any role is assumed) of admin logins: the SSO
+# permission set SDC developers sign in with, and the GitHub Actions OIDC role CI runs as.
+ADMIN_LOGIN_ROLES = (
+    re.compile(r"AWSReservedSSO_AWSAdministratorAccess_\w+"),
+    re.compile(r"GitHubActions-LiberaSDC-[\w-]+"),
+)
+# Base roles of L2 developer logins: the L2 developers' SSO permission set (``l2-base-role-name`` in libera_cdk's
+# cdk.json, one per account), and the stand-in base role test accounts deploy (``LiberaL2TestBaseRole``).
+L2_DEVELOPER_LOGIN_ROLES = (
+    re.compile(r"AWSReservedSSO_Proj-libera-sdc-[\w-]+-L2-devs_\w+"),
+    re.compile(r"LiberaL2TestBaseRole"),
+)
 
 # The CloudWatch log group the manual request sensor answers each request in, one log stream per request id.
 REQUEST_LOG_GROUP_NAME = "dagster-manual-request-log"
@@ -154,8 +170,52 @@ def expand_date_range(start_date: str | date | datetime, end_date: str | date | 
     return [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
 
 
+def login_role(identity_arn: str) -> str:
+    """Return the role of a login from its caller identity ARN, e.g. ``AWSReservedSSO_AWSAdministratorAccess_b26f...``
+    from ``arn:aws:sts::<account>:assumed-role/AWSReservedSSO_AWSAdministratorAccess_b26f.../<email>``.
+
+    Raises
+    ------
+    ValueError
+        If the login is not an assumed role (e.g. an IAM user).
+    """
+    resource = identity_arn.split(":", 5)[-1]
+    if not resource.startswith("assumed-role/"):
+        raise ValueError(f"Login {identity_arn} is not supported yet: sign in with AWS SSO.")
+    return resource.split("/")[1]
+
+
+def is_admin_login(identity_arn: str) -> bool:
+    """Return whether a login is an admin (SDC developer or CI) login, or an L2 developer login.
+
+    Parameters
+    ----------
+    identity_arn : str
+        The caller identity ARN of the login, before any role is assumed.
+
+    Returns
+    -------
+    bool
+        True for an admin login, False for an L2 developer login.
+
+    Raises
+    ------
+    ValueError
+        If the login's role is neither, which is not supported yet.
+    """
+    role = login_role(identity_arn)
+    if any(pattern.fullmatch(role) for pattern in ADMIN_LOGIN_ROLES):
+        return True
+    if any(pattern.fullmatch(role) for pattern in L2_DEVELOPER_LOGIN_ROLES):
+        return False
+    raise ValueError(
+        f"Login role {role} is not supported yet. Sign in as an SDC developer or an L2 developer, or ask the SDC team "
+        "to add this role."
+    )
+
+
 def team_for_steps(start_processing_step_ids: list[ProcessingStepIdentifier]) -> str:
-    """Return the team that may request these start steps: their L2 team's role name, or ``ADMIN_TEAM``.
+    """Return the L2 team that owns these start steps, for an L2 developer's request.
 
     Parameters
     ----------
@@ -165,20 +225,22 @@ def team_for_steps(start_processing_step_ids: list[ProcessingStepIdentifier]) ->
     Returns
     -------
     str
-        The L2 team role name (e.g. ``"L2-CloudFraction"``) when one team owns every step, or ``ADMIN_TEAM`` when no
-        L2 team owns any of them.
+        The L2 team role name (e.g. ``"L2-CloudFraction"``) that owns every step.
 
     Raises
     ------
     ValueError
-        If the steps belong to more than one team, counting the SDC as one.
+        If a step is SDC-owned (no L2 team owns it), or the steps belong to more than one team.
     """
     owners = {step.l2_team_iam_role for step in start_processing_step_ids}
-    if owners == {None}:
-        return ADMIN_TEAM
+    if None in owners:
+        sdc_owned = sorted(str(step) for step in start_processing_step_ids if step.l2_team_iam_role is None)
+        raise ValueError(
+            f"{', '.join(sdc_owned)} are SDC-owned, not an L2 team's; only SDC developers may request them."
+        )
     if len(owners) > 1:
         by_owner = {
-            owner or "SDC": sorted(str(step) for step in start_processing_step_ids if step.l2_team_iam_role == owner)
+            owner: sorted(str(step) for step in start_processing_step_ids if step.l2_team_iam_role == owner)
             for owner in owners
         }
         raise ValueError(f"A request's start steps must all belong to one team; these belong to {by_owner}.")
@@ -374,20 +436,21 @@ def start_manual_processing(
     verify: bool = False,
     wait_time: float = DEFAULT_VERIFY_WAIT_SECONDS,
 ) -> ULID:
-    """Send a manual processing request to the SDC, as the team that owns the start steps.
+    """Send a manual processing request to the SDC, as an admin or as the L2 team that owns the start steps.
 
-    Finds the team from the start steps, assumes the team's L2 role (or uses the caller's own session for an admin
-    request), and sends one event. Every run the request starts is tagged ``libera/request_id=<request id>``, so
-    the Dagster UI's runs filtered by that tag show how each went.
+    The caller's login decides (see ``is_admin_login``): an admin login sends the admin source with that login, for
+    any start steps; an L2 developer login assumes the role of the team that owns every start step and sends the
+    team's source. Every run the request starts is tagged ``libera/request_id=<request id>``, so the Dagster UI's runs
+    filtered by that tag show how each went.
 
     Parameters
     ----------
     applicable_dates : list[str | datetime.date | datetime.datetime]
         The dates to process; the SDC starts one run per date.
     start_processing_step_ids : list[str | ProcessingStepIdentifier]
-        The nodes to run; at least one, all owned by one team.
+        The nodes to run; at least one. For an L2 developer, all owned by one L2 team.
     profile_name : str, optional
-        AWS profile of the caller's own (base) session. None uses standard boto resolution.
+        AWS profile of the caller's own SSO login. None uses standard boto resolution.
     process_downstream : bool, optional
         Also run every node downstream of the start steps. Defaults to False.
     run_config : RunConfig, optional
@@ -395,7 +458,7 @@ def start_manual_processing(
     campaign_id : str, optional
         The campaign the runs are tagged with. Defaults to ``manual-requests-<current UTC time>``.
     allow_admin : bool, optional
-        Whether start steps no L2 team owns may be requested (with the admin source). Defaults to True.
+        Whether an admin login may send the request. Defaults to True.
     verify : bool, optional
         Wait for the SDC's answer in the request log (see ``verify_request``). Defaults to False.
     wait_time : float, optional
@@ -409,21 +472,25 @@ def start_manual_processing(
     Raises
     ------
     ValueError
-        If the request is not valid (no dates, no start steps, steps of more than one team, an admin request when
-        ``allow_admin`` is False), or, with ``verify``, the SDC rejected it.
+        If the login is not supported, the request is not valid (no dates, no start steps, an L2 developer's steps
+        not all of one L2 team, an admin login when ``allow_admin`` is False), the L2 developer is not on the steps'
+        team, or, with ``verify``, the SDC rejected it.
     """
     steps = [ProcessingStepIdentifier(step) for step in start_processing_step_ids]
     if not steps:
         raise ValueError("A request needs at least one start step.")
-    team = team_for_steps(steps)
-    if team == ADMIN_TEAM and not allow_admin:
-        raise ValueError(
-            f"No L2 team owns {', '.join(str(step) for step in steps)}. Only SDC developers may request SDC-owned "
-            "steps, with the manual-processing command."
-        )
 
     base_session = boto3.Session(profile_name=profile_name)
-    requester = requester_from_identity(base_session.client("sts").get_caller_identity()["Arn"])
+    identity_arn = base_session.client("sts").get_caller_identity()["Arn"]
+    requester = requester_from_identity(identity_arn)
+    if is_admin_login(identity_arn):
+        if not allow_admin:
+            raise ValueError(
+                "step-function-trigger is for L2 developers; SDC developers request steps with manual-processing."
+            )
+        team = ADMIN_TEAM
+    else:
+        team = team_for_steps(steps)
     request_id = ULID()
     detail = build_request_detail(
         applicable_dates,
@@ -439,7 +506,14 @@ def start_manual_processing(
     if team == ADMIN_TEAM:
         session = base_session
     else:
-        session = get_l2_team_role_session(profile_name=profile_name, role_name=f"{L2_DEVELOPER_ROLE_PATH}/{team}")
+        # The team role's trust policy lists the team's members, so AWS refuses anyone else here.
+        try:
+            session = get_l2_team_role_session(profile_name=profile_name, role_name=f"{L2_DEVELOPER_ROLE_PATH}/{team}")
+        except ValueError as err:
+            raise ValueError(
+                f"{requester} could not assume the {team} role. {', '.join(map(str, steps))} belong to {team}; "
+                f"check that you are a member of {team}."
+            ) from err
     send_request(detail, source=request_source(team), boto_session=session)
 
     logger.info(
@@ -465,7 +539,7 @@ def step_function_trigger(
     """Request one L2 team node for one date, without its downstream nodes.
 
     The same request as ``start_manual_processing`` with fewer options: one step, one date, never downstream, and
-    only a step an L2 team owns. SDC developers request SDC-owned steps with ``manual-processing``.
+    only from an L2 developer login, for a step of their team. SDC developers use ``manual-processing``.
 
     Parameters
     ----------
@@ -474,7 +548,7 @@ def step_function_trigger(
     applicable_day : str | datetime.date | datetime.datetime
         The day of data to process.
     profile_name : str, optional
-        AWS profile of the caller's own (base) session.
+        AWS profile of the caller's own SSO login.
     verify : bool, optional
         Wait for the SDC's answer in the request log. Defaults to False.
     wait_time : float, optional
