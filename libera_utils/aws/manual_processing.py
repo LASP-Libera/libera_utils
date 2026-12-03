@@ -1,32 +1,48 @@
-"""Module for manual processing in the SDC
+"""Module for manual processing requests to the SDC
 
-This module provides functionality to manually run processing jobs in the SDC by submitting custom processing graph
-configurations. This supports testing of individual processing steps via single-node DAGs (the step-function-trigger
-CLI), as well as fully custom DAGs defined by the user (the manual-processing CLI). The step-function-trigger CLI is
-intended to be used for quick testing of individual processing steps, while the manual-processing CLI is intended to be
-used for more complex processing runs that may involve multiple steps and custom input parameters. Manual processing
-runs without explicit custom DAGs are also supported via the manual-processing CLI for purposes such as reprocessing.
+A manual processing request asks the SDC's Dagster orchestration to run some processing steps (nodes of the
+processing DAG) on some applicable dates. Both CLIs here, ``manual-processing`` and ``step-function-trigger``, send one
+``ManualProcessingEventDetail`` event to the SDC central EventBridge bus (the ``LiberaSDCEventBus``). The SDC's manual
+request sensor reads it, checks it against the DAG, and starts one Dagster run per date, or rejects it.
 
-Both CLIs work by emitting a single ``ManualProcessing`` event to the SDC central EventBridge bus (the
-``LiberaSDCEventBus``). The SDC Job Creator picks up the event and builds the processing job(s) from it, then the rest
-of the SDC's event-driven orchestration runs the node(s) end-to-end. Input products are assumed to already be ingested
-into the SDC (File Metadata + Data Availability rows exist) before the event is sent.
+The event's source names who sent it: ``processing-request.<team>`` for an L2 team, where ``<team>`` is the team's L2
+role name lowercased, or ``processing-request.admin`` for SDC developers and CI. The team is found from the start
+steps (``ProcessingStepIdentifier.l2_team_iam_role``):
+
+- every start step is owned by one L2 team: the CLI assumes that team's role and sends the team's source. IAM lets a
+  team role send only its own source, so the sensor can trust the source.
+- no start step is owned by an L2 team (SPICE, L1B and SDC aux steps): the CLI sends the admin source with the
+  caller's own credentials, which only SDC developers and CI may do.
+- start steps owned by different teams, or by a team and the SDC: an error, one team per request.
+
+Nothing answers an EventBridge event, so the sensor writes its answer to a CloudWatch log stream named after the
+request's ``request_id``, in the request log (log group ``dagster-manual-request-log``). ``--verify`` reads it.
+Input products are assumed to already be ingested into the SDC.
+
+The CLI checks what it can without the DAG: step ids and product ids are valid, version specs parse, dates are real.
+The sensor checks the rest (the team owns every node in the run, each pinned node is in the run, each pinned product
+is an input of its node), so a request the CLI sends can still be rejected; ``--verify`` shows why.
 """
 
 import argparse
 import json
 import logging
 import time
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from typing import Annotated
 
 import boto3
+from botocore.exceptions import ClientError
 from cloudpathlib import AnyPath
+from packaging.specifiers import SpecifierSet
+from packaging.version import Version
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter
 from ulid import ULID
 
 from libera_utils.aws.utils import (
+    L2_DEVELOPER_ROLE_PATH,
     MAX_UNCONFIRMED_APPLICABLE_DATES,
     SDC_EVENT_BUS_PARTIAL_NAME,
-    find_dynamodb_table_in_account_by_partial_name,
     find_event_bus_in_account_by_partial_name,
     get_l2_team_role_session,
 )
@@ -36,294 +52,227 @@ from libera_utils.time import to_date
 
 logger = logging.getLogger(__name__)
 
-# These values are part of the ManualProcessing event contract and must match exactly what the SDC Job Creator's
-# EventBridge rule expects. If they don't match, the event is not routed and nothing happens.
-MANUAL_PROCESSING_EVENT_SOURCE = "manual-processing"
+# These values are part of the manual processing request contract with the SDC (libera_cdk). The SDC's EventBridge
+# rule routes events whose source starts with the prefix to the manual request sensor.
+PROCESSING_REQUEST_SOURCE_PREFIX = "processing-request."
 MANUAL_PROCESSING_EVENT_DETAIL_TYPE = "ManualProcessingEventDetail"
+# The team name of SDC developers and CI, who may request any node.
+ADMIN_TEAM = "admin"
 
-# Partial name used to uniquely identify the SDC Coordination Table by regex search (see find_*_by_partial_name).
-COORDINATION_TABLE_PARTIAL_NAME = "CoordinationTable"
-# Sort key of the per-job metadata record written by the Job Creator into the Coordination Table.
-JOB_METADATA_SORT_KEY = "#JOBMETADATA"
+# The CloudWatch log group the manual request sensor answers each request in, one log stream per request id.
+REQUEST_LOG_GROUP_NAME = "dagster-manual-request-log"
+# Request log entry statuses (the "status" of each JSON line): the sensor writes "accepted" then "runs" for an
+# accepted request, or "rejected"; the run failure sensor adds "failed" for each of its runs that fails.
+REQUEST_ACCEPTED = "accepted"
+REQUEST_RUNS = "runs"
+REQUEST_REJECTED = "rejected"
 
-# Region used for console URLs and AWS resources when a session does not specify one. The SDC runs in us-west-2.
-DEFAULT_AWS_REGION = "us-west-2"
-# How long to wait between Coordination Table polls when verifying job creation.
+# Prefix of the campaign id a request gets when none is given: the prefix plus the current UTC time.
+DEFAULT_CAMPAIGN_PREFIX = "manual-requests-"
+# How long --verify waits for an answer by default. The sensor ticks every ~30 s and writes the run ids one tick
+# after accepting, so this covers a few ticks plus queue delay.
+DEFAULT_VERIFY_WAIT_SECONDS = 120
+# How long to wait between request log polls when verifying.
 VERIFY_POLL_INTERVAL_SECONDS = 5
 
-# Node statuses (Coordination Table "status" attribute) that mean a start node has been scheduled to run.
-_RUNNING_NODE_STATUSES = frozenset({"RUNNING", "SUCCEEDED"})
-# Final node statuses that mean a start node did not run (or failed). Reported as warnings, not errors.
-_FINAL_NON_RUNNING_NODE_STATUSES = frozenset({"NOTRUN", "FAILED"})
 
-# Kebab-case keys allowed on a custom DAG node. The SDC model rejects snake_case, so we do too (early validation).
-_REQUIRED_NODE_KEYS = frozenset({"description", "output-products", "input-products", "upstream-nodes"})
-_OPTIONAL_NODE_KEYS = frozenset({"algorithm-version"})
-_ALLOWED_NODE_KEYS = _REQUIRED_NODE_KEYS | _OPTIONAL_NODE_KEYS
+def _check_version_spec(spec: str | list[str]) -> str | list[str]:
+    """Check that a version spec parses: a PEP 440 specifier string, or a list of exact versions."""
+    if isinstance(spec, str):
+        SpecifierSet(spec)
+    else:
+        for version in spec:
+            Version(version)
+    return spec
 
 
-def _validate_dag_config(dag: dict) -> None:
-    """Do basic validation of a custom DAG configuration before sending it to the SDC.
+# A version spec, as the SDC's DAG config takes it: a PEP 440 specifier string (e.g. ">=1.0.0,<2.0.0" or "==1.2.0")
+# or a list of exact versions (e.g. ["1.2.2", "2.3.1"]).
+VersionSpec = Annotated[str | list[str], AfterValidator(_check_version_spec)]
 
-    This is a best-effort early check to catch obvious errors (invalid identifiers, snake_case keys, dangling upstream
-    references) before the event is emitted. The authoritative validation (including acyclicity) happens in the SDC Job
-    Creator via the ``ProcessingSystemDagConfig`` Pydantic model, which lives in the libera_cdk repo.
 
-    Each ``output-products`` entry is a data product id string or a mapping with an ``id`` key, and each
-    ``input-products`` entry is a mapping with an ``id`` key. Only the ``id`` is checked here; other keys in a product
-    mapping, such as ``optional`` or ``version``, are left to the Job Creator.
+class NodeVersionPins(BaseModel):
+    """One node's version pins in a request's ``run_config``; each field left out keeps the DAG's own setting.
+
+    The same shape as ``ManualRequestRunConfig`` in libera_cdk, which the SDC validates the request with.
 
     Parameters
     ----------
-    dag : dict
-        The custom DAG configuration, shaped like ``{"nodes": {<node-id>: <node>}}`` with kebab-case node keys.
+    algorithm_version : VersionSpec | None
+        The node's algorithm image version spec, in place of the DAG's ``algorithm-version``.
+    input_version_specs : dict[DataProductIdentifier, VersionSpec | None]
+        Version specs for some of the node's own inputs, keyed by product id, in place of the DAG's ``version``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    algorithm_version: VersionSpec | None = None
+    input_version_specs: dict[DataProductIdentifier, VersionSpec | None] = Field(default_factory=dict)
+
+
+# A request's run_config: one entry per pinned node, a start step or a node downstream of one.
+RunConfig = dict[ProcessingStepIdentifier, NodeVersionPins]
+_RUN_CONFIG_ADAPTER = TypeAdapter(RunConfig)
+
+
+def parse_run_config(value: str) -> RunConfig:
+    """Parse a ``--run-config`` value: a JSON object, or the path to a JSON file holding one.
+
+    The object maps each pinned node to its pins, e.g.
+    ``{"l2-cf-cam": {"algorithm_version": "==1.4.0", "input_version_specs": {"RAD-4CH": "==3.1.0"}}}``.
+
+    Parameters
+    ----------
+    value : str
+        The JSON text (it starts with ``{``), or a local or S3 path to a JSON file.
+
+    Returns
+    -------
+    RunConfig
+        The pins, keyed by node.
 
     Raises
     ------
     ValueError
-        If the structure, node ids, product ids, node keys, or upstream references are invalid.
+        If the JSON doesn't parse, or a node id, product id or version spec is not valid.
     """
-    if not isinstance(dag, dict) or "nodes" not in dag:
-        raise ValueError("Custom DAG config must be a mapping with a top-level 'nodes' key.")
-    nodes = dag["nodes"]
-    if not isinstance(nodes, dict) or not nodes:
-        raise ValueError("Custom DAG config 'nodes' must be a non-empty mapping of node-id to node definition.")
-
-    node_ids = set(nodes)
-    for node_id, node in nodes.items():
-        try:
-            ProcessingStepIdentifier(node_id)
-        except ValueError as err:
-            raise ValueError(f"Invalid processing step id '{node_id}' in custom DAG nodes.") from err
-        if not isinstance(node, dict):
-            raise ValueError(f"Node '{node_id}' definition must be a mapping.")
-
-        unknown_keys = set(node) - _ALLOWED_NODE_KEYS
-        if unknown_keys:
-            raise ValueError(
-                f"Node '{node_id}' has unexpected key(s) {sorted(unknown_keys)}. Custom DAG node keys must be "
-                f"kebab-case; allowed keys are {sorted(_ALLOWED_NODE_KEYS)}."
-            )
-        missing_keys = _REQUIRED_NODE_KEYS - set(node)
-        if missing_keys:
-            raise ValueError(f"Node '{node_id}' is missing required key(s) {sorted(missing_keys)}.")
-
-        for output_product in node["output-products"]:
-            if isinstance(output_product, dict):
-                if "id" not in output_product:
-                    raise ValueError(
-                        f"Each mapping in node '{node_id}' output-products must have an 'id' key (or write the "
-                        f"output as a bare data product id string)."
-                    )
-                product_id = output_product["id"]
-            else:
-                product_id = output_product
-            try:
-                DataProductIdentifier(product_id)
-            except ValueError as err:
-                raise ValueError(
-                    f"Invalid data product id '{product_id}' in node '{node_id}' output-products."
-                ) from err
-        for input_product in node["input-products"]:
-            if not isinstance(input_product, dict) or "id" not in input_product:
-                raise ValueError(f"Each entry in node '{node_id}' input-products must be a mapping with an 'id' key.")
-            try:
-                DataProductIdentifier(input_product["id"])
-            except ValueError as err:
-                raise ValueError(
-                    f"Invalid data product id '{input_product['id']}' in node '{node_id}' input-products."
-                ) from err
-        for upstream in node["upstream-nodes"]:
-            if upstream not in node_ids:
-                raise ValueError(
-                    f"Node '{node_id}' lists upstream node '{upstream}' which is not a key in the DAG nodes."
-                )
+    text = value if value.lstrip().startswith("{") else AnyPath(value).read_text()
+    return _RUN_CONFIG_ADAPTER.validate_json(text)
 
 
-def _verify_jobs_created(job_ids: list[ULID], *, boto_session: boto3.Session, wait_time: float) -> None:
-    """Poll the SDC Coordination Table to confirm a job metadata record exists for each job id.
+def expand_date_range(start_date: str | date | datetime, end_date: str | date | datetime) -> list[date]:
+    """Return every date from ``start_date`` through ``end_date``, both included.
 
-    This is a basic check that the event was well-formed enough for the Job Creator to create the job(s). It does not
-    guarantee the processing will succeed, since the job can still fail after creation. Jobs that do not appear within
-    ``wait_time`` are logged as warnings rather than raising, since job creation is asynchronous. Used by both the
-    ``manual-processing`` and ``step-function-trigger`` CLIs.
+    Raises
+    ------
+    ValueError
+        If ``end_date`` is before ``start_date``.
+    """
+    start, end = to_date(start_date), to_date(end_date)
+    if end < start:
+        raise ValueError(f"End date {end.isoformat()} is before start date {start.isoformat()}.")
+    return [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
+
+
+def team_for_steps(start_processing_step_ids: list[ProcessingStepIdentifier]) -> str:
+    """Return the team that may request these start steps: their L2 team's role name, or ``ADMIN_TEAM``.
 
     Parameters
     ----------
-    job_ids : list[ULID]
-        The job ids to look for (PK of the metadata record), one per applicable date.
-    boto_session : boto3.Session
-        Boto3 session used to discover and read the Coordination Table.
-    wait_time : float
-        Maximum number of seconds to wait for all jobs to appear.
-    """
-    table_name = find_dynamodb_table_in_account_by_partial_name(boto_session, COORDINATION_TABLE_PARTIAL_NAME)
-    table = boto_session.resource("dynamodb").Table(table_name)
-
-    pending = {str(job_id) for job_id in job_ids}
-    deadline = time.monotonic() + wait_time
-    while pending and time.monotonic() < deadline:
-        for job_id in list(pending):
-            if "Item" in table.get_item(Key={"PK": job_id, "SK": JOB_METADATA_SORT_KEY}):
-                logger.info(f"Verified job {job_id} was created in the Coordination Table ({table_name}).")
-                pending.discard(job_id)
-        if pending:
-            time.sleep(VERIFY_POLL_INTERVAL_SECONDS)
-
-    for job_id in pending:
-        logger.warning(
-            f"Job {job_id} did not appear in the Coordination Table ({table_name}) within {wait_time} seconds. "
-            f"The event may still be processing; check the AWS console for job status."
-        )
-
-
-def _verify_start_nodes_running(
-    job_ids: list[ULID],
-    start_processing_step_ids: list[ProcessingStepIdentifier],
-    *,
-    boto_session: boto3.Session,
-    wait_time: float,
-) -> None:
-    """Poll the SDC Coordination Table to confirm each job's start node(s) move from PENDING to RUNNING.
-
-    For each job, this waits for every start node record (``PK=job_id``, ``SK=<processing-step-id>``) to move from
-    PENDING to RUNNING; SUCCEEDED is also accepted in case a node finishes very quickly. A node that reaches a final
-    non-running state (NOTRUN or FAILED) or never leaves PENDING within ``wait_time`` is logged as a warning rather
-    than raising, since node scheduling is asynchronous. A common cause of NOTRUN is that the node's input data
-    products are not yet available in the SDC.
-
-    This is used only by the ``step-function-trigger`` CLI, which runs a single node for a single applicable date.
-    General ``manual-processing`` runs only confirm job creation (see ``_verify_jobs_created``).
-
-    Parameters
-    ----------
-    job_ids : list[ULID]
-        The job ids to check, one per applicable date.
     start_processing_step_ids : list[ProcessingStepIdentifier]
-        The start nodes to check the status of within each job graph.
-    boto_session : boto3.Session
-        Boto3 session used to discover and read the Coordination Table.
-    wait_time : float
-        Maximum number of seconds to wait.
+        The request's start steps.
+
+    Returns
+    -------
+    str
+        The L2 team role name (e.g. ``"L2-CloudFraction"``) when one team owns every step, or ``ADMIN_TEAM`` when no
+        L2 team owns any of them.
+
+    Raises
+    ------
+    ValueError
+        If the steps belong to more than one team, counting the SDC as one.
     """
-    table_name = find_dynamodb_table_in_account_by_partial_name(boto_session, COORDINATION_TABLE_PARTIAL_NAME)
-    table = boto_session.resource("dynamodb").Table(table_name)
-
-    pending = {(str(job_id), str(step)) for job_id in job_ids for step in start_processing_step_ids}
-    deadline = time.monotonic() + wait_time
-    while pending and time.monotonic() < deadline:
-        for job_id, step in list(pending):
-            item = table.get_item(Key={"PK": job_id, "SK": step}).get("Item")
-            if item is None:
-                continue  # node record not created yet
-            status = item.get("status")
-            if status in _RUNNING_NODE_STATUSES:
-                logger.info(f"Verified start node '{step}' for job {job_id} is {status}.")
-                pending.discard((job_id, step))
-            elif status in _FINAL_NON_RUNNING_NODE_STATUSES:
-                reason = (
-                    " This commonly means the node's input data products are not yet available in the SDC."
-                    if status == "NOTRUN"
-                    else ""
-                )
-                logger.warning(
-                    f"Start node '{step}' for job {job_id} reached final status {status} without running.{reason}"
-                )
-                pending.discard((job_id, step))
-            # otherwise still PENDING (or an unknown status); keep waiting
-        if pending:
-            time.sleep(VERIFY_POLL_INTERVAL_SECONDS)
-
-    for job_id, step in pending:
-        logger.warning(
-            f"Start node '{step}' for job {job_id} did not reach RUNNING within {wait_time} seconds (still PENDING or "
-            f"the node record was never created). Check the AWS console for job status."
-        )
+    owners = {step.l2_team_iam_role for step in start_processing_step_ids}
+    if owners == {None}:
+        return ADMIN_TEAM
+    if len(owners) > 1:
+        by_owner = {
+            owner or "SDC": sorted(str(step) for step in start_processing_step_ids if step.l2_team_iam_role == owner)
+            for owner in owners
+        }
+        raise ValueError(f"A request's start steps must all belong to one team; these belong to {by_owner}.")
+    return owners.pop()
 
 
-def start_manual_processing(
+def request_source(team: str) -> str:
+    """Return the event source for a team's requests, e.g. ``processing-request.l2-cloudfraction``."""
+    return f"{PROCESSING_REQUEST_SOURCE_PREFIX}{team.lower()}"
+
+
+def requester_from_identity(identity_arn: str) -> str:
+    """Return who is asking, from the caller identity ARN of their own (base) session.
+
+    For an SSO session (``arn:aws:sts::<account>:assumed-role/AWSReservedSSO_<set>_<hash>/<email>``) this is the
+    email; for CI it is the OIDC role's session name; for an IAM user, the user name. It is a record, not a check.
+    """
+    return identity_arn.rsplit("/", 1)[-1]
+
+
+def build_request_detail(
     applicable_dates: list[str | date | datetime],
+    start_processing_step_ids: list[str | ProcessingStepIdentifier],
     *,
-    boto_session: boto3.Session,
-    custom_dag_config: dict | None = None,
-    start_processing_step_ids: list[str | ProcessingStepIdentifier] | None = None,
-    process_downstream: bool = True,
-    job_ids: list[ULID] | None = None,
-    verify: bool = False,
-    wait_time: float = 60,
-) -> list[ULID]:
-    """Start a manual processing job by emitting a single ManualProcessing event to the SDC event bus.
-
-    One job graph is created per applicable date. The SDC Job Creator builds the job(s) from the event and the rest of
-    the SDC orchestration runs them. Input products are assumed to already be ingested into the SDC.
+    requester: str,
+    process_downstream: bool = False,
+    run_config: RunConfig | None = None,
+    campaign_id: str | None = None,
+    request_id: ULID | None = None,
+) -> dict:
+    """Build the ``Detail`` of a manual processing request event.
 
     Parameters
     ----------
     applicable_dates : list[str | datetime.date | datetime.datetime]
-        The applicable dates to process data for. A separate job is created for each date.
-    boto_session : boto3.Session
-        Boto3 session used for all AWS interactions. Created once by the CLI handler (with the LiberaUtils role
-        assumed) and passed in so the same authenticated session is used throughout.
-    custom_dag_config : dict, optional
-        A custom DAG configuration (``{"nodes": {...}}`` with kebab-case node keys). When None (default) the SDC's
-        static default DAG is used.
-    start_processing_step_ids : list of str or ProcessingStepIdentifier, optional
-        Entry nodes for the job graph. When None (default) the Job Creator starts from the DAG's root nodes.
+        The dates to process; the SDC starts one run per date.
+    start_processing_step_ids : list[str | ProcessingStepIdentifier]
+        The nodes to run; at least one.
+    requester : str
+        Who sent the request.
     process_downstream : bool, optional
-        When True (default) the job graph includes all downstream descendants of the start nodes. When False, only the
-        start nodes themselves are included -- the simple way to run a single node from the default DAG.
-    job_ids : list[ULID], optional
-        Caller-supplied job ids, paired positionally with ``applicable_dates`` (lengths must match). When None and
-        ``verify`` is True, fresh ulids are minted so the created jobs can be polled for. When None and ``verify`` is
-        False, the Job Creator mints its own ids and none are sent.
-    verify : bool, optional
-        When True, poll the Coordination Table to confirm each job was created. This requires job ids to be known
-        ahead of time, so they are minted when not supplied. Defaults to False. Note that the step function console
-        URL(s) are logged regardless of this flag.
-    wait_time : float, optional
-        Maximum seconds to wait when verifying job creation, by default 60.
+        Also run every node downstream of the start steps. Defaults to False.
+    run_config : RunConfig, optional
+        Version pins, one entry per pinned node. None (default) uses the DAG's own versions for every node.
+    campaign_id : str, optional
+        The campaign the runs are tagged with. Defaults to ``manual-requests-<current UTC time>``.
+    request_id : ULID, optional
+        The request's id. A new one is made when not given.
 
     Returns
     -------
-    list[ULID]
-        The job ids associated with the submitted jobs (empty if none were supplied or minted).
+    dict
+        The event detail, JSON-serializable.
+
+    Raises
+    ------
+    ValueError
+        If there are no dates or no start steps, or a step id is not valid.
     """
-    normalized_dates = [to_date(d) for d in applicable_dates]
-    normalized_steps = (
-        [ProcessingStepIdentifier(step) for step in start_processing_step_ids]
-        if start_processing_step_ids is not None
-        else None
-    )
-
-    if custom_dag_config is not None:
-        _validate_dag_config(custom_dag_config)
-
-    # Resolve job ids. To verify, we must know the ids ahead of time to poll the Coordination Table, so we mint one per
-    # applicable date (paired positionally) when the caller has not supplied them.
-    if job_ids is not None:
-        job_ids = [job_id if isinstance(job_id, ULID) else ULID.from_str(str(job_id)) for job_id in job_ids]
-        if len(job_ids) != len(normalized_dates):
-            raise ValueError(
-                f"job_ids length ({len(job_ids)}) must equal applicable_dates length ({len(normalized_dates)})."
-            )
-    elif verify:
-        job_ids = [ULID.from_datetime(datetime.now(UTC)) for _ in normalized_dates]
-
-    detail = {
-        "applicable_dates": [d.isoformat() for d in normalized_dates],
-        "start_processing_step_ids": [str(step) for step in normalized_steps] if normalized_steps is not None else None,
+    if not applicable_dates:
+        raise ValueError("A request needs at least one applicable date.")
+    if not start_processing_step_ids:
+        raise ValueError("A request needs at least one start step.")
+    steps = [ProcessingStepIdentifier(step) for step in start_processing_step_ids]
+    if campaign_id is None:
+        campaign_id = f"{DEFAULT_CAMPAIGN_PREFIX}{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
+    return {
+        "request_id": str(request_id or ULID()),
+        "requester": requester,
+        "campaign_id": campaign_id,
+        "applicable_dates": [to_date(d).isoformat() for d in applicable_dates],
+        "start_processing_step_ids": [str(step) for step in steps],
         "process_downstream": process_downstream,
-        "dag": custom_dag_config,
-        "job_ids": [str(job_id) for job_id in job_ids] if job_ids is not None else None,
+        "run_config": (
+            {str(node): pins.model_dump(mode="json", exclude_unset=True) for node, pins in run_config.items()}
+            if run_config
+            else None
+        ),
     }
-    logger.debug(f"ManualProcessing event detail: {detail}")
 
+
+def send_request(detail: dict, *, source: str, boto_session: boto3.Session) -> None:
+    """Put one manual processing request event on the SDC event bus.
+
+    Raises
+    ------
+    RuntimeError
+        If EventBridge refuses the entry.
+    """
     event_bus_name = find_event_bus_in_account_by_partial_name(boto_session, SDC_EVENT_BUS_PARTIAL_NAME)
-    events_client = boto_session.client("events")
-    response = events_client.put_events(
+    response = boto_session.client("events").put_events(
         Entries=[
             {
-                "Source": MANUAL_PROCESSING_EVENT_SOURCE,
+                "Source": source,
                 "DetailType": MANUAL_PROCESSING_EVENT_DETAIL_TYPE,
                 "Detail": json.dumps(detail),
                 "EventBusName": event_bus_name,
@@ -332,54 +281,191 @@ def start_manual_processing(
     )
     if response.get("FailedEntryCount", 0) > 0:
         raise RuntimeError(
-            f"Failed to put ManualProcessing event to event bus {event_bus_name}. Response entries: "
+            f"Failed to put the manual processing request on event bus {event_bus_name}. Response entries: "
             f"{response['Entries']}"
         )
+    logger.info(f"Put manual processing request {detail['request_id']} ({source}) on event bus {event_bus_name}.")
 
-    logger.info(
-        f"Put ManualProcessing event to event bus {event_bus_name} for applicable date(s) "
-        f"{[d.isoformat() for d in normalized_dates]}."
-    )
 
-    # Log AWS Console URL(s) for monitoring. The SDC orchestrator starts and names executions, so we link to the state
-    # machine's view page (not a specific execution); the triggered execution appears there once the job starts. When
-    # the start nodes are known, one state machine URL is logged per start node; otherwise a generic console link.
-    account_id = boto_session.client("sts").get_caller_identity()["Account"]
-    region = boto_session.region_name or DEFAULT_AWS_REGION
-    if normalized_steps:
-        for step in normalized_steps:
-            state_machine_arn = f"arn:aws:states:{region}:{account_id}:stateMachine:{step.step_function_name}"
+def _request_log_entries(logs_client, request_id: str) -> list[dict]:
+    """Return a request's request log entries so far, oldest first; none when its stream doesn't exist yet."""
+    try:
+        response = logs_client.get_log_events(
+            logGroupName=REQUEST_LOG_GROUP_NAME, logStreamName=request_id, startFromHead=True
+        )
+    except ClientError as err:
+        if err.response["Error"]["Code"] == "ResourceNotFoundException":
+            return []
+        raise
+    return [json.loads(event["message"]) for event in response["events"]]
+
+
+def verify_request(request_id: str, *, boto_session: boto3.Session, wait_time: float) -> list[dict]:
+    """Wait for the SDC's answer to a request in the request log, and log it.
+
+    Polls the request's log stream until it holds a ``rejected`` entry or a ``runs`` entry (the run ids, written one
+    sensor tick after ``accepted``), or ``wait_time`` runs out. It doesn't wait for the runs to finish.
+
+    Parameters
+    ----------
+    request_id : str
+        The request's id, which names its log stream.
+    boto_session : boto3.Session
+        Session used to read the request log.
+    wait_time : float
+        Maximum seconds to wait.
+
+    Returns
+    -------
+    list[dict]
+        The request's entries so far. Empty when the SDC hasn't answered yet, which is logged as a warning.
+
+    Raises
+    ------
+    ValueError
+        If the SDC rejected the request; the message gives its reason.
+    """
+    logs_client = boto_session.client("logs")
+    deadline = time.monotonic() + wait_time
+    while True:
+        entries = _request_log_entries(logs_client, request_id)
+        statuses = {entry.get("status") for entry in entries}
+        if REQUEST_REJECTED in statuses or REQUEST_RUNS in statuses or time.monotonic() >= deadline:
+            break
+        time.sleep(VERIFY_POLL_INTERVAL_SECONDS)
+
+    for entry in entries:
+        status = entry.get("status")
+        if status == REQUEST_REJECTED:
+            raise ValueError(f"The SDC rejected request {request_id}: {entry.get('reason')}")
+        if status == REQUEST_ACCEPTED:
             logger.info(
-                f"View the '{step}' step function (executions appear once the job starts): "
-                f"https://{region}.console.aws.amazon.com/states/home?region={region}"
-                f"#/statemachines/view/{state_machine_arn}"
+                f"The SDC accepted request {request_id}: nodes {entry.get('nodes')} on dates {entry.get('dates')}."
             )
-    else:
-        logger.info(
-            "View the Step Functions console to monitor executions: "
-            f"https://{region}.console.aws.amazon.com/states/home?region={region}#/statemachines"
+        elif status == REQUEST_RUNS:
+            for run in entry.get("runs", []):
+                link = f" ({run['ui']})" if run.get("ui") else ""
+                logger.info(f"Request {request_id} started run {run['run_id']} for {run['date']}{link}.")
+            if entry.get("ui"):
+                logger.info(f"All runs of request {request_id}: {entry['ui']}")
+
+    if not entries:
+        logger.warning(
+            f"No answer to request {request_id} in the request log ({REQUEST_LOG_GROUP_NAME}) within {wait_time} "
+            f"seconds. The SDC may still be reading it; check the log stream named {request_id} later."
+        )
+    elif REQUEST_RUNS not in statuses:
+        logger.warning(
+            f"Request {request_id} was accepted, but its runs had not started within {wait_time} seconds. Check the "
+            f"log stream named {request_id} later."
+        )
+    return entries
+
+
+def start_manual_processing(
+    applicable_dates: list[str | date | datetime],
+    start_processing_step_ids: list[str | ProcessingStepIdentifier],
+    *,
+    profile_name: str | None = None,
+    process_downstream: bool = False,
+    run_config: RunConfig | None = None,
+    campaign_id: str | None = None,
+    allow_admin: bool = True,
+    verify: bool = False,
+    wait_time: float = DEFAULT_VERIFY_WAIT_SECONDS,
+) -> ULID:
+    """Send a manual processing request to the SDC, as the team that owns the start steps.
+
+    Finds the team from the start steps, assumes the team's L2 role (or uses the caller's own session for an admin
+    request), and sends one event. Every run the request starts is tagged ``libera/request_id=<request id>``, so
+    the Dagster UI's runs filtered by that tag show how each went.
+
+    Parameters
+    ----------
+    applicable_dates : list[str | datetime.date | datetime.datetime]
+        The dates to process; the SDC starts one run per date.
+    start_processing_step_ids : list[str | ProcessingStepIdentifier]
+        The nodes to run; at least one, all owned by one team.
+    profile_name : str, optional
+        AWS profile of the caller's own (base) session. None uses standard boto resolution.
+    process_downstream : bool, optional
+        Also run every node downstream of the start steps. Defaults to False.
+    run_config : RunConfig, optional
+        Version pins, one entry per pinned node.
+    campaign_id : str, optional
+        The campaign the runs are tagged with. Defaults to ``manual-requests-<current UTC time>``.
+    allow_admin : bool, optional
+        Whether start steps no L2 team owns may be requested (with the admin source). Defaults to True.
+    verify : bool, optional
+        Wait for the SDC's answer in the request log (see ``verify_request``). Defaults to False.
+    wait_time : float, optional
+        Maximum seconds to wait when verifying, by default 120.
+
+    Returns
+    -------
+    ULID
+        The request's id.
+
+    Raises
+    ------
+    ValueError
+        If the request is not valid (no dates, no start steps, steps of more than one team, an admin request when
+        ``allow_admin`` is False), or, with ``verify``, the SDC rejected it.
+    """
+    steps = [ProcessingStepIdentifier(step) for step in start_processing_step_ids]
+    if not steps:
+        raise ValueError("A request needs at least one start step.")
+    team = team_for_steps(steps)
+    if team == ADMIN_TEAM and not allow_admin:
+        raise ValueError(
+            f"No L2 team owns {', '.join(str(step) for step in steps)}. Only SDC developers may request SDC-owned "
+            "steps, with the manual-processing command."
         )
 
-    if verify:
-        _verify_jobs_created(job_ids, boto_session=boto_session, wait_time=wait_time)
+    base_session = boto3.Session(profile_name=profile_name)
+    requester = requester_from_identity(base_session.client("sts").get_caller_identity()["Arn"])
+    request_id = ULID()
+    detail = build_request_detail(
+        applicable_dates,
+        steps,
+        requester=requester,
+        process_downstream=process_downstream,
+        run_config=run_config,
+        campaign_id=campaign_id,
+        request_id=request_id,
+    )
+    logger.debug(f"Manual processing request detail: {detail}")
 
-    return job_ids or []
+    if team == ADMIN_TEAM:
+        session = base_session
+    else:
+        session = get_l2_team_role_session(profile_name=profile_name, role_name=f"{L2_DEVELOPER_ROLE_PATH}/{team}")
+    send_request(detail, source=request_source(team), boto_session=session)
+
+    logger.info(
+        f"Sent request {request_id} for {detail['start_processing_step_ids']} on {len(detail['applicable_dates'])} "
+        f"date(s), campaign {detail['campaign_id']}. Keep the request id: the request log stream {request_id} "
+        f"({REQUEST_LOG_GROUP_NAME}) says whether the SDC accepted it, and its runs are tagged "
+        f"libera/request_id={request_id} in the Dagster UI."
+    )
+
+    if verify:
+        verify_request(str(request_id), boto_session=session, wait_time=wait_time)
+    return request_id
 
 
 def step_function_trigger(
     algorithm_name: str | ProcessingStepIdentifier,
     applicable_day: str | date | datetime,
     *,
-    boto_session: boto3.Session,
+    profile_name: str | None = None,
     verify: bool = False,
-    wait_time: float = 60,
-) -> list[ULID]:
-    """Manually trigger a single processing step for a single applicable date.
+    wait_time: float = DEFAULT_VERIFY_WAIT_SECONDS,
+) -> ULID:
+    """Request one L2 team node for one date, without its downstream nodes.
 
-    This is a thin special case of :func:`start_manual_processing`: it submits a ManualProcessing event using the SDC's
-    default DAG with ``process_downstream=False`` and the single step as the start node, which the Job Creator reduces
-    to a one-node job. Input/output products for the node come from the SDC's static DAG asset, so no custom DAG is
-    needed. Input products are assumed to already be ingested into the SDC.
+    The same request as ``start_manual_processing`` with fewer options: one step, one date, never downstream, and
+    only a step an L2 team owns. SDC developers request SDC-owned steps with ``manual-processing``.
 
     Parameters
     ----------
@@ -387,37 +473,27 @@ def step_function_trigger(
         The processing step to run.
     applicable_day : str | datetime.date | datetime.datetime
         The day of data to process.
-    boto_session : boto3.Session
-        Boto3 session used for all AWS interactions.
+    profile_name : str, optional
+        AWS profile of the caller's own (base) session.
     verify : bool, optional
-        When True, poll the Coordination Table to confirm the job was created and that its single start node moves
-        from PENDING to RUNNING. Defaults to False. The step function console URL is logged regardless of this flag.
+        Wait for the SDC's answer in the request log. Defaults to False.
     wait_time : float, optional
-        Maximum seconds to wait for each verification stage (job creation, then start node running), by default 60.
+        Maximum seconds to wait when verifying, by default 120.
 
     Returns
     -------
-    list[ULID]
-        The job ids associated with the submitted job.
+    ULID
+        The request's id.
     """
-    step = (
-        algorithm_name
-        if isinstance(algorithm_name, ProcessingStepIdentifier)
-        else ProcessingStepIdentifier(algorithm_name)
-    )
-    job_ids = start_manual_processing(
-        [to_date(applicable_day)],
-        boto_session=boto_session,
-        start_processing_step_ids=[step],
+    return start_manual_processing(
+        [applicable_day],
+        [algorithm_name],
+        profile_name=profile_name,
         process_downstream=False,
+        allow_admin=False,
         verify=verify,
         wait_time=wait_time,
     )
-    # Unlike general manual-processing runs, a single-step trigger also confirms its one start node actually starts
-    # running (a common failure is the job being created but the node never leaving PENDING due to missing inputs).
-    if verify:
-        _verify_start_nodes_running(job_ids, [step], boto_session=boto_session, wait_time=wait_time)
-    return job_ids
 
 
 def step_function_trigger_cli_handler(parsed_args: argparse.Namespace) -> None:
@@ -434,11 +510,10 @@ def step_function_trigger_cli_handler(parsed_args: argparse.Namespace) -> None:
     )
     logger.debug(f"CLI args: {parsed_args}")
 
-    boto_session = get_l2_team_role_session(profile_name=parsed_args.profile)
     step_function_trigger(
         parsed_args.algorithm_name,
         parsed_args.applicable_day,
-        boto_session=boto_session,
+        profile_name=parsed_args.profile,
         verify=parsed_args.verify,
         wait_time=parsed_args.wait_time,
     )
@@ -447,8 +522,8 @@ def step_function_trigger_cli_handler(parsed_args: argparse.Namespace) -> None:
 def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
     """CLI handler function for the ``manual-processing`` subcommand.
 
-    Reads an optional custom DAG configuration from a JSON file and submits a ManualProcessing event for the given
-    applicable date(s).
+    Builds the date list from ``--applicable-dates`` or ``--start-date``/``--end-date``, asks for confirmation when
+    there are more than 3 dates, and sends the request.
 
     Parameters
     ----------
@@ -461,35 +536,35 @@ def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
     )
     logger.debug(f"CLI args: {parsed_args}")
 
-    applicable_dates = parsed_args.applicable_dates
+    if parsed_args.applicable_dates:
+        if parsed_args.start_date or parsed_args.end_date:
+            raise ValueError("Give either --applicable-dates or --start-date/--end-date, not both.")
+        applicable_dates = [to_date(d) for d in parsed_args.applicable_dates]
+    elif parsed_args.start_date and parsed_args.end_date:
+        applicable_dates = expand_date_range(parsed_args.start_date, parsed_args.end_date)
+    else:
+        raise ValueError("Give --applicable-dates, or both --start-date and --end-date.")
 
-    # Guard against accidentally submitting a huge processing run (e.g. a year of data). One job is created per date.
+    run_config = parse_run_config(parsed_args.run_config) if parsed_args.run_config else None
+
+    # Guard against accidentally submitting a huge processing run (e.g. a year of data). One run is started per date.
     if len(applicable_dates) > MAX_UNCONFIRMED_APPLICABLE_DATES:
         confirmation = input(
-            f"You are about to submit manual processing for {len(applicable_dates)} applicable dates "
-            f"({', '.join(applicable_dates)}), creating one job per date. Type 'y' or 'yes' to continue: "
+            f"You are about to request processing for {len(applicable_dates)} applicable dates "
+            f"({applicable_dates[0].isoformat()} to {applicable_dates[-1].isoformat()}), one run per date. "
+            "Type 'n' or 'no' to cancel, or press Enter to continue: "
         )
-        if confirmation.strip().lower() not in ("y", "yes"):
-            logger.info(
-                "Aborted: user did not confirm manual processing for %d applicable dates.", len(applicable_dates)
-            )
+        if confirmation.strip().lower() in ("n", "no"):
+            logger.info("Cancelled: user did not confirm a request for %d applicable dates.", len(applicable_dates))
             return
 
-    custom_dag_config = None
-    if parsed_args.dag_config:
-        custom_dag_config = json.loads(AnyPath(parsed_args.dag_config).read_text())
-
-    start_processing_step_ids = (
-        [ProcessingStepIdentifier(step) for step in parsed_args.start_steps] if parsed_args.start_steps else None
-    )
-
-    boto_session = get_l2_team_role_session(profile_name=parsed_args.profile)
     start_manual_processing(
         applicable_dates,
-        boto_session=boto_session,
-        custom_dag_config=custom_dag_config,
-        start_processing_step_ids=start_processing_step_ids,
+        parsed_args.start_steps,
+        profile_name=parsed_args.profile,
         process_downstream=parsed_args.process_downstream,
+        run_config=run_config,
+        campaign_id=parsed_args.campaign,
         verify=parsed_args.verify,
         wait_time=parsed_args.wait_time,
     )

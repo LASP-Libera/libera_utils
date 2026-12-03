@@ -206,17 +206,17 @@ def parse_cli_args(cli_args: list):
     # ============================
     sfn_trigger_parser = subparsers.add_parser(
         "step-function-trigger",
-        help="Manually trigger a single processing step for one applicable date",
-        description="Manually trigger a single processing step for one applicable date by emitting a ManualProcessing "
-        "event to the SDC event bus. The SDC runs the step end-to-end using its standard DAG (only this node, no "
-        "downstream steps). Input products must already be ingested into the SDC.",
+        help="Request one L2 team processing step for one applicable date",
+        description="Request one processing step, owned by your L2 team, for one applicable date, without its "
+        "downstream steps. Sends the same manual processing request as manual-processing, as your team. SDC-owned "
+        "steps are requested with manual-processing. Input products must already be ingested into the SDC.",
     )
     sfn_trigger_parser.set_defaults(func=mp.step_function_trigger_cli_handler)
     sfn_trigger_parser.add_argument(
         "algorithm_name",
         type=str,
-        choices=processing_steps,
-        help=f"ID of the algorithm (processing step) you want to run.",
+        choices=[str(step) for step in ProcessingStepIdentifier if step.l2_team_iam_role is not None],
+        help="ID of the L2 team algorithm (processing step) you want to run.",
     )
     sfn_trigger_parser.add_argument(
         "applicable_day", type=str, help="Day of data you want to run. Format of date: YYYY-MM-DD"
@@ -224,20 +224,20 @@ def parse_cli_args(cli_args: list):
     sfn_trigger_parser.add_argument(
         "--verify",
         action="store_true",
-        help="After emitting the event, poll the Coordination Table to verify the job was created. The console URL "
-        "for the step function is always logged regardless of this flag.",
+        help="After sending the request, wait for the SDC's answer in the request log: rejected and why, or "
+        "accepted and the id of the run it started.",
     )
     sfn_trigger_parser.add_argument(
         "--wait-time",
         type=float,
-        default=60,
-        help="Maximum time in seconds to wait when verifying the job was successfully created (only used with "
-        "--verify). Default is 60.",
+        default=mp.DEFAULT_VERIFY_WAIT_SECONDS,
+        help="Maximum time in seconds to wait for the SDC's answer (only used with --verify). "
+        f"Default is {mp.DEFAULT_VERIFY_WAIT_SECONDS}.",
     )
     sfn_trigger_parser.add_argument(
         "--profile",
         type=str,
-        help="AWS profile name to use for the session. If not set, the default profile is used.",
+        help="AWS profile name of your own (SSO) login. If not set, the default profile is used.",
     )
 
     # ===========================
@@ -245,55 +245,73 @@ def parse_cli_args(cli_args: list):
     # ===========================
     manual_processing_parser = subparsers.add_parser(
         "manual-processing",
-        help="Manually run a custom processing DAG (or the default DAG) for one or more applicable dates",
-        description="Manually run processing by emitting a ManualProcessing event to the SDC event bus. Optionally "
-        "supply a custom DAG configuration (JSON file) and/or start nodes. With no custom DAG, the SDC's default DAG "
-        "is used (e.g. for reprocessing). Input products must already be ingested into the SDC.",
+        help="Request processing of one or more steps (and optionally their downstream steps) for one or more "
+        "applicable dates",
+        description="Request processing by sending a manual processing request to the SDC event bus, as the team "
+        "that owns the start steps (or as an SDC developer when no L2 team owns them). The SDC runs the steps from "
+        "its processing DAG, one run per date. Input products must already be ingested into the SDC.",
     )
     manual_processing_parser.set_defaults(func=mp.manual_processing_cli_handler)
-    manual_processing_parser.add_argument(
-        "applicable_dates",
+    dates_group = manual_processing_parser.add_mutually_exclusive_group(required=True)
+    dates_group.add_argument(
+        "--applicable-dates",
         type=str,
         nargs="+",
-        metavar="applicable_date",
-        help="One or more applicable dates to process. A separate job is created per date. Format: YYYY-MM-DD",
+        metavar="DATE",
+        help="One or more applicable dates to process, one run per date. Format: YYYY-MM-DD",
+    )
+    dates_group.add_argument(
+        "--start-date",
+        type=str,
+        help="First applicable date of a range to process, with --end-date. Format: YYYY-MM-DD",
     )
     manual_processing_parser.add_argument(
-        "--dag-config",
+        "--end-date",
         type=str,
-        help="Path to a JSON file containing a custom DAG configuration (ProcessingSystemDagConfig). If omitted, the "
-        "SDC's default DAG is used.",
+        help="Last applicable date (included) of a range to process, with --start-date. Format: YYYY-MM-DD",
     )
     manual_processing_parser.add_argument(
         "--start-steps",
         type=str,
-        nargs="*",
+        nargs="+",
+        required=True,
         choices=processing_steps,
-        help="Processing step IDs to start from (entry nodes). If omitted, the DAG's root nodes are used.",
+        help="Processing step IDs to run, all owned by one team.",
     )
     manual_processing_parser.add_argument(
-        "--no-process-downstream",
-        action="store_false",
-        dest="process_downstream",
-        help="Run only the start nodes, without their downstream descendants.",
+        "--process-downstream",
+        action="store_true",
+        help="Also run every step downstream of the start steps. By default only the start steps run.",
+    )
+    manual_processing_parser.add_argument(
+        "--run-config",
+        type=str,
+        help="Version pins, as a JSON object or the path to a JSON file holding one: one entry per pinned step, e.g. "
+        '\'{"l2-cf-cam": {"algorithm_version": "==1.4.0", "input_version_specs": {"RAD-4CH": "==3.1.0"}}}\'. '
+        "Steps left out use the versions the processing DAG gives them.",
+    )
+    manual_processing_parser.add_argument(
+        "--campaign",
+        type=str,
+        help="Campaign id the runs are tagged with. Default: manual-requests-<current UTC time>.",
     )
     manual_processing_parser.add_argument(
         "--verify",
         action="store_true",
-        help="After emitting the event, poll the Coordination Table to verify the job(s) were created. The console "
-        "URL(s) for the step function(s) are always logged regardless of this flag.",
+        help="After sending the request, wait for the SDC's answer in the request log: rejected and why, or "
+        "accepted and the ids of the runs it started.",
     )
     manual_processing_parser.add_argument(
         "--wait-time",
         type=float,
-        default=60,
-        help="Maximum time in seconds to wait when verifying the job(s) were created (only used with --verify). "
-        "Default is 60.",
+        default=mp.DEFAULT_VERIFY_WAIT_SECONDS,
+        help="Maximum time in seconds to wait for the SDC's answer (only used with --verify). "
+        f"Default is {mp.DEFAULT_VERIFY_WAIT_SECONDS}.",
     )
     manual_processing_parser.add_argument(
         "--profile",
         type=str,
-        help="AWS profile name to use for the session. If not set, the default profile is used.",
+        help="AWS profile name of your own (SSO) login. If not set, the default profile is used.",
     )
 
     # ===========================
