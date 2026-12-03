@@ -208,13 +208,13 @@ class TestLogin:
         [
             (
                 f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_ReadOnlyAccess_0123abcd/{REQUESTER}",
-                "Login role AWSReservedSSO_ReadOnlyAccess_0123abcd is not supported yet",
+                "Your sign-in role AWSReservedSSO_ReadOnlyAccess_0123abcd is not supported yet",
             ),
             (
                 "arn:aws:sts::123456789012:assumed-role/L2-CloudFraction/libera-utils-cli",
-                "Login role L2-CloudFraction is not supported yet",
+                "Your sign-in role L2-CloudFraction is not supported yet",
             ),
-            ("arn:aws:iam::123456789012:user/someone", "is not supported yet: sign in with AWS SSO"),
+            ("arn:aws:iam::123456789012:user/someone", "is not supported yet; please sign in with AWS SSO"),
         ],
     )
     def test_other_logins_are_not_supported(self, identity_arn, match):
@@ -233,15 +233,15 @@ class TestTeamForSteps:
         assert mp.team_for_steps(steps) == "L2-CloudFraction"
 
     def test_sdc_owned_steps_raise(self):
-        with pytest.raises(ValueError, match="l1b-cam, l1b-rad are SDC-owned"):
+        with pytest.raises(ValueError, match="not allowed to run l1b-cam, l1b-rad: your team does not own them"):
             mp.team_for_steps([ProcessingStepIdentifier.l1b_rad, ProcessingStepIdentifier.l1b_cam])
 
     def test_a_team_step_and_an_sdc_owned_step_raise(self):
-        with pytest.raises(ValueError, match="l1b-cam are SDC-owned"):
+        with pytest.raises(ValueError, match="not allowed to run l1b-cam: your team does not own them"):
             mp.team_for_steps([ProcessingStepIdentifier.l2_cf_cam, ProcessingStepIdentifier.l1b_cam])
 
     def test_steps_of_two_teams_raise(self):
-        with pytest.raises(ValueError, match="must all belong to one team"):
+        with pytest.raises(ValueError, match="can run only one team's steps"):
             mp.team_for_steps([ProcessingStepIdentifier.l2_cf_cam, ProcessingStepIdentifier.l2_unf_rad_cam])
 
     @pytest.mark.parametrize(
@@ -356,8 +356,8 @@ class TestStartManualProcessing:
     @pytest.mark.parametrize(
         ("steps", "match"),
         [
-            (["l1b-cam"], "l1b-cam are SDC-owned"),
-            (["l2-cf-cam", "l2-unf-rad-cam"], "must all belong to one team"),
+            (["l1b-cam"], "not allowed to run l1b-cam: your team does not own them"),
+            (["l2-cf-cam", "l2-unf-rad-cam"], "can run only one team's steps"),
             ([], "at least one start step"),
         ],
     )
@@ -378,7 +378,10 @@ class TestStartManualProcessing:
         login(L2_LOGIN)
         mock_team_session.side_effect = ValueError("Could not assume role L2Developer/L2-CloudFraction")
 
-        with pytest.raises(ValueError, match="could not assume the L2-CloudFraction role.*member of L2-CloudFraction"):
+        with pytest.raises(
+            ValueError,
+            match="not allowed to run l2-cf-cam: they belong to L2-CloudFraction.*member of L2-CloudFraction",
+        ):
             mp.start_manual_processing(["2026-11-22"], ["l2-cf-cam"])
 
         mock_send.assert_not_called()
@@ -435,7 +438,7 @@ class TestStepFunctionTrigger:
     def test_admin_login_is_refused(self, mock_send, login):
         login(ADMIN_LOGIN)
 
-        with pytest.raises(ValueError, match="step-function-trigger is for L2 developers"):
+        with pytest.raises(ValueError, match="not allowed to run admin operations with step-function-trigger"):
             mp.step_function_trigger("l2-cf-cam", "2030-01-01")
 
         mock_send.assert_not_called()
@@ -444,7 +447,7 @@ class TestStepFunctionTrigger:
     def test_sdc_owned_step_is_refused(self, mock_send, login):
         login(L2_LOGIN)
 
-        with pytest.raises(ValueError, match="l1b-rad are SDC-owned"):
+        with pytest.raises(ValueError, match="not allowed to run l1b-rad: your team does not own them"):
             mp.step_function_trigger("l1b-rad", "2030-01-01")
 
         mock_send.assert_not_called()
@@ -553,7 +556,11 @@ def test_manual_processing_cli_handler_expands_a_date_range(mock_start):
     [
         ({"applicable_dates": None, "start_date": "2026-11-22"}, "both --start-date and --end-date"),
         ({"applicable_dates": None, "end_date": "2026-11-22"}, "both --start-date and --end-date"),
-        ({"end_date": "2026-11-24"}, "not both"),
+        ({"end_date": "2026-11-24"}, "Only one of --applicable-dates or --start-date/--end-date"),
+        (
+            {"start_date": "2026-11-22", "end_date": "2026-11-24"},
+            "Only one of --applicable-dates or --start-date/--end-date",
+        ),
         ({"run_config": '{"l1b-cam": {"algorithm_version": "bad spec"}}'}, "bad spec"),
     ],
 )

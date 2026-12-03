@@ -225,8 +225,8 @@ def parse_cli_args(cli_args: list):
     sfn_trigger_parser.add_argument(
         "--verify",
         action="store_true",
-        help="After sending the request, wait for the SDC's answer in the request log: rejected and why, or "
-        "accepted and the id of the run it started.",
+        help="After sending the request, wait for the SDC's answer: rejected and why, or accepted and the id of "
+        "the run it started.",
     )
     sfn_trigger_parser.add_argument(
         "--wait-time",
@@ -300,8 +300,8 @@ def parse_cli_args(cli_args: list):
     manual_processing_parser.add_argument(
         "--verify",
         action="store_true",
-        help="After sending the request, wait for the SDC's answer in the request log: rejected and why, or "
-        "accepted and the ids of the runs it started.",
+        help="After sending the request, wait for the SDC's answer: rejected and why, or accepted and the ids of "
+        "the runs it started.",
     )
     manual_processing_parser.add_argument(
         "--wait-time",

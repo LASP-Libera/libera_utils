@@ -1,9 +1,9 @@
 """Module for manual processing requests to the SDC
 
-A manual processing request asks the SDC's Dagster orchestration to run some processing steps (nodes of the
-processing DAG) on some applicable dates. Both CLIs here, ``manual-processing`` and ``step-function-trigger``, send one
-``ManualProcessingEventDetail`` event to the SDC central EventBridge bus (the ``LiberaSDCEventBus``). The SDC's manual
-request sensor reads it, checks it against the DAG, and starts one Dagster run per date, or rejects it.
+A manual processing request asks the SDC to run some processing steps (nodes of the processing DAG) on some
+applicable dates. Both CLIs here, ``manual-processing`` and ``step-function-trigger``, send one
+``ManualProcessingEventDetail`` event to the SDC central EventBridge bus (the ``LiberaSDCEventBus``). The SDC checks it
+against the DAG and starts one run per date, or rejects it.
 
 The event's source names who sent it: ``processing-request.<team>`` for an L2 team, where ``<team>`` is the team's L2
 role name lowercased, or ``processing-request.admin`` for SDC developers and CI. The caller's own login (its base
@@ -17,12 +17,12 @@ role, read before any role is assumed) decides which:
   own source, so the sensor can trust the source.
 - any other login: an error, since it is not supported yet.
 
-Nothing answers an EventBridge event, so the sensor writes its answer to a CloudWatch log stream named after the
-request's ``request_id``, in the request log (log group ``dagster-manual-request-log``). ``--verify`` reads it.
+Nothing answers an EventBridge event, so the SDC writes its answer to a CloudWatch log stream named after the
+request's ``request_id``, in the request log (``REQUEST_LOG_GROUP_NAME``). ``--verify`` reads it.
 Input products are assumed to already be ingested into the SDC.
 
 The CLI checks what it can without the DAG: step ids and product ids are valid, version specs parse, dates are real.
-The sensor checks the rest (the team owns every node in the run, each pinned node is in the run, each pinned product
+The SDC checks the rest (the team owns every node in the run, each pinned node is in the run, each pinned product
 is an input of its node), so a request the CLI sends can still be rejected; ``--verify`` shows why.
 """
 
@@ -32,7 +32,7 @@ import logging
 import re
 import time
 from datetime import UTC, date, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Any
 
 import boto3
 from botocore.exceptions import ClientError
@@ -56,7 +56,7 @@ from libera_utils.time import to_date
 logger = logging.getLogger(__name__)
 
 # These values are part of the manual processing request contract with the SDC (libera_cdk). The SDC's EventBridge
-# rule routes events whose source starts with the prefix to the manual request sensor.
+# rule routes events whose source starts with the prefix to its manual request handling.
 PROCESSING_REQUEST_SOURCE_PREFIX = "processing-request."
 MANUAL_PROCESSING_EVENT_DETAIL_TYPE = "ManualProcessingEventDetail"
 # The team name of SDC developers and CI, who may request any node.
@@ -75,25 +75,41 @@ L2_DEVELOPER_LOGIN_ROLES = (
     re.compile(r"LiberaL2TestBaseRole"),
 )
 
-# The CloudWatch log group the manual request sensor answers each request in, one log stream per request id.
+# The CloudWatch log group the SDC answers each request in, one log stream per request id.
 REQUEST_LOG_GROUP_NAME = "dagster-manual-request-log"
-# Request log entry statuses (the "status" of each JSON line): the sensor writes "accepted" then "runs" for an
-# accepted request, or "rejected"; the run failure sensor adds "failed" for each of its runs that fails.
+# Request log entry statuses (the "status" of each JSON line): the SDC writes "accepted" then "runs" for an accepted
+# request, or "rejected", and "failed" for each of its runs that fails.
 REQUEST_ACCEPTED = "accepted"
 REQUEST_RUNS = "runs"
 REQUEST_REJECTED = "rejected"
 
 # Prefix of the campaign id a request gets when none is given: the prefix plus the current UTC time.
 DEFAULT_CAMPAIGN_PREFIX = "manual-requests-"
-# How long --verify waits for an answer by default. The sensor ticks every ~30 s and writes the run ids one tick
-# after accepting, so this covers a few ticks plus queue delay.
+# How long --verify waits for an answer by default. The SDC reads requests every ~30 s and writes the run ids one read
+# after accepting, so this covers a few reads plus queue delay.
 DEFAULT_VERIFY_WAIT_SECONDS = 120
 # How long to wait between request log polls when verifying.
 VERIFY_POLL_INTERVAL_SECONDS = 5
 
 
 def _check_version_spec(spec: str | list[str]) -> str | list[str]:
-    """Check that a version spec parses: a PEP 440 specifier string, or a list of exact versions."""
+    """Check that a version spec parses: a PEP 440 specifier string, or a list of exact versions.
+
+    Parameters
+    ----------
+    spec : str | list[str]
+        A PEP 440 specifier (e.g. ``"==1.2.0"``), or a list of exact versions (e.g. ``["1.2.2", "2.3.1"]``).
+
+    Returns
+    -------
+    str | list[str]
+        ``spec``, unchanged.
+
+    Raises
+    ------
+    ValueError
+        If the specifier or a version doesn't parse.
+    """
     if isinstance(spec, str):
         SpecifierSet(spec)
     else:
@@ -159,6 +175,18 @@ def parse_run_config(value: str) -> RunConfig:
 def expand_date_range(start_date: str | date | datetime, end_date: str | date | datetime) -> list[date]:
     """Return every date from ``start_date`` through ``end_date``, both included.
 
+    Parameters
+    ----------
+    start_date : str | datetime.date | datetime.datetime
+        The first date.
+    end_date : str | datetime.date | datetime.datetime
+        The last date.
+
+    Returns
+    -------
+    list[datetime.date]
+        Each date of the range, in order.
+
     Raises
     ------
     ValueError
@@ -171,17 +199,27 @@ def expand_date_range(start_date: str | date | datetime, end_date: str | date | 
 
 
 def login_role(identity_arn: str) -> str:
-    """Return the role of a login from its caller identity ARN, e.g. ``AWSReservedSSO_AWSAdministratorAccess_b26f...``
-    from ``arn:aws:sts::<account>:assumed-role/AWSReservedSSO_AWSAdministratorAccess_b26f.../<email>``.
+    """Return the role a user signed in with, from their caller identity ARN.
+
+    Parameters
+    ----------
+    identity_arn : str
+        The caller identity ARN of the sign-in, e.g.
+        ``arn:aws:sts::<account>:assumed-role/AWSReservedSSO_AWSAdministratorAccess_b26f.../<email>``.
+
+    Returns
+    -------
+    str
+        The role, e.g. ``AWSReservedSSO_AWSAdministratorAccess_b26f...``.
 
     Raises
     ------
     ValueError
-        If the login is not an assumed role (e.g. an IAM user).
+        If the sign-in is not through a role (e.g. an IAM user).
     """
     resource = identity_arn.split(":", 5)[-1]
     if not resource.startswith("assumed-role/"):
-        raise ValueError(f"Login {identity_arn} is not supported yet: sign in with AWS SSO.")
+        raise ValueError(f"Signing in as {identity_arn} is not supported yet; please sign in with AWS SSO.")
     return resource.split("/")[1]
 
 
@@ -209,8 +247,8 @@ def is_admin_login(identity_arn: str) -> bool:
     if any(pattern.fullmatch(role) for pattern in L2_DEVELOPER_LOGIN_ROLES):
         return False
     raise ValueError(
-        f"Login role {role} is not supported yet. Sign in as an SDC developer or an L2 developer, or ask the SDC team "
-        "to add this role."
+        f"Your sign-in role {role} is not supported yet. Please sign in as an SDC developer or an L2 developer, or ask "
+        "the SDC team to add this role."
     )
 
 
@@ -234,29 +272,50 @@ def team_for_steps(start_processing_step_ids: list[ProcessingStepIdentifier]) ->
     """
     owners = {step.l2_team_iam_role for step in start_processing_step_ids}
     if None in owners:
-        sdc_owned = sorted(str(step) for step in start_processing_step_ids if step.l2_team_iam_role is None)
-        raise ValueError(
-            f"{', '.join(sdc_owned)} are SDC-owned, not an L2 team's; only SDC developers may request them."
-        )
+        not_owned = sorted(str(step) for step in start_processing_step_ids if step.l2_team_iam_role is None)
+        raise ValueError(f"You are not allowed to run {', '.join(not_owned)}: your team does not own them.")
     if len(owners) > 1:
         by_owner = {
             owner: sorted(str(step) for step in start_processing_step_ids if step.l2_team_iam_role == owner)
             for owner in owners
         }
-        raise ValueError(f"A request's start steps must all belong to one team; these belong to {by_owner}.")
+        raise ValueError(
+            f"A request can run only one team's steps; these belong to {by_owner}. Please send one request per team."
+        )
     return owners.pop()
 
 
 def request_source(team: str) -> str:
-    """Return the event source for a team's requests, e.g. ``processing-request.l2-cloudfraction``."""
+    """Return the event source for a team's requests.
+
+    Parameters
+    ----------
+    team : str
+        The L2 team role name (e.g. ``"L2-CloudFraction"``), or ``ADMIN_TEAM``.
+
+    Returns
+    -------
+    str
+        The source, e.g. ``processing-request.l2-cloudfraction``.
+    """
     return f"{PROCESSING_REQUEST_SOURCE_PREFIX}{team.lower()}"
 
 
 def requester_from_identity(identity_arn: str) -> str:
-    """Return who is asking, from the caller identity ARN of their own (base) session.
+    """Return the requester: the signed-in user's email, from the caller identity ARN of their sign-in.
 
-    For an SSO session (``arn:aws:sts::<account>:assumed-role/AWSReservedSSO_<set>_<hash>/<email>``) this is the
-    email; for CI it is the OIDC role's session name; for an IAM user, the user name. It is a record, not a check.
+    It is a record of who asked, not a check.
+
+    Parameters
+    ----------
+    identity_arn : str
+        The caller identity ARN of the sign-in, e.g.
+        ``arn:aws:sts::<account>:assumed-role/AWSReservedSSO_<set>_<hash>/<email>``.
+
+    Returns
+    -------
+    str
+        The signed-in user's email; for CI, its session name.
     """
     return identity_arn.rsplit("/", 1)[-1]
 
@@ -280,7 +339,7 @@ def build_request_detail(
     start_processing_step_ids : list[str | ProcessingStepIdentifier]
         The nodes to run; at least one.
     requester : str
-        Who sent the request.
+        The signed-in user's email (for CI, its session name).
     process_downstream : bool, optional
         Also run every node downstream of the start steps. Defaults to False.
     run_config : RunConfig, optional
@@ -315,7 +374,10 @@ def build_request_detail(
         "start_processing_step_ids": [str(step) for step in steps],
         "process_downstream": process_downstream,
         "run_config": (
-            {str(node): pins.model_dump(mode="json", exclude_unset=True) for node, pins in run_config.items()}
+            {
+                str(node): version_pins.model_dump(mode="json", exclude_unset=True)
+                for node, version_pins in run_config.items()
+            }
             if run_config
             else None
         ),
@@ -324,6 +386,15 @@ def build_request_detail(
 
 def send_request(detail: dict, *, source: str, boto_session: boto3.Session) -> None:
     """Put one manual processing request event on the SDC event bus.
+
+    Parameters
+    ----------
+    detail : dict
+        The event detail, from ``build_request_detail``.
+    source : str
+        The event source, from ``request_source``.
+    boto_session : boto3.Session
+        The session to send with: the team role's, or an admin's own sign-in.
 
     Raises
     ------
@@ -349,8 +420,21 @@ def send_request(detail: dict, *, source: str, boto_session: boto3.Session) -> N
     logger.info(f"Put manual processing request {detail['request_id']} ({source}) on event bus {event_bus_name}.")
 
 
-def _request_log_entries(logs_client, request_id: str) -> list[dict]:
-    """Return a request's request log entries so far, oldest first; none when its stream doesn't exist yet."""
+def _request_log_entries(logs_client: Any, request_id: str) -> list[dict]:
+    """Return a request's request log entries so far.
+
+    Parameters
+    ----------
+    logs_client : Any
+        A boto3 CloudWatch Logs client.
+    request_id : str
+        The request's id, which names its log stream.
+
+    Returns
+    -------
+    list[dict]
+        The entries, oldest first; none when the stream doesn't exist yet.
+    """
     try:
         response = logs_client.get_log_events(
             logGroupName=REQUEST_LOG_GROUP_NAME, logStreamName=request_id, startFromHead=True
@@ -413,13 +497,13 @@ def verify_request(request_id: str, *, boto_session: boto3.Session, wait_time: f
 
     if not entries:
         logger.warning(
-            f"No answer to request {request_id} in the request log ({REQUEST_LOG_GROUP_NAME}) within {wait_time} "
-            f"seconds. The SDC may still be reading it; check the log stream named {request_id} later."
+            f"No answer to request {request_id} within {wait_time} seconds. The SDC may still be reading it; look up "
+            f"request {request_id} again later."
         )
     elif REQUEST_RUNS not in statuses:
         logger.warning(
-            f"Request {request_id} was accepted, but its runs had not started within {wait_time} seconds. Check the "
-            f"log stream named {request_id} later."
+            f"Request {request_id} was accepted, but its runs had not started within {wait_time} seconds. Look up "
+            f"request {request_id} again later."
         )
     return entries
 
@@ -440,8 +524,8 @@ def start_manual_processing(
 
     The caller's login decides (see ``is_admin_login``): an admin login sends the admin source with that login, for
     any start steps; an L2 developer login assumes the role of the team that owns every start step and sends the
-    team's source. Every run the request starts is tagged ``libera/request_id=<request id>``, so the Dagster UI's runs
-    filtered by that tag show how each went.
+    team's source. The request id names the request in the SDC's monitoring tools, where its status and its runs can be
+    looked up.
 
     Parameters
     ----------
@@ -486,7 +570,8 @@ def start_manual_processing(
     if is_admin_login(identity_arn):
         if not allow_admin:
             raise ValueError(
-                "step-function-trigger is for L2 developers; SDC developers request steps with manual-processing."
+                "The signed-in user is not allowed to run admin operations with step-function-trigger. Please use "
+                "manual-processing instead."
             )
         team = ADMIN_TEAM
     else:
@@ -511,16 +596,15 @@ def start_manual_processing(
             session = get_l2_team_role_session(profile_name=profile_name, role_name=f"{L2_DEVELOPER_ROLE_PATH}/{team}")
         except ValueError as err:
             raise ValueError(
-                f"{requester} could not assume the {team} role. {', '.join(map(str, steps))} belong to {team}; "
-                f"check that you are a member of {team}."
+                f"You are not allowed to run {', '.join(map(str, steps))}: they belong to {team}, and {requester} "
+                f"could not sign in to {team}'s role. Please check that you are a member of {team}."
             ) from err
     send_request(detail, source=request_source(team), boto_session=session)
 
     logger.info(
         f"Sent request {request_id} for {detail['start_processing_step_ids']} on {len(detail['applicable_dates'])} "
-        f"date(s), campaign {detail['campaign_id']}. Keep the request id: the request log stream {request_id} "
-        f"({REQUEST_LOG_GROUP_NAME}) says whether the SDC accepted it, and its runs are tagged "
-        f"libera/request_id={request_id} in the Dagster UI."
+        f"date(s), campaign {detail['campaign_id']}. Use request id {request_id} to look up the status of this "
+        "request and its runs in the SDC's monitoring tools."
     )
 
     if verify:
@@ -610,9 +694,9 @@ def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
     )
     logger.debug(f"CLI args: {parsed_args}")
 
+    if parsed_args.applicable_dates and (parsed_args.start_date or parsed_args.end_date):
+        raise ValueError("Only one of --applicable-dates or --start-date/--end-date is allowed.")
     if parsed_args.applicable_dates:
-        if parsed_args.start_date or parsed_args.end_date:
-            raise ValueError("Give either --applicable-dates or --start-date/--end-date, not both.")
         applicable_dates = [to_date(d) for d in parsed_args.applicable_dates]
     elif parsed_args.start_date and parsed_args.end_date:
         applicable_dates = expand_date_range(parsed_args.start_date, parsed_args.end_date)
@@ -621,11 +705,12 @@ def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
 
     run_config = parse_run_config(parsed_args.run_config) if parsed_args.run_config else None
 
-    # Guard against accidentally submitting a huge processing run (e.g. a year of data). One run is started per date.
+    # Guard against accidentally submitting a huge processing run (e.g. a year of data). One run is started per date,
+    # so this counts the days asked for, from either --applicable-dates or the expanded range.
     if len(applicable_dates) > MAX_UNCONFIRMED_APPLICABLE_DATES:
         confirmation = input(
-            f"You are about to request processing for {len(applicable_dates)} applicable dates "
-            f"({applicable_dates[0].isoformat()} to {applicable_dates[-1].isoformat()}), one run per date. "
+            f"You are about to request processing for {len(applicable_dates)} applicable dates, from "
+            f"{min(applicable_dates).isoformat()} to {max(applicable_dates).isoformat()}, one run per date. "
             "Type 'n' or 'no' to cancel, or press Enter to continue: "
         )
         if confirmation.strip().lower() in ("n", "no"):

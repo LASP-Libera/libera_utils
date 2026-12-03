@@ -267,11 +267,10 @@ start step must belong to one L2 team, the CLI assumes that team's L2 role (whic
 and the event's source is `processing-request.<team>`. Any other login is not supported yet. With more than 3 dates,
 the CLI asks before sending; the request is sent unless you answer no.
 
-The CLI prints the request id. Keep it: the SDC answers the request in the CloudWatch log group
-`dagster-manual-request-log`, in a log stream named after it (accepted with its run ids, or rejected and why), and
-every run of the request is tagged `libera/request_id=<request id>` in the Dagster UI. `--verify` waits for that
-answer. The SDC checks the request against its DAG (your team owns every step in the run, each pinned step is in the
-run, each pinned product is an input of its step), so a request can be rejected after it is sent.
+The CLI prints the request id. Keep it: use it to look up the status of the request and its runs in the SDC's
+monitoring tools. `--verify` waits for the SDC's answer: accepted with its run ids, or rejected and why. The SDC
+checks the request against its processing DAG (your team owns every step in the run, each pinned step is in the run,
+each pinned product is an input of its step), so a request can be rejected after it is sent.
 
 ```shell
 usage: libera-utils manual-processing [-h]
@@ -294,7 +293,7 @@ options:
   --run-config RUN_CONFIG
                         Version pins, as a JSON object or the path to a JSON file holding one.
   --campaign CAMPAIGN   Campaign id the runs are tagged with. Default: manual-requests-<current UTC time>.
-  --verify              Wait for the SDC's answer in the request log.
+  --verify              Wait for the SDC's answer.
   --wait-time WAIT_TIME
                         Maximum time in seconds to wait for the SDC's answer. Default is 120.
   --profile PROFILE     AWS profile name of your own (SSO) login.
@@ -332,7 +331,7 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
-  --verify              Wait for the SDC's answer in the request log.
+  --verify              Wait for the SDC's answer.
   --wait-time WAIT_TIME
                         Maximum time in seconds to wait for the SDC's answer. Default is 120.
   --profile PROFILE     AWS profile name of your own (SSO) login.
