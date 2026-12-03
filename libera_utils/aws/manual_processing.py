@@ -141,9 +141,9 @@ class NodeVersionPins(BaseModel):
 
     Parameters
     ----------
-    algorithm_version : VersionSpec | None
+    algorithm_version : str | list[str] | None
         The node's algorithm image version spec, in place of the DAG's ``algorithm-version``.
-    input_version_specs : dict[DataProductIdentifier, VersionSpec | None]
+    input_version_specs : dict[DataProductIdentifier, str | list[str] | None]
         Version specs for some of the node's own inputs, keyed by product id, in place of the DAG's ``version``.
     """
 
@@ -171,7 +171,7 @@ def parse_run_config(value: str) -> RunConfig:
 
     Returns
     -------
-    RunConfig
+    dict[ProcessingStepIdentifier, NodeVersionPins]
         The pins, keyed by node.
 
     Raises
@@ -377,7 +377,7 @@ def build_request_detail(
         The signed-in user's email (for CI, its session name).
     process_downstream : bool, optional
         Also run every node downstream of the start steps. Defaults to False.
-    run_config : RunConfig, optional
+    run_config : dict[ProcessingStepIdentifier, NodeVersionPins], optional
         Version pins, one entry per pinned node. None (default) uses the DAG's own versions for every node.
     campaign_id : str, optional
         The campaign the runs are tagged with. Defaults to ``manual-requests-<current UTC time>``.
@@ -702,7 +702,7 @@ def start_manual_processing(
         AWS profile of the caller's own SSO login. None uses standard boto resolution.
     process_downstream : bool, optional
         Also run every node downstream of the start steps. Defaults to False.
-    run_config : RunConfig, optional
+    run_config : dict[ProcessingStepIdentifier, NodeVersionPins], optional
         Version pins, one entry per pinned node.
     campaign_id : str, optional
         The campaign the runs are tagged with. Defaults to ``manual-requests-<current UTC time>``.
