@@ -114,6 +114,7 @@ class ObsIdSpec:
     cal_product: DataProductIdentifier | None
 
 
+# TODO[LIBSDC-966]: load each CSV row into a Pydantic model that validates it, in place of this cell-by-cell parsing.
 def _resolve_product(
     name: str,
     column: str,
@@ -165,6 +166,7 @@ def _resolve_product(
     return product
 
 
+# TODO[LIBSDC-966]: load each CSV row into a Pydantic model that validates it, in place of this cell-by-cell parsing.
 def _parse_row(row: dict[str, str], line: int) -> ObsIdSpec:
     """Build an ObsIdSpec from one catalog row.
 
@@ -230,6 +232,7 @@ def _parse_row(row: dict[str, str], line: int) -> ObsIdSpec:
     return spec
 
 
+# TODO[LIBSDC-966]: load each CSV row into a Pydantic model that validates it, in place of this cell-by-cell parsing.
 def _load_registry() -> tuple[
     dict[tuple[NomHkObsidSource, int], ObsIdSpec],
     dict[DataProductIdentifier, ObsIdSpec],
@@ -316,6 +319,7 @@ def _combiner_steps(
     return steps
 
 
+# TODO[LIBSDC-966]: load each CSV row into a Pydantic model that validates it, in place of this cell-by-cell parsing.
 def _resolve_combiner_input(
     name: str, trimmed: DataProductIdentifier, line: int, catalog: str
 ) -> DataProductIdentifier | None:
@@ -360,6 +364,7 @@ def _resolve_combiner_input(
     return product
 
 
+# TODO[LIBSDC-966]: load each CSV row into a Pydantic model that validates it, in place of this cell-by-cell parsing.
 def _load_combiner_inputs(
     trimmed_products: Collection[DataProductIdentifier],
 ) -> dict[DataProductIdentifier, tuple[DataProductIdentifier, ...]]:

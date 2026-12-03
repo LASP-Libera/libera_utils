@@ -7,13 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.31.0] - 2026-12-03
+
 _Note:_ The change below to `get_combiner_inputs()` ships in a minor release: no merged consumer calls it yet, and the
 libera_cdk and libera_rad changes that will call it already expect the CKs.
 
 ### Changed
 
-- **BREAKING:** The SWC, LWC and solar diffuser combiners (`cal_combine_swc_*`, `cal_combine_lwc_*`, `cal_combine_solar_*`) declare the azimuth and elevation CK kernels (`spice_az_ck`, `spice_el_ck`) as required inputs, so `get_combiner_inputs()` returns these DAILY SPICE products after their L1A inputs. A consumer that declares or checks a combiner's inputs against it must add the CKs to those steps.
-- `data/cal_combiner_inputs.csv` `required_inputs` may name DAILY L1A or DAILY SPICE products; any other input, an EVENT-partitioned L1A product included, raises `ValueError` at import.
+- **BREAKING:** The SWC, LWC and solar diffuser combiners (`cal_combine_swc_*`, `cal_combine_lwc_*`, `cal_combine_solar_*`) declare the azimuth and elevation CK kernels (`spice_az_ck`, `spice_el_ck`) as required inputs, so `get_combiner_inputs()` returns these DAILY SPICE products after their L1A inputs. A consumer that declares or checks a combiner's inputs against it must add the CKs to those steps. (#122)
+- `data/cal_combiner_inputs.csv` `required_inputs` may name DAILY L1A or DAILY SPICE products; any other input, an EVENT-partitioned L1A product included, raises `ValueError` at import. (#122)
 
 ## [5.30.0] - 2026-12-02
 
@@ -1261,7 +1263,8 @@ _Note:_ NOM-HK L1A changes the shape and dtype of five variables (replacing per-
 - Stub out project structure
 - Switch to Poetry for project dependency configuration and build management
 
-[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.30.0...HEAD
+[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.31.0...HEAD
+[5.31.0]: https://github.com/LASP-Libera/libera_utils/compare/5.30.0...5.31.0
 [5.30.0]: https://github.com/LASP-Libera/libera_utils/compare/5.29.0...5.30.0
 [5.29.0]: https://github.com/LASP-Libera/libera_utils/compare/5.28.0...5.29.0
 [5.28.0]: https://github.com/LASP-Libera/libera_utils/compare/5.27.0...5.28.0
