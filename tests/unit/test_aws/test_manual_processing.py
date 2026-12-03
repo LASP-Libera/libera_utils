@@ -59,6 +59,42 @@ def write_request_log(mock_s3_context_with_profile, monkeypatch):
     return _write
 
 
+@pytest.fixture
+def archive_product(mock_s3_context_with_profile):
+    """Create a File Metadata table with its product search index, and return a function that records an archived
+    file of a product on a day, made by a run (its base record and its partition record)."""
+    session = boto3.Session(profile_name="test-profile")
+    client = session.client("dynamodb")
+    table_name = "SDC-DynamoDbMetadataFileMetadataTableTest"
+    client.create_table(
+        TableName=table_name,
+        KeySchema=[{"AttributeName": "PK", "KeyType": "HASH"}, {"AttributeName": "SK", "KeyType": "RANGE"}],
+        AttributeDefinitions=[
+            {"AttributeName": "PK", "AttributeType": "S"},
+            {"AttributeName": "SK", "AttributeType": "S"},
+            {"AttributeName": "product-id", "AttributeType": "S"},
+        ],
+        GlobalSecondaryIndexes=[
+            {
+                "IndexName": mp.PRODUCT_SEARCH_INDEX_NAME,
+                "KeySchema": [
+                    {"AttributeName": "product-id", "KeyType": "HASH"},
+                    {"AttributeName": "SK", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            }
+        ],
+        BillingMode="PAY_PER_REQUEST",
+    )
+    table = session.resource("dynamodb").Table(table_name)
+
+    def _archive(product: str, day: str, run_id: str, filename: str) -> None:
+        table.put_item(Item={"PK": filename, "SK": "#", "product-id": product, "job-id": run_id})
+        table.put_item(Item={"PK": filename, "SK": f"PARTITION#{day}", "product-id": product})
+
+    return _archive
+
+
 class TestBuildRequestDetail:
     """The event detail the SDC's manual request sensor reads."""
 
@@ -123,7 +159,8 @@ class TestBuildRequestDetail:
             (["2026-11-22"], [], "at least one start step"),
             ([], ["l1b-cam"], "at least one applicable date"),
             (["2026-11-22"], ["not-a-step"], "not-a-step"),
-            (["2026-02-30"], ["l1b-cam"], "day is out of range"),
+            (["2026-02-30"], ["l1b-cam"], "'2026-02-30' is not a real date"),
+            (["2026-11-xx"], ["l1b-cam"], "'2026-11-xx' is not a real date"),
         ],
     )
     def test_invalid_request_raises(self, dates, steps, match):
@@ -179,6 +216,10 @@ class TestExpandDateRange:
 
     def test_one_day(self):
         assert mp.expand_date_range("2026-11-22", "2026-11-22") == [date(2026, 11, 22)]
+
+    def test_a_date_that_is_not_real_raises(self):
+        with pytest.raises(ValueError, match="'2026-11-31' is not a real date"):
+            mp.expand_date_range("2026-11-22", "2026-11-31")
 
     def test_end_before_start_raises(self):
         with pytest.raises(ValueError, match="before start date"):
@@ -453,23 +494,79 @@ class TestStepFunctionTrigger:
         mock_send.assert_not_called()
 
 
+ACCEPTED_SPICE_JPSS = {"status": "accepted", "dates": ["2026-11-22"], "nodes": ["spice-jpss"], "edges": []}
+RUNS_SPICE_JPSS = {
+    "status": "runs",
+    "ui": "https://dagster.example/runs",
+    "runs": [{"date": "2026-11-22", "run_id": "run-1", "ui": "https://dagster.example/runs/run-1"}],
+}
+
+
 class TestVerifyRequest:
-    """``--verify`` reads the SDC's answer from the request log."""
+    """``--verify`` reads the SDC's answer from the request log, then the runs' archived products."""
 
-    def test_accepted_request_returns_its_runs(self, write_request_log):
+    def test_accepted_request_with_its_products_archived(self, write_request_log, archive_product):
         request_id = str(ULID())
-        accepted = {"status": "accepted", "dates": ["2026-11-22"], "nodes": ["l1b-cam"], "edges": []}
-        runs = {
-            "status": "runs",
-            "ui": "https://dagster.example/runs",
-            "runs": [{"date": "2026-11-22", "run_id": "run-1", "ui": "https://dagster.example/runs/run-1"}],
+        write_request_log(request_id, ACCEPTED_SPICE_JPSS)
+        write_request_log(request_id, RUNS_SPICE_JPSS)
+        archive_product("JPSS-CK", "2026-11-22", "run-1", "ck.bsp")
+        archive_product("JPSS-SPK", "2026-11-22", "run-1", "spk.bsp")
+
+        result = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
+
+        assert result == {
+            "entries": [ACCEPTED_SPICE_JPSS, RUNS_SPICE_JPSS],
+            "archived": {"2026-11-22": {"JPSS-CK": "ck.bsp", "JPSS-SPK": "spk.bsp"}},
+            "missing": {},
         }
-        write_request_log(request_id, accepted)
-        write_request_log(request_id, runs)
 
-        entries = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
+    def test_products_not_archived_yet_are_missing(self, write_request_log, archive_product, caplog):
+        request_id = str(ULID())
+        write_request_log(request_id, ACCEPTED_SPICE_JPSS)
+        write_request_log(request_id, RUNS_SPICE_JPSS)
+        archive_product("JPSS-CK", "2026-11-22", "run-1", "ck.bsp")
 
-        assert entries == [accepted, runs]
+        result = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
+
+        assert result["archived"] == {"2026-11-22": {"JPSS-CK": "ck.bsp"}}
+        assert result["missing"] == {"2026-11-22": ["JPSS-SPK"]}
+        assert any("not archived yet: 2026-11-22: JPSS-SPK" in record.message for record in caplog.records)
+
+    def test_a_file_another_run_archived_does_not_count(self, write_request_log, archive_product):
+        request_id = str(ULID())
+        write_request_log(request_id, ACCEPTED_SPICE_JPSS)
+        write_request_log(request_id, RUNS_SPICE_JPSS)
+        archive_product("JPSS-CK", "2026-11-22", "an-older-run", "old-ck.bsp")
+        archive_product("JPSS-SPK", "2026-11-22", "run-1", "spk.bsp")
+
+        result = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
+
+        assert result["archived"] == {"2026-11-22": {"JPSS-SPK": "spk.bsp"}}
+        assert result["missing"] == {"2026-11-22": ["JPSS-CK"]}
+
+    def test_failed_run_is_reported(self, write_request_log, archive_product, caplog):
+        request_id = str(ULID())
+        write_request_log(request_id, ACCEPTED_SPICE_JPSS)
+        write_request_log(request_id, RUNS_SPICE_JPSS)
+        write_request_log(
+            request_id, {"status": "failed", "date": "2026-11-22", "run_id": "run-1", "reason": "BatchJob failed"}
+        )
+
+        result = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
+
+        assert result["missing"] == {"2026-11-22": ["JPSS-CK", "JPSS-SPK"]}
+        assert any("the run for 2026-11-22 failed: BatchJob failed" in record.message for record in caplog.records)
+
+    def test_products_not_checked_when_asked(self, write_request_log):
+        request_id = str(ULID())
+        write_request_log(request_id, ACCEPTED_SPICE_JPSS)
+        write_request_log(request_id, RUNS_SPICE_JPSS)
+
+        result = mp.verify_request(
+            request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0, check_products=False
+        )
+
+        assert result == {"entries": [ACCEPTED_SPICE_JPSS, RUNS_SPICE_JPSS], "archived": {}, "missing": {}}
 
     def test_rejected_request_raises_with_its_reason(self, write_request_log):
         request_id = str(ULID())
@@ -481,20 +578,73 @@ class TestVerifyRequest:
     def test_no_answer_yet_warns(self, write_request_log, caplog):
         request_id = str(ULID())
 
-        entries = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
+        result = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
 
-        assert entries == []
+        assert result == {"entries": [], "archived": {}, "missing": {}}
         assert any("No answer to request" in record.message for record in caplog.records)
 
     def test_accepted_without_runs_yet_warns(self, write_request_log, caplog):
         request_id = str(ULID())
-        accepted = {"status": "accepted", "dates": ["2026-11-22"], "nodes": ["l1b-cam"], "edges": []}
-        write_request_log(request_id, accepted)
+        write_request_log(request_id, ACCEPTED_SPICE_JPSS)
 
-        entries = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
+        result = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
 
-        assert entries == [accepted]
+        assert result == {"entries": [ACCEPTED_SPICE_JPSS], "archived": {}, "missing": {}}
         assert any("runs had not started" in record.message for record in caplog.records)
+
+
+def test_only_daily_products_are_checked():
+    daily, others = mp._products_to_check(["spice-jpss", "aux-adm-cam"])
+
+    assert daily == [DataProductIdentifier.spice_jpss_ck, DataProductIdentifier.spice_jpss_spk]
+    assert others == ProcessingStepIdentifier.aux_adm_cam.products
+
+
+class TestRequestStatus:
+    """``manual-processing-status`` looks a request up later, reading as the sign-in allows."""
+
+    @patch("libera_utils.aws.manual_processing.verify_request")
+    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
+    def test_admin_reads_with_their_own_sign_in(self, mock_team_session, mock_verify, login):
+        base_session = login(ADMIN_LOGIN)
+        request_id = str(ULID())
+
+        mp.request_status(request_id, profile_name="admin-profile", wait_time=5)
+
+        mock_team_session.assert_not_called()
+        mock_verify.assert_called_once_with(request_id, boto_session=base_session, wait_time=5)
+
+    @patch("libera_utils.aws.manual_processing.verify_request")
+    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
+    def test_l2_developer_reads_through_the_libera_utils_role(self, mock_team_session, mock_verify, login):
+        login(L2_LOGIN)
+        request_id = str(ULID())
+
+        mp.request_status(request_id, profile_name="l2-profile")
+
+        mock_team_session.assert_called_once_with(profile_name="l2-profile")
+        mock_verify.assert_called_once_with(request_id, boto_session=mock_team_session.return_value, wait_time=0)
+
+    @patch("libera_utils.aws.manual_processing.verify_request")
+    def test_an_id_that_is_not_a_request_id_raises(self, mock_verify, login):
+        login(ADMIN_LOGIN)
+
+        with pytest.raises(ValueError, match="ULID"):
+            mp.request_status("not-a-request-id")
+
+        mock_verify.assert_not_called()
+
+
+@patch("libera_utils.aws.manual_processing.request_status")
+def test_request_status_cli_handler(mock_status):
+    request_id = str(ULID())
+    args = argparse.Namespace(
+        func=mp.request_status_cli_handler, request_id=request_id, wait_time=30, profile="test-profile"
+    )
+
+    mp.request_status_cli_handler(args)
+
+    mock_status.assert_called_once_with(request_id, profile_name="test-profile", wait_time=30)
 
 
 def _manual_processing_args(**changes) -> argparse.Namespace:
@@ -508,6 +658,7 @@ def _manual_processing_args(**changes) -> argparse.Namespace:
         "process_downstream": False,
         "run_config": None,
         "campaign": None,
+        "yes": False,
         "verify": False,
         "wait_time": mp.DEFAULT_VERIFY_WAIT_SECONDS,
         "profile": None,
@@ -595,6 +746,18 @@ def test_manual_processing_cli_handler_many_dates_cancelled_send_nothing(mock_st
 
     mock_input.assert_called_once()
     mock_start.assert_not_called()
+
+
+@patch("builtins.input")
+@patch("libera_utils.aws.manual_processing.start_manual_processing")
+def test_manual_processing_cli_handler_many_dates_with_yes_do_not_ask(mock_start, mock_input):
+    args = _manual_processing_args(applicable_dates=None, start_date="2026-11-01", end_date="2026-11-30", yes=True)
+
+    mp.manual_processing_cli_handler(args)
+
+    mock_input.assert_not_called()
+    mock_start.assert_called_once()
+    assert len(mock_start.call_args.args[0]) == 30
 
 
 @patch("builtins.input")

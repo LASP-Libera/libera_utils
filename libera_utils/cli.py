@@ -206,8 +206,8 @@ def parse_cli_args(cli_args: list):
     sfn_trigger_parser.add_argument(
         "--verify",
         action="store_true",
-        help="After sending the request, wait for the SDC's answer: rejected and why, or accepted and the id of "
-        "the run it started.",
+        help="After sending the request, wait for the SDC's answer (rejected and why, or accepted and the id of "
+        "the run it started), then for the products the run archives, up to --wait-time.",
     )
     sfn_trigger_parser.add_argument(
         "--wait-time",
@@ -279,10 +279,16 @@ def parse_cli_args(cli_args: list):
         help="Campaign id the runs are tagged with. Default: manual-requests-<current UTC time>.",
     )
     manual_processing_parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="Send a request for more than 3 dates without asking first.",
+    )
+    manual_processing_parser.add_argument(
         "--verify",
         action="store_true",
-        help="After sending the request, wait for the SDC's answer: rejected and why, or accepted and the ids of "
-        "the runs it started.",
+        help="After sending the request, wait for the SDC's answer (rejected and why, or accepted and the ids of "
+        "the runs it started), then for the products the runs archive, up to --wait-time.",
     )
     manual_processing_parser.add_argument(
         "--wait-time",
@@ -292,6 +298,30 @@ def parse_cli_args(cli_args: list):
         f"Default is {mp.DEFAULT_VERIFY_WAIT_SECONDS}.",
     )
     manual_processing_parser.add_argument(
+        "--profile",
+        type=str,
+        help="AWS profile name of your own (SSO) login. If not set, the default profile is used.",
+    )
+
+    # ===========================
+    # MANUAL PROCESSING STATUS
+    # ===========================
+    status_parser = subparsers.add_parser(
+        "manual-processing-status",
+        help="Look up a manual processing request by its request id",
+        description="Look up a request sent with manual-processing or step-function-trigger, by the request id the "
+        "command printed: whether the SDC accepted or rejected it, its runs, any that failed, and the products its "
+        "runs have archived so far.",
+    )
+    status_parser.set_defaults(func=mp.request_status_cli_handler)
+    status_parser.add_argument("request_id", type=str, help="The request id the command printed when it sent it.")
+    status_parser.add_argument(
+        "--wait-time",
+        type=float,
+        default=0,
+        help="Maximum time in seconds to wait for anything still missing. Default is 0: look once.",
+    )
+    status_parser.add_argument(
         "--profile",
         type=str,
         help="AWS profile name of your own (SSO) login. If not set, the default profile is used.",

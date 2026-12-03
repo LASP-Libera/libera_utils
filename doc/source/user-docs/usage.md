@@ -10,7 +10,7 @@ This is the top level command that contains all the nested sub-commands.
 
 ```shell
 usage: libera-utils [-h] [--version]
-                    {make-kernel,ecr-upload,step-function-trigger,manual-processing,l1a-processing,register-algorithm-image,s3-utils} ...
+                    {make-kernel,ecr-upload,step-function-trigger,manual-processing,manual-processing-status,l1a-processing,register-algorithm-image,s3-utils} ...
 
 Libera SDC utilities CLI
 
@@ -21,7 +21,7 @@ options:
 subcommands:
   sub-commands for libera-utils CLI
 
-  {make-kernel,ecr-upload,step-function-trigger,manual-processing,l1a-processing,register-algorithm-image,s3-utils}
+  {make-kernel,ecr-upload,step-function-trigger,manual-processing,manual-processing-status,l1a-processing,register-algorithm-image,s3-utils}
     make-kernel         generate SPICE kernels from a manifest file
     ecr-upload          Upload a docker image to the ECR repository for a specific algorithm and register its
                         version(s)
@@ -29,6 +29,8 @@ subcommands:
                         Request one L2 team processing step for one applicable date
     manual-processing   Request processing of one or more steps (and optionally their downstream steps) for one
                         or more applicable dates
+    manual-processing-status
+                        Look up a manual processing request by its request id
     l1a-processing      Request L1A 24-hour processing for an APID and an applicable date
     register-algorithm-image
                         Emit a NewAlgorithmImage event for an already-uploaded ECR image so the SDC Registrar
@@ -265,10 +267,12 @@ Your SSO login decides how the request is sent. An SDC developer or CI login sen
 with that login, for any start steps. An L2 developer login sends it as the team that owns the start steps: every
 start step must belong to one L2 team, the CLI assumes that team's L2 role (which works only for the team's members),
 and the event's source is `processing-request.<team>`. Any other login is not supported yet. With more than 3 dates,
-the CLI asks before sending; the request is sent unless you answer no.
+the CLI asks before sending; the request is sent unless you answer no, and `-y` sends it without asking.
 
-The CLI prints the request id. Keep it: use it to look up the status of the request and its runs in the SDC's
-monitoring tools. `--verify` waits for the SDC's answer: accepted with its run ids, or rejected and why. The SDC
+The CLI prints the request id. Keep it: use it to look up the status of the request and its runs later, with
+`manual-processing-status`. `--verify` waits for the SDC's answer (accepted with its run ids, or rejected and why),
+then for the products its runs archive, and reports what is archived and what is not yet, all within `--wait-time`.
+Runs can take hours, so pass a long `--wait-time`, or look the request up later. The SDC
 checks the request against its processing DAG (your team owns every step in the run, each pinned step is in the run,
 each pinned product is an input of its step), so a request can be rejected after it is sent.
 
@@ -277,7 +281,7 @@ usage: libera-utils manual-processing [-h]
                                       (--applicable-dates DATE [DATE ...] | --start-date START_DATE)
                                       [--end-date END_DATE] --start-steps STEP [STEP ...]
                                       [--process-downstream] [--run-config RUN_CONFIG]
-                                      [--campaign CAMPAIGN] [--verify] [--wait-time WAIT_TIME]
+                                      [--campaign CAMPAIGN] [-y] [--verify] [--wait-time WAIT_TIME]
                                       [--profile PROFILE]
 
 options:
@@ -293,9 +297,10 @@ options:
   --run-config RUN_CONFIG
                         Version pins, as a JSON object or the path to a JSON file holding one.
   --campaign CAMPAIGN   Campaign id the runs are tagged with. Default: manual-requests-<current UTC time>.
-  --verify              Wait for the SDC's answer.
+  -y, --yes             Send a request for more than 3 dates without asking first.
+  --verify              Wait for the SDC's answer, then for the products the runs archive.
   --wait-time WAIT_TIME
-                        Maximum time in seconds to wait for the SDC's answer. Default is 120.
+                        Maximum time in seconds to wait for the SDC's answer and the products. Default is 120.
   --profile PROFILE     AWS profile name of your own (SSO) login.
 ```
 
@@ -331,9 +336,29 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
-  --verify              Wait for the SDC's answer.
+  --verify              Wait for the SDC's answer, then for the products the run archives.
   --wait-time WAIT_TIME
-                        Maximum time in seconds to wait for the SDC's answer. Default is 120.
+                        Maximum time in seconds to wait for the SDC's answer and the products. Default is 120.
+  --profile PROFILE     AWS profile name of your own (SSO) login.
+```
+
+### Sub-Command `manual-processing-status`
+
+Looks up a request sent with `manual-processing` or `step-function-trigger`, by the request id the command printed:
+whether the SDC accepted it (and its runs) or rejected it (and why), any run that failed, and the products its runs
+have archived so far. It looks once, or waits up to `--wait-time` for what is still missing. It reads with an SDC
+developer's own login, or through the `LiberaUtils` role for an L2 developer.
+
+```shell
+usage: libera-utils manual-processing-status [-h] [--wait-time WAIT_TIME] [--profile PROFILE] request_id
+
+positional arguments:
+  request_id            The request id the command printed when it sent it.
+
+options:
+  -h, --help            show this help message and exit
+  --wait-time WAIT_TIME
+                        Maximum time in seconds to wait for anything still missing. Default is 0: look once.
   --profile PROFILE     AWS profile name of your own (SSO) login.
 ```
 
