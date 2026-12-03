@@ -274,7 +274,7 @@ Runs can take hours, so pass a long `--wait-time`, or look the request up later.
 checks the request against its processing DAG (your team owns every step in the run, each pinned step is in the run,
 each pinned product is an input of its step), so a request can be rejected after it is sent.
 
-```shell
+```text
 usage: libera-utils manual-processing [-h]
                                       (--applicable-dates DATE [DATE ...] | --start-date START_DATE |
                                        --status REQUEST_ID)
@@ -338,7 +338,7 @@ Sends the same request as `manual-processing` with fewer options: one step owned
 its downstream steps, from an L2 developer login only. SDC developers use `manual-processing`. With
 `--status <request id>`, it looks up a request sent earlier instead, the same lookup as `manual-processing --status`.
 
-```shell
+```text
 usage: libera-utils step-function-trigger [-h] [--status REQUEST_ID] [--verify] [--wait-time WAIT_TIME]
                                           [--profile PROFILE]
                                           [algorithm_name] [applicable_day]
