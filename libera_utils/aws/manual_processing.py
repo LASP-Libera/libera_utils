@@ -35,6 +35,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any
 
 import boto3
+from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 from cloudpathlib import AnyPath
 from packaging.specifiers import SpecifierSet
@@ -42,14 +43,16 @@ from packaging.version import Version
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter
 from ulid import ULID
 
+from libera_utils.aws.s3_utilities import FILE_METADATA_TABLE_PARTIAL_NAME
 from libera_utils.aws.utils import (
     L2_DEVELOPER_ROLE_PATH,
     MAX_UNCONFIRMED_APPLICABLE_DATES,
     SDC_EVENT_BUS_PARTIAL_NAME,
+    find_dynamodb_table_in_account_by_partial_name,
     find_event_bus_in_account_by_partial_name,
     get_l2_team_role_session,
 )
-from libera_utils.constants import DataProductIdentifier, ProcessingStepIdentifier
+from libera_utils.constants import DataProductIdentifier, PartitionScheme, ProcessingStepIdentifier
 from libera_utils.logutil import configure_task_logging
 from libera_utils.time import to_date
 
@@ -82,6 +85,14 @@ REQUEST_LOG_GROUP_NAME = "dagster-manual-request-log"
 REQUEST_ACCEPTED = "accepted"
 REQUEST_RUNS = "runs"
 REQUEST_REJECTED = "rejected"
+REQUEST_FAILED = "failed"
+
+# File Metadata keys the archived-products check reads: a product's files for one day are its partition records
+# (SK ``PARTITION#<date>``, written only once a file is archived) on the product search index, and a file's base
+# record (SK ``#``) names the run that produced it in ``job-id``, the run's id (a retry keeps its first run's id).
+PRODUCT_SEARCH_INDEX_NAME = "product-search-index"
+PARTITION_SORT_KEY_PREFIX = "PARTITION#"
+BASE_RECORD_SORT_KEY = "#"
 
 # Prefix of the campaign id a request gets when none is given: the prefix plus the current UTC time.
 DEFAULT_CAMPAIGN_PREFIX = "manual-requests-"
@@ -172,6 +183,30 @@ def parse_run_config(value: str) -> RunConfig:
     return _RUN_CONFIG_ADAPTER.validate_json(text)
 
 
+def to_applicable_date(value: str | date | datetime) -> date:
+    """Return an applicable date, from a ``YYYY-MM-DD`` string, a date or a datetime.
+
+    Parameters
+    ----------
+    value : str | datetime.date | datetime.datetime
+        The date. A string must be a real date, e.g. ``"2026-11-22"``.
+
+    Returns
+    -------
+    datetime.date
+        The UTC calendar date.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is a string that is not a real date.
+    """
+    try:
+        return to_date(value)
+    except ValueError as err:
+        raise ValueError(f"{value!r} is not a real date; use YYYY-MM-DD.") from err
+
+
 def expand_date_range(start_date: str | date | datetime, end_date: str | date | datetime) -> list[date]:
     """Return every date from ``start_date`` through ``end_date``, both included.
 
@@ -192,7 +227,7 @@ def expand_date_range(start_date: str | date | datetime, end_date: str | date | 
     ValueError
         If ``end_date`` is before ``start_date``.
     """
-    start, end = to_date(start_date), to_date(end_date)
+    start, end = to_applicable_date(start_date), to_applicable_date(end_date)
     if end < start:
         raise ValueError(f"End date {end.isoformat()} is before start date {start.isoformat()}.")
     return [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
@@ -370,7 +405,7 @@ def build_request_detail(
         "request_id": str(request_id or ULID()),
         "requester": requester,
         "campaign_id": campaign_id,
-        "applicable_dates": [to_date(d).isoformat() for d in applicable_dates],
+        "applicable_dates": [to_applicable_date(d).isoformat() for d in applicable_dates],
         "start_processing_step_ids": [str(step) for step in steps],
         "process_downstream": process_downstream,
         "run_config": (
@@ -446,25 +481,82 @@ def _request_log_entries(logs_client: Any, request_id: str) -> list[dict]:
     return [json.loads(event["message"]) for event in response["events"]]
 
 
-def verify_request(request_id: str, *, boto_session: boto3.Session, wait_time: float) -> list[dict]:
-    """Wait for the SDC's answer to a request in the request log, and log it.
+def _archived_product_file(table: Any, product: DataProductIdentifier, day: str, run_id: str) -> str | None:
+    """Return the file of a product a run archived for a day, if there is one yet.
+
+    Parameters
+    ----------
+    table : Any
+        The File Metadata table, a boto3 DynamoDB ``Table``.
+    product : DataProductIdentifier
+        The daily product.
+    day : str
+        The applicable date, ``YYYY-MM-DD``.
+    run_id : str
+        The run's id, which its files carry as ``job-id``.
+
+    Returns
+    -------
+    str | None
+        The archived file's name, or None when the run has archived none for that day yet.
+    """
+    response = table.query(
+        IndexName=PRODUCT_SEARCH_INDEX_NAME,
+        KeyConditionExpression=Key("product-id").eq(str(product)) & Key("SK").eq(f"{PARTITION_SORT_KEY_PREFIX}{day}"),
+    )
+    for record in response["Items"]:
+        base = table.get_item(Key={"PK": record["PK"], "SK": BASE_RECORD_SORT_KEY}).get("Item") or {}
+        if base.get("job-id") == run_id:
+            return record["PK"]
+    return None
+
+
+def _products_to_check(nodes: list[str]) -> tuple[list[DataProductIdentifier], list[DataProductIdentifier]]:
+    """Split the products the request's nodes make into daily ones, checked per day, and the others, not checked.
+
+    Parameters
+    ----------
+    nodes : list[str]
+        The run's nodes, from the request's ``accepted`` entry.
+
+    Returns
+    -------
+    tuple[list[DataProductIdentifier], list[DataProductIdentifier]]
+        The daily products, and the products on other partitions (e.g. version-partitioned), which a day's run does
+        not archive under that day.
+    """
+    products = [product for node in nodes for product in ProcessingStepIdentifier(node).products]
+    daily = [product for product in products if product.partition_scheme == PartitionScheme.DAILY]
+    return daily, [product for product in products if product not in daily]
+
+
+def verify_request(
+    request_id: str, *, boto_session: boto3.Session, wait_time: float, check_products: bool = True
+) -> dict:
+    """Wait for the SDC's answer to a request, then for its runs' archived products, and log what it finds.
 
     Polls the request's log stream until it holds a ``rejected`` entry or a ``runs`` entry (the run ids, written one
-    sensor tick after ``accepted``), or ``wait_time`` runs out. It doesn't wait for the runs to finish.
+    read after ``accepted``). Then, with ``check_products``, polls File Metadata for each daily product of each node
+    in the run, on each day, archived by that day's run, until all are archived. Both stop when ``wait_time`` runs
+    out, so a request whose runs take hours needs a long ``wait_time``, or a later look with ``request_status``.
 
     Parameters
     ----------
     request_id : str
         The request's id, which names its log stream.
     boto_session : boto3.Session
-        Session used to read the request log.
+        Session used to read the request log and File Metadata.
     wait_time : float
-        Maximum seconds to wait.
+        Maximum seconds to wait, for the answer and the products together.
+    check_products : bool, optional
+        Whether to look for the archived products once the runs have started. Defaults to True.
 
     Returns
     -------
-    list[dict]
-        The request's entries so far. Empty when the SDC hasn't answered yet, which is logged as a warning.
+    dict
+        ``entries``: the request's log entries so far; ``archived``: ``{day: {product id: file name}}`` for the
+        products found; ``missing``: ``{day: [product id, ...]}`` for those not archived yet. Empty entries mean the
+        SDC hasn't answered yet, which is logged as a warning.
 
     Raises
     ------
@@ -480,32 +572,105 @@ def verify_request(request_id: str, *, boto_session: boto3.Session, wait_time: f
             break
         time.sleep(VERIFY_POLL_INTERVAL_SECONDS)
 
+    result: dict = {"entries": entries, "archived": {}, "missing": {}}
+    accepted = next((entry for entry in entries if entry.get("status") == REQUEST_ACCEPTED), None)
+    runs = next((entry for entry in entries if entry.get("status") == REQUEST_RUNS), None)
     for entry in entries:
-        status = entry.get("status")
-        if status == REQUEST_REJECTED:
+        if entry.get("status") == REQUEST_REJECTED:
             raise ValueError(f"The SDC rejected request {request_id}: {entry.get('reason')}")
-        if status == REQUEST_ACCEPTED:
-            logger.info(
-                f"The SDC accepted request {request_id}: nodes {entry.get('nodes')} on dates {entry.get('dates')}."
-            )
-        elif status == REQUEST_RUNS:
-            for run in entry.get("runs", []):
-                link = f" ({run['ui']})" if run.get("ui") else ""
-                logger.info(f"Request {request_id} started run {run['run_id']} for {run['date']}{link}.")
-            if entry.get("ui"):
-                logger.info(f"All runs of request {request_id}: {entry['ui']}")
+    if accepted:
+        logger.info(
+            f"The SDC accepted request {request_id}: nodes {accepted.get('nodes')} on dates {accepted.get('dates')}."
+        )
+    if runs:
+        for run in runs.get("runs", []):
+            link = f" ({run['ui']})" if run.get("ui") else ""
+            logger.info(f"Request {request_id} started run {run['run_id']} for {run['date']}{link}.")
+        if runs.get("ui"):
+            logger.info(f"All runs of request {request_id}: {runs['ui']}")
 
     if not entries:
         logger.warning(
             f"No answer to request {request_id} within {wait_time} seconds. The SDC may still be reading it; look up "
             f"request {request_id} again later."
         )
-    elif REQUEST_RUNS not in statuses:
+        return result
+    if not runs:
         logger.warning(
             f"Request {request_id} was accepted, but its runs had not started within {wait_time} seconds. Look up "
             f"request {request_id} again later."
         )
-    return entries
+        return result
+    if not check_products or not accepted:
+        return result
+
+    daily, others = _products_to_check(accepted.get("nodes", []))
+    if others:
+        logger.info(f"Not checked, not daily products: {', '.join(sorted(map(str, set(others))))}.")
+    table = boto_session.resource("dynamodb").Table(
+        find_dynamodb_table_in_account_by_partial_name(boto_session, FILE_METADATA_TABLE_PARTIAL_NAME)
+    )
+    pending = {(run["date"], run["run_id"], product) for run in runs.get("runs", []) for product in daily}
+    while True:
+        for day, run_id, product in sorted(pending):
+            name = _archived_product_file(table, product, day, run_id)
+            if name:
+                result["archived"].setdefault(day, {})[str(product)] = name
+                pending.discard((day, run_id, product))
+        if not pending or time.monotonic() >= deadline:
+            break
+        time.sleep(VERIFY_POLL_INTERVAL_SECONDS)
+
+    for day, products in sorted(result["archived"].items()):
+        for product, name in sorted(products.items()):
+            logger.info(f"Request {request_id}: {product} for {day} is archived: {name}.")
+    for day, _, product in sorted(pending):
+        result["missing"].setdefault(day, []).append(str(product))
+    # A run's failure is written to its stream any time later, so read the stream once more for them.
+    failed = [entry for entry in _request_log_entries(logs_client, request_id) if entry.get("status") == REQUEST_FAILED]
+    for entry in failed:
+        logger.warning(f"Request {request_id}: the run for {entry.get('date')} failed: {entry.get('reason')}")
+    if result["missing"]:
+        logger.warning(
+            f"Request {request_id}: not archived yet: "
+            + "; ".join(f"{day}: {', '.join(products)}" for day, products in sorted(result["missing"].items()))
+            + f". A run can take hours; look up request {request_id} again later."
+        )
+    return result
+
+
+def request_status(request_id: str, *, profile_name: str | None = None, wait_time: float = 0) -> dict:
+    """Look up a request's status: the SDC's answer, its runs, failures, and the products archived so far.
+
+    The same lookup as ``--verify``, made any time after the request was sent. An admin sign-in reads with its own
+    session; an L2 developer sign-in, which can read nothing itself, reads through the generic ``LiberaUtils`` role.
+
+    Parameters
+    ----------
+    request_id : str
+        The request's id, as the CLI printed it when it sent the request.
+    profile_name : str, optional
+        AWS profile of the caller's own SSO sign-in.
+    wait_time : float, optional
+        Maximum seconds to wait for anything still missing. Defaults to 0: look once.
+
+    Returns
+    -------
+    dict
+        As ``verify_request`` returns it.
+
+    Raises
+    ------
+    ValueError
+        If the sign-in is not supported, or the SDC rejected the request.
+    """
+    request_id = str(ULID.from_str(request_id))
+    base_session = boto3.Session(profile_name=profile_name)
+    if is_admin_login(base_session.client("sts").get_caller_identity()["Arn"]):
+        session = base_session
+    else:
+        session = get_l2_team_role_session(profile_name=profile_name)
+    return verify_request(request_id, boto_session=session, wait_time=wait_time)
 
 
 def start_manual_processing(
@@ -544,9 +709,9 @@ def start_manual_processing(
     allow_admin : bool, optional
         Whether an admin login may send the request. Defaults to True.
     verify : bool, optional
-        Wait for the SDC's answer in the request log (see ``verify_request``). Defaults to False.
+        Wait for the SDC's answer, then its runs' archived products (see ``verify_request``). Defaults to False.
     wait_time : float, optional
-        Maximum seconds to wait when verifying, by default 120.
+        Maximum seconds to wait when verifying, for the answer and the products together, by default 120.
 
     Returns
     -------
@@ -681,7 +846,7 @@ def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
     """CLI handler function for the ``manual-processing`` subcommand.
 
     Builds the date list from ``--applicable-dates`` or ``--start-date``/``--end-date``, asks for confirmation when
-    there are more than 3 dates, and sends the request.
+    there are more than 3 dates (unless ``-y``), and sends the request.
 
     Parameters
     ----------
@@ -697,7 +862,7 @@ def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
     if parsed_args.applicable_dates and (parsed_args.start_date or parsed_args.end_date):
         raise ValueError("Only one of --applicable-dates or --start-date/--end-date is allowed.")
     if parsed_args.applicable_dates:
-        applicable_dates = [to_date(d) for d in parsed_args.applicable_dates]
+        applicable_dates = [to_applicable_date(d) for d in parsed_args.applicable_dates]
     elif parsed_args.start_date and parsed_args.end_date:
         applicable_dates = expand_date_range(parsed_args.start_date, parsed_args.end_date)
     else:
@@ -707,7 +872,7 @@ def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
 
     # Guard against accidentally submitting a huge processing run (e.g. a year of data). One run is started per date,
     # so this counts the days asked for, from either --applicable-dates or the expanded range.
-    if len(applicable_dates) > MAX_UNCONFIRMED_APPLICABLE_DATES:
+    if len(applicable_dates) > MAX_UNCONFIRMED_APPLICABLE_DATES and not parsed_args.yes:
         confirmation = input(
             f"You are about to request processing for {len(applicable_dates)} applicable dates, from "
             f"{min(applicable_dates).isoformat()} to {max(applicable_dates).isoformat()}, one run per date. "
@@ -727,3 +892,20 @@ def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
         verify=parsed_args.verify,
         wait_time=parsed_args.wait_time,
     )
+
+
+def request_status_cli_handler(parsed_args: argparse.Namespace) -> None:
+    """CLI handler function for the ``manual-processing-status`` subcommand.
+
+    Parameters
+    ----------
+    parsed_args : argparse.Namespace
+        The parsed object of CLI arguments.
+    """
+    now = datetime.now(UTC)
+    configure_task_logging(
+        f"manual_processing_status_{now}", limit_debug_loggers="libera_utils", console_log_level=logging.DEBUG
+    )
+    logger.debug(f"CLI args: {parsed_args}")
+
+    request_status(parsed_args.request_id, profile_name=parsed_args.profile, wait_time=parsed_args.wait_time)

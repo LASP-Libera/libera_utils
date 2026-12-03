@@ -132,6 +132,7 @@ def test_step_function_trigger_parse_cli_args(cli_args, parsed):
                 process_downstream=False,
                 run_config=None,
                 campaign=None,
+                yes=False,
                 verify=False,
                 wait_time=mp.DEFAULT_VERIFY_WAIT_SECONDS,
                 profile=None,
@@ -148,6 +149,7 @@ def test_step_function_trigger_parse_cli_args(cli_args, parsed):
                 "--process-downstream",
                 "--run-config=pins.json",
                 "--campaign=l1b-november",
+                "-y",
                 "--verify",
                 "--wait-time=10",
                 "--profile=test-profile",
@@ -161,6 +163,7 @@ def test_step_function_trigger_parse_cli_args(cli_args, parsed):
                 process_downstream=True,
                 run_config="pins.json",
                 campaign="l1b-november",
+                yes=True,
                 verify=True,
                 wait_time=10,
                 profile="test-profile",
@@ -174,6 +177,33 @@ def test_manual_processing_parse_cli_args(cli_args, parsed):
     """
     print(f"CLI ARGS \n{cli_args}\n")
     print(f"Parsed args: {parsed} \n")
+    assert cli.parse_cli_args(cli_args) == parsed
+
+
+@pytest.mark.parametrize(
+    ("cli_args", "parsed"),
+    [
+        (
+            ["manual-processing-status", "01KB8Z5W7Q2R3S4T5V6W7X8Y9Z"],
+            argparse.Namespace(
+                func=mp.request_status_cli_handler,
+                request_id="01KB8Z5W7Q2R3S4T5V6W7X8Y9Z",
+                wait_time=0,
+                profile=None,
+            ),
+        ),
+        (
+            ["manual-processing-status", "01KB8Z5W7Q2R3S4T5V6W7X8Y9Z", "--wait-time=600", "--profile=test-profile"],
+            argparse.Namespace(
+                func=mp.request_status_cli_handler,
+                request_id="01KB8Z5W7Q2R3S4T5V6W7X8Y9Z",
+                wait_time=600,
+                profile="test-profile",
+            ),
+        ),
+    ],
+)
+def test_manual_processing_status_parse_cli_args(cli_args, parsed):
     assert cli.parse_cli_args(cli_args) == parsed
 
 
