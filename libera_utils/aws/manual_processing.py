@@ -600,7 +600,7 @@ def verify_request(
     ValueError
         If the SDC rejected the request, or once the wait ends, if any of its runs failed; the message gives each
         reason.
-    ClientError
+    botocore.exceptions.ClientError
         If the request log can't be read for any reason other than the stream not existing yet, e.g. access denied.
     """
     logs_client = boto_session.client("logs")
