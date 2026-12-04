@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `manual-processing --status <request id>` and `step-function-trigger --status <request id>` (`request_status`): looks up a request by its request id any time after it was sent, instead of sending one, as `--verify` does, once or waiting up to `--wait-time`; an L2 developer sign-in reads through the `LiberaUtils` role.
 - `libera_utils.aws.manual_processing`: `build_request_detail`, `send_request`, `verify_request`, `parse_run_config` with the `NodeVersionPins` model and the `RunConfig` and `VersionSpec` types, `to_applicable_date`, `expand_date_range`, `login_role`, `is_admin_login`, `team_for_steps`, `request_source` and `requester_from_identity`; and the constants `REQUEST_FAILED`, `PRODUCT_SEARCH_INDEX_NAME`, `PARTITION_SORT_KEY_PREFIX`, `BASE_RECORD_SORT_KEY`, `PROCESSING_REQUEST_SOURCE_PREFIX`, `ADMIN_TEAM`, `ADMIN_LOGIN_ROLES`, `L2_DEVELOPER_LOGIN_ROLES`, `REQUEST_LOG_GROUP_NAME`, `DEFAULT_CAMPAIGN_PREFIX` and `DEFAULT_VERIFY_WAIT_SECONDS`.
+- A `run_config` entry may set `"force": true` (`NodeVersionPins.force`, a strict boolean) for an L1A step, which then writes its product from the L0 present, skipping its day coverage check; `build_request_detail` raises `ValueError` when it is set on any other step.
 - Declare `packaging` as a dependency; `filenaming` and `manual_processing` import it.
 
 ### Removed

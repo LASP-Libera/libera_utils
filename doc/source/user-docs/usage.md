@@ -307,7 +307,8 @@ options:
 `--run-config` pins versions for some steps of the run, one entry per step. `algorithm_version` replaces the
 step's algorithm image version spec, and `input_version_specs` the version specs of some of its own inputs, keyed by
 product id. A spec is a PEP 440 specifier (`"==1.2.0"`, `">=1.0,<2.0"`) or a list of exact versions. Steps left out
-use the versions the processing DAG gives them.
+use the versions the processing DAG gives them. An L1A step may also set `"force": true` (a JSON boolean), to write
+its product from the L0 present, skipping its day coverage check; on any other step it is an error.
 
 ```shell
 # One step, one date:

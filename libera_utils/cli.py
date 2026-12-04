@@ -313,7 +313,8 @@ def parse_cli_args(cli_args: list):
         type=str,
         help="Version pins, as a JSON object or the path to a JSON file holding one: one entry per pinned step, e.g. "
         '\'{"l2-cf-cam": {"algorithm_version": "==1.4.0", "input_version_specs": {"RAD-4CH": "==3.1.0"}}}\'. '
-        "Steps left out use the versions the processing DAG gives them.",
+        'Steps left out use the versions the processing DAG gives them. An L1A step may also set "force": true, to '
+        "write its product from the L0 present, skipping its day coverage check.",
     )
     manual_processing_parser.add_argument(
         "--campaign",
