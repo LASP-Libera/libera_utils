@@ -138,8 +138,6 @@ class NodeVersionPins(BaseModel):
     """One node's settings in a request's ``run_config``: its version pins, and ``force``; each field left out keeps
     the DAG's own setting.
 
-    The same shape as ``ManualRequestRunConfig`` in libera_cdk, which the SDC validates the request with.
-
     Parameters
     ----------
     algorithm_version : str | list[str] | None
@@ -567,8 +565,10 @@ def verify_request(
 
     Polls the request's log stream until it holds a ``rejected`` entry or a ``runs`` entry (the run ids, written one
     read after ``accepted``). Then, with ``check_products``, polls File Metadata for each daily product of each node
-    in the run, on each day, archived by that day's run, until all are archived. Both stop when ``wait_time`` runs
-    out, so a request whose runs take hours needs a long ``wait_time``, or a later look with ``request_status``.
+    in the run, on each day, archived by that day's run, until all are archived. Each poll also reads the stream for
+    ``failed`` entries, which the SDC writes when a run fails, any time after ``runs``; a failed run's products are
+    no longer waited for. Both stop when ``wait_time`` runs out, so a request whose runs take hours needs a long
+    ``wait_time``, or a later look with ``request_status``.
 
     Parameters
     ----------
@@ -585,13 +585,17 @@ def verify_request(
     -------
     dict
         ``entries``: the request's log entries so far; ``archived``: ``{day: {product id: file name}}`` for the
-        products found; ``missing``: ``{day: [product id, ...]}`` for those not archived yet. Empty entries mean the
-        SDC hasn't answered yet, which is logged as a warning.
+        products found; ``missing``: ``{day: [product id, ...]}`` for those not archived yet; ``failed``: the
+        ``failed`` entries of the request's runs. Empty entries mean the SDC hasn't answered yet, which is logged as a
+        warning.
 
     Raises
     ------
     ValueError
-        If the SDC rejected the request; the message gives its reason.
+        If the SDC rejected the request, or once the wait ends, if any of its runs failed; the message gives each
+        reason.
+    ClientError
+        If the request log can't be read for any reason other than the stream not existing yet, e.g. access denied.
     """
     logs_client = boto_session.client("logs")
     deadline = time.monotonic() + wait_time
@@ -602,7 +606,7 @@ def verify_request(
             break
         time.sleep(VERIFY_POLL_INTERVAL_SECONDS)
 
-    result: dict = {"entries": entries, "archived": {}, "missing": {}}
+    result: dict = {"entries": entries, "archived": {}, "missing": {}, "failed": []}
     accepted = next((entry for entry in entries if entry.get("status") == REQUEST_ACCEPTED), None)
     runs = next((entry for entry in entries if entry.get("status") == REQUEST_RUNS), None)
     for entry in entries:
@@ -642,29 +646,40 @@ def verify_request(
     )
     pending = {(run["date"], run["run_id"], product) for run in runs.get("runs", []) for product in daily}
     while True:
+        # A run's failure is written to its stream any time after the runs entry, so each poll reads it again.
+        failed = [
+            entry for entry in _request_log_entries(logs_client, request_id) if entry.get("status") == REQUEST_FAILED
+        ]
         for day, run_id, product in sorted(pending):
             name = _archived_product_file(table, product, day, run_id)
             if name:
                 result["archived"].setdefault(day, {})[str(product)] = name
                 pending.discard((day, run_id, product))
+        # A failed run has ended, so whatever it archived was found above; the rest will never come.
+        failed_run_ids = {entry.get("run_id") for entry in failed}
+        pending = {item for item in pending if item[1] not in failed_run_ids}
         if not pending or time.monotonic() >= deadline:
             break
         time.sleep(VERIFY_POLL_INTERVAL_SECONDS)
 
+    result["failed"] = failed
     for day, products in sorted(result["archived"].items()):
         for product, name in sorted(products.items()):
             logger.info(f"Request {request_id}: {product} for {day} is archived: {name}.")
     for day, _, product in sorted(pending):
         result["missing"].setdefault(day, []).append(str(product))
-    # A run's failure is written to its stream any time later, so read the stream once more for them.
-    failed = [entry for entry in _request_log_entries(logs_client, request_id) if entry.get("status") == REQUEST_FAILED]
-    for entry in failed:
-        logger.warning(f"Request {request_id}: the run for {entry.get('date')} failed: {entry.get('reason')}")
     if result["missing"]:
         logger.warning(
             f"Request {request_id}: not archived yet: "
             + "; ".join(f"{day}: {', '.join(products)}" for day, products in sorted(result["missing"].items()))
             + f". A run can take hours; look up request {request_id} again later."
+        )
+    if failed:
+        raise ValueError(
+            f"Request {request_id}: "
+            + "; ".join(f"the run for {entry.get('date')} failed: {entry.get('reason')}" for entry in failed)
+            + ". Fix the cause and send the request again for those dates, or ask the SDC team if the reason is "
+            "unclear."
         )
     return result
 
@@ -692,7 +707,8 @@ def request_status(request_id: str, *, profile_name: str | None = None, wait_tim
     Raises
     ------
     ValueError
-        If the sign-in is not supported, or the SDC rejected the request.
+        If the request id is not a ULID, the sign-in is not supported, the SDC rejected the request, or any of its
+        runs failed.
     """
     request_id = str(ULID.from_str(request_id))
     base_session = boto3.Session(profile_name=profile_name)
@@ -753,7 +769,7 @@ def start_manual_processing(
     ValueError
         If the login is not supported, the request is not valid (no dates, no start steps, an L2 developer's steps
         not all of one L2 team, an admin login when ``allow_admin`` is False), the L2 developer is not on the steps'
-        team, or, with ``verify``, the SDC rejected it.
+        team, or, with ``verify``, the SDC rejected it or one of its runs failed.
     """
     steps = [ProcessingStepIdentifier(step) for step in start_processing_step_ids]
     if not steps:
@@ -837,6 +853,12 @@ def step_function_trigger(
     -------
     ULID
         The request's id.
+
+    Raises
+    ------
+    ValueError
+        If the login is an admin login or another login that is not supported, no L2 team owns the step, the user is
+        not on the step's team, or, with ``verify``, the SDC rejected the request or its run failed.
     """
     return start_manual_processing(
         [applicable_day],
@@ -883,6 +905,12 @@ def step_function_trigger_cli_handler(parsed_args: argparse.Namespace) -> None:
     ----------
     parsed_args : argparse.Namespace
         The parsed object of CLI arguments.
+
+    Raises
+    ------
+    ValueError
+        If the step or the day is missing when sending, a request option is given with ``--status``, or
+        ``step_function_trigger`` or ``request_status`` raises it.
     """
     now = datetime.now(UTC)
     configure_task_logging(
@@ -923,6 +951,13 @@ def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
     ----------
     parsed_args : argparse.Namespace
         The parsed object of CLI arguments.
+
+    Raises
+    ------
+    ValueError
+        If ``--start-steps`` is missing when sending, both ``--applicable-dates`` and ``--start-date``/``--end-date``
+        are given, neither a date list nor a complete range is given, a date or ``--run-config`` is not valid, a
+        request option is given with ``--status``, or ``start_manual_processing`` or ``request_status`` raises it.
     """
     now = datetime.now(UTC)
     configure_task_logging(
@@ -966,9 +1001,9 @@ def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
         confirmation = input(
             f"You are about to request processing for {len(applicable_dates)} applicable dates, from "
             f"{min(applicable_dates).isoformat()} to {max(applicable_dates).isoformat()}, one run per date. "
-            "Type 'n' or 'no' to cancel, or press Enter to continue: "
+            "Type 'y' or 'yes' to send it; anything else cancels: "
         )
-        if confirmation.strip().lower() in ("n", "no"):
+        if confirmation.strip().lower() not in ("y", "yes"):
             logger.info("Cancelled: user did not confirm a request for %d applicable dates.", len(applicable_dates))
             return
 

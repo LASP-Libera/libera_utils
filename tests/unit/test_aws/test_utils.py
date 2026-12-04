@@ -1,5 +1,6 @@
 """Tests for AWS utils functions"""
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import boto3
@@ -30,7 +31,12 @@ def test_get_l2_team_role_session_assumes_custom_role():
         "Arn": "arn:aws:sts::123456789012:assumed-role/L2DeveloperBaseRole/session-name",
     }
     mock_sts.assume_role.return_value = {
-        "Credentials": {"AccessKeyId": "a", "SecretAccessKey": "b", "SessionToken": "c"}
+        "Credentials": {
+            "AccessKeyId": "a",
+            "SecretAccessKey": "b",
+            "SessionToken": "c",
+            "Expiration": datetime.now(UTC) + timedelta(hours=1),
+        }
     }
     mock_base_session = MagicMock()
     mock_base_session.client.return_value = mock_sts
@@ -42,6 +48,36 @@ def test_get_l2_team_role_session_assumes_custom_role():
         mock_sts.assume_role.call_args.kwargs["RoleArn"]
         == "arn:aws:iam::123456789012:role/L2Developer/L2-CloudFraction"
     )
+
+
+def test_get_l2_team_role_session_assumes_the_role_again_before_its_credentials_expire():
+    """An assumed role's credentials last at most an hour, so a session used for longer, such as a long --verify
+    wait, assumes the role again instead of failing with expired credentials."""
+    mock_sts = MagicMock()
+    mock_sts.get_caller_identity.return_value = {
+        "Account": "123456789012",
+        "Arn": "arn:aws:sts::123456789012:assumed-role/L2DeveloperBaseRole/session-name",
+    }
+    mock_sts.assume_role.side_effect = [
+        {"Credentials": {"AccessKeyId": "first", "SecretAccessKey": "b", "SessionToken": "c", "Expiration": expiry}}
+        for expiry in (datetime.now(UTC) + timedelta(seconds=30), datetime.now(UTC) + timedelta(hours=1))
+    ]
+    base_session = MagicMock()
+    base_session.client.return_value = mock_sts
+    base_session.region_name = "us-west-2"
+
+    real_session = boto3.Session
+
+    def make_session(**kwargs):
+        # The base session is the mock; the returned one is real, so its credentials really refresh.
+        return base_session if "profile_name" in kwargs else real_session(**kwargs)
+
+    with patch("libera_utils.aws.utils.boto3.Session", side_effect=make_session):
+        session = utils.get_l2_team_role_session(profile_name="test-profile")
+        session.get_credentials().get_frozen_credentials()
+
+    assert mock_sts.assume_role.call_count == 2
+    assert session.region_name == "us-west-2"
 
 
 def test_get_l2_team_role_session_raises_when_assume_role_denied():

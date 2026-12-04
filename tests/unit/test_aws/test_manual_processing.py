@@ -2,11 +2,14 @@
 
 import argparse
 import json
+import time
 from datetime import date, datetime
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from ulid import ULID
 
 from libera_utils.aws import manual_processing as mp
@@ -526,6 +529,7 @@ class TestVerifyRequest:
             "entries": [ACCEPTED_SPICE_JPSS, RUNS_SPICE_JPSS],
             "archived": {"2026-11-22": {"JPSS-CK": "ck.bsp", "JPSS-SPK": "spk.bsp"}},
             "missing": {},
+            "failed": [],
         }
 
     def test_products_not_archived_yet_are_missing(self, write_request_log, archive_product, caplog):
@@ -552,7 +556,7 @@ class TestVerifyRequest:
         assert result["archived"] == {"2026-11-22": {"JPSS-SPK": "spk.bsp"}}
         assert result["missing"] == {"2026-11-22": ["JPSS-CK"]}
 
-    def test_failed_run_is_reported(self, write_request_log, archive_product, caplog):
+    def test_failed_run_raises(self, write_request_log, archive_product):
         request_id = str(ULID())
         write_request_log(request_id, ACCEPTED_SPICE_JPSS)
         write_request_log(request_id, RUNS_SPICE_JPSS)
@@ -560,10 +564,39 @@ class TestVerifyRequest:
             request_id, {"status": "failed", "date": "2026-11-22", "run_id": "run-1", "reason": "BatchJob failed"}
         )
 
-        result = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
+        with pytest.raises(ValueError, match="the run for 2026-11-22 failed: BatchJob failed"):
+            mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
 
-        assert result["missing"] == {"2026-11-22": ["JPSS-CK", "JPSS-SPK"]}
-        assert any("the run for 2026-11-22 failed: BatchJob failed" in record.message for record in caplog.records)
+    def test_a_run_failing_during_the_wait_stops_it(self, write_request_log, archive_product, monkeypatch):
+        """The SDC writes a run's failure after its runs entry; the wait sees it and stops, without waiting out
+        ``wait_time`` for products the run will never archive."""
+        request_id = str(ULID())
+        write_request_log(request_id, ACCEPTED_SPICE_JPSS)
+        write_request_log(request_id, RUNS_SPICE_JPSS)
+        failure = {"status": "failed", "date": "2026-11-22", "run_id": "run-1", "reason": "BatchJob failed"}
+        sleeps = []
+
+        def sleep(seconds):
+            if not sleeps:
+                write_request_log(request_id, failure)
+            sleeps.append(seconds)
+
+        monkeypatch.setattr(mp, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep))
+
+        with pytest.raises(ValueError, match="the run for 2026-11-22 failed: BatchJob failed"):
+            mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=3600)
+        assert len(sleeps) == 1
+
+    def test_a_request_log_error_other_than_not_found_is_raised(self):
+        """Only a stream that doesn't exist yet reads as no answer; any other error, such as access denied, is
+        raised rather than reported as no answer."""
+        session = MagicMock()
+        session.client.return_value.get_log_events.side_effect = ClientError(
+            {"Error": {"Code": "AccessDeniedException", "Message": "not authorized"}}, "GetLogEvents"
+        )
+
+        with pytest.raises(ClientError, match="AccessDeniedException"):
+            mp.verify_request(str(ULID()), boto_session=session, wait_time=0)
 
     def test_products_not_checked_when_asked(self, write_request_log):
         request_id = str(ULID())
@@ -574,7 +607,12 @@ class TestVerifyRequest:
             request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0, check_products=False
         )
 
-        assert result == {"entries": [ACCEPTED_SPICE_JPSS, RUNS_SPICE_JPSS], "archived": {}, "missing": {}}
+        assert result == {
+            "entries": [ACCEPTED_SPICE_JPSS, RUNS_SPICE_JPSS],
+            "archived": {},
+            "missing": {},
+            "failed": [],
+        }
 
     def test_rejected_request_raises_with_its_reason(self, write_request_log):
         request_id = str(ULID())
@@ -588,7 +626,7 @@ class TestVerifyRequest:
 
         result = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
 
-        assert result == {"entries": [], "archived": {}, "missing": {}}
+        assert result == {"entries": [], "archived": {}, "missing": {}, "failed": []}
         assert any("No answer to request" in record.message for record in caplog.records)
 
     def test_accepted_without_runs_yet_warns(self, write_request_log, caplog):
@@ -597,7 +635,7 @@ class TestVerifyRequest:
 
         result = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
 
-        assert result == {"entries": [ACCEPTED_SPICE_JPSS], "archived": {}, "missing": {}}
+        assert result == {"entries": [ACCEPTED_SPICE_JPSS], "archived": {}, "missing": {}, "failed": []}
         assert any("runs had not started" in record.message for record in caplog.records)
 
 
@@ -760,10 +798,10 @@ def test_manual_processing_cli_handler_invalid_options_send_nothing(mock_start, 
     mock_start.assert_not_called()
 
 
-@pytest.mark.parametrize("answer", ["", "y", "yes"])
+@pytest.mark.parametrize("answer", ["y", "Yes"])
 @patch("builtins.input")
 @patch("libera_utils.aws.manual_processing.start_manual_processing")
-def test_manual_processing_cli_handler_many_dates_are_sent_unless_the_user_says_no(mock_start, mock_input, answer):
+def test_manual_processing_cli_handler_many_dates_are_sent_only_when_the_user_says_yes(mock_start, mock_input, answer):
     mock_input.return_value = answer
     args = _manual_processing_args(applicable_dates=None, start_date="2026-11-01", end_date="2026-11-04")
 
@@ -773,7 +811,7 @@ def test_manual_processing_cli_handler_many_dates_are_sent_unless_the_user_says_
     mock_start.assert_called_once()
 
 
-@pytest.mark.parametrize("answer", ["n", "No"])
+@pytest.mark.parametrize("answer", ["n", "No", "", "nope"])
 @patch("builtins.input")
 @patch("libera_utils.aws.manual_processing.start_manual_processing")
 def test_manual_processing_cli_handler_many_dates_cancelled_send_nothing(mock_start, mock_input, answer):
