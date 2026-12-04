@@ -1,6 +1,7 @@
 """Unit tests for libera_utils.obsids registry."""
 
 import csv
+import re
 
 import pytest
 
@@ -497,20 +498,35 @@ class TestCombinerInputs:
         for trimmed in UNDECIDED_INPUTS:
             assert COMBINER_INPUTS[trimmed] == ()
 
-    def test_every_declared_input_is_an_l1a_product(self):
-        """Combiners consume L1A granules; anything else means a wrong column or a typo."""
+    def test_every_declared_input_is_a_daily_l1a_or_spice_product(self):
+        """Combiners consume daily L1A granules and SPICE kernels; anything else means a wrong column or a typo."""
         for trimmed, inputs in COMBINER_INPUTS.items():
             for product in inputs:
-                assert product.data_level is DataLevel.L1A, f"{trimmed.name} declares {product.name}"
+                assert product.data_level in {DataLevel.L1A, DataLevel.SPICE}, f"{trimmed.name} declares {product.name}"
+                assert product.partition_scheme is PartitionScheme.DAILY, f"{trimmed.name} declares {product.name}"
+
+    def test_swc_lwc_and_solar_combiners_take_the_azimuth_and_elevation_cks(self):
+        """The SWC, LWC and solar combiners need the azimuth and elevation pointing, and take nothing else from SPICE."""
+        cks = (DataProductIdentifier.spice_az_ck, DataProductIdentifier.spice_el_ck)
+        obsids_with_cks = set(range(256, 262)) | set(range(320, 325)) | set(range(384, 396))
+        for spec in iter_trim_eligible(NomHkObsidSource.RAD):
+            spice_inputs = tuple(
+                product
+                for product in get_combiner_inputs(spec.trimmed_product)
+                if product.data_level is DataLevel.SPICE
+            )
+            assert spice_inputs == (cks if spec.obsid in obsids_with_cks else ()), spec.trimmed_product.name
 
     def test_swc_inputs_match_the_historical_combined_list(self):
-        """Every SWC LED combiner takes the historical `SW-COMBINED` list, less the daily NOM-HK."""
+        """Every SWC LED combiner takes the historical `SW-COMBINED` list, less the daily NOM-HK, plus the CKs."""
         expected = (
             DataProductIdentifier.l1a_pev_sw_stat_decoded,
             DataProductIdentifier.l1a_pec_sw_stat_decoded,
             DataProductIdentifier.l1a_icie_rad_sample_decoded,
             DataProductIdentifier.l1a_icie_cal_sample_decoded,
             DataProductIdentifier.l1a_icie_axis_sample_decoded,
+            DataProductIdentifier.spice_az_ck,
+            DataProductIdentifier.spice_el_ck,
         )
         for obsid in range(256, 262):
             trimmed = get_obsid_spec(NomHkObsidSource.RAD, obsid).trimmed_product
@@ -594,10 +610,39 @@ class TestCombinerInputsLoader:
                 ],
             )
 
-    def test_non_l1a_input_raises(self, tmp_path, monkeypatch):
-        """A CAL or L0 product in the inputs column means the wrong catalog was edited."""
-        with pytest.raises(ValueError, match="is a CAL product, expected L1A"):
-            self._load(tmp_path, monkeypatch, ["l1a_icie_nom_hk_gain_trimmed,cal_gain"])
+    def test_daily_spice_input_is_accepted(self, tmp_path, monkeypatch):
+        """A combiner may take daily SPICE kernels alongside its L1A granules."""
+        inputs = self._load(
+            tmp_path,
+            monkeypatch,
+            ["l1a_icie_nom_hk_gain_trimmed,l1a_icie_rad_full_decoded;spice_az_ck;spice_el_ck"],
+        )
+        assert inputs == {
+            DataProductIdentifier.l1a_icie_nom_hk_gain_trimmed: (
+                DataProductIdentifier.l1a_icie_rad_full_decoded,
+                DataProductIdentifier.spice_az_ck,
+                DataProductIdentifier.spice_el_ck,
+            )
+        }
+
+    @pytest.mark.parametrize(
+        ("name", "scheme", "level"),
+        [
+            ("cal_gain", "EVENT", "CAL"),
+            ("l1b_rad", "DAILY", "L1B"),
+            ("l0_icie_rad_sample_pds", "TWO_HOUR", "L0"),
+            ("l1a_icie_nom_hk_swc_365nm_trimmed", "EVENT", "L1A"),
+        ],
+    )
+    def test_input_other_than_daily_l1a_or_spice_raises(self, tmp_path, monkeypatch, name, scheme, level):
+        """Another level, or an L1A product partitioned other than daily, is not a combiner input."""
+        expected = (
+            "cal_combiner_inputs.csv:2 column 'required_inputs' (row for 'l1a_icie_nom_hk_gain_trimmed'): "
+            f"'{name}' is a {scheme} {level} product; "
+            "a combiner's required inputs must be DAILY L1A or DAILY SPICE products"
+        )
+        with pytest.raises(ValueError, match=re.escape(expected)):
+            self._load(tmp_path, monkeypatch, [f"l1a_icie_nom_hk_gain_trimmed,{name}"])
 
     def test_unknown_input_name_raises(self, tmp_path, monkeypatch):
         """Cells hold DataProductIdentifier member names, not ProductID string values."""
