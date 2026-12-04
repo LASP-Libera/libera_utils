@@ -345,13 +345,19 @@ class TestSendRequest:
         def failing_put_client(service_name, *args, **kwargs):
             client = real_client(service_name, *args, **kwargs)
             if service_name == "events":
-                client.put_events = lambda **kwargs: {"FailedEntryCount": 1, "Entries": [{"ErrorCode": "Boom"}]}
+                client.put_events = lambda **kwargs: {
+                    "FailedEntryCount": 1,
+                    "Entries": [{"ErrorCode": "AccessDeniedException", "ErrorMessage": "not authorized"}],
+                }
             return client
 
         session.client = failing_put_client
         detail = mp.build_request_detail(["2026-11-22"], ["l1b-cam"], requester=REQUESTER)
 
-        with pytest.raises(RuntimeError, match="Failed to put the manual processing request"):
+        with pytest.raises(
+            RuntimeError,
+            match=r"\(AccessDeniedException: not authorized\)\. If the error is AccessDeniedException, check",
+        ):
             mp.send_request(detail, source="processing-request.admin", boto_session=session)
 
 
