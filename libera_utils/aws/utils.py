@@ -5,6 +5,8 @@ import re
 from typing import TYPE_CHECKING
 
 import boto3
+import botocore.session
+from botocore.credentials import RefreshableCredentials
 from botocore.exceptions import ClientError
 
 if TYPE_CHECKING:
@@ -35,9 +37,12 @@ def get_l2_team_role_session(
 
     Libera SDC users authenticate (via their AWS config/SSO or an explicit profile) to a "base" role that grants no
     permissions directly but is permitted to assume one or more L2 team roles. This includes the generic
-    ``LiberaUtils`` role (used by ``s3-utils put`` and ``manual-processing``) as well as per-team L2 roles (used by
-    ``ecr-upload`` to push to a specific algorithm's ECR repo). This function resolves the base credentials, assumes
-    the requested role, and returns a new session backed by the assumed-role credentials.
+    ``LiberaUtils`` role (used by ``s3-utils put``) as well as per-team L2 roles (used by ``ecr-upload`` to push to a
+    specific algorithm's ECR repo, and by ``manual-processing`` and ``step-function-trigger`` to send a team's
+    processing request). This function resolves the base credentials, assumes
+    the requested role, and returns a new session backed by the assumed-role credentials. Those credentials last at
+    most an hour (AWS's limit for a role assumed from another role), so the session assumes the role again shortly
+    before they expire, and a long wait, such as ``--verify`` with a long ``--wait-time``, keeps working.
 
     Parameters
     ----------
@@ -72,8 +77,18 @@ def get_l2_team_role_session(
     base_role_name = base_role_arn.split("/")[1] if "/" in base_role_arn else base_role_arn
     role_arn = f"arn:aws:iam::{account_id}:role/{role_name}"
 
+    def assume_role() -> dict:
+        # The base session's own credentials (e.g. SSO) refresh themselves, so this works again after an hour.
+        credentials = sts_client.assume_role(RoleArn=role_arn, RoleSessionName="libera-utils-cli")["Credentials"]
+        return {
+            "access_key": credentials["AccessKeyId"],
+            "secret_key": credentials["SecretAccessKey"],
+            "token": credentials["SessionToken"],
+            "expiry_time": credentials["Expiration"].isoformat(),
+        }
+
     try:
-        response = sts_client.assume_role(RoleArn=role_arn, RoleSessionName="libera-utils-cli")
+        metadata = assume_role()
     except ClientError as err:
         raise ValueError(
             f"Could not assume role {role_name} ({role_arn}) from base role {base_role_name} ({base_role_arn}). "
@@ -81,14 +96,15 @@ def get_l2_team_role_session(
             f"persists, contact the SDC team."
         ) from err
 
-    credentials = response["Credentials"]
     logger.info(f"Assumed role {role_arn} for Libera Utils CLI session.")
-    return boto3.Session(
-        aws_access_key_id=credentials["AccessKeyId"],
-        aws_secret_access_key=credentials["SecretAccessKey"],
-        aws_session_token=credentials["SessionToken"],
-        region_name=base_session.region_name,
+    session = botocore.session.get_session()
+    # botocore offers no public setter for a session's credentials; this is how a refreshing provider is attached.
+    session._credentials = RefreshableCredentials.create_from_metadata(
+        metadata=metadata, refresh_using=assume_role, method="sts-assume-role"
     )
+    if base_session.region_name:
+        session.set_config_variable("region", base_session.region_name)
+    return boto3.Session(botocore_session=session)
 
 
 def _resolve_algorithm_specific_session(

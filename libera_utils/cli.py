@@ -187,38 +187,53 @@ def parse_cli_args(cli_args: list):
     # ============================
     sfn_trigger_parser = subparsers.add_parser(
         "step-function-trigger",
-        help="Manually trigger a single processing step for one applicable date",
-        description="Manually trigger a single processing step for one applicable date by emitting a ManualProcessing "
-        "event to the SDC event bus. The SDC runs the step end-to-end using its standard DAG (only this node, no "
-        "downstream steps). Input products must already be ingested into the SDC.",
+        help="Request one L2 team processing step for one applicable date",
+        description="Request one processing step, owned by your L2 team, for one applicable date, without its "
+        "downstream steps. Sends the same manual processing request as manual-processing, as your team, from an L2 "
+        "developer login only; SDC developers use manual-processing. Input products must already be ingested into the "
+        "SDC. With --status, looks up a request sent earlier instead.",
     )
     sfn_trigger_parser.set_defaults(func=mp.step_function_trigger_cli_handler)
+    # Optional for argparse so that --status can stand alone; the handler requires both to send a request.
     sfn_trigger_parser.add_argument(
         "algorithm_name",
         type=str,
-        choices=processing_steps,
-        help=f"ID of the algorithm (processing step) you want to run.",
+        nargs="?",
+        choices=[str(step) for step in ProcessingStepIdentifier if step.l2_team_iam_role is not None],
+        help="ID of the L2 team algorithm (processing step) you want to run; required to send a request.",
     )
     sfn_trigger_parser.add_argument(
-        "applicable_day", type=str, help="Day of data you want to run. Format of date: YYYY-MM-DD"
+        "applicable_day",
+        type=str,
+        nargs="?",
+        help="Day of data you want to run; required to send a request. Format of date: YYYY-MM-DD",
+    )
+    sfn_trigger_parser.add_argument(
+        "--status",
+        type=str,
+        metavar="REQUEST_ID",
+        help="Look up a request sent earlier, by the request id the command printed, instead of sending one: whether "
+        "the SDC accepted or rejected it, its run, whether it failed, and the products it has archived so far. Takes "
+        "only --wait-time and --profile.",
     )
     sfn_trigger_parser.add_argument(
         "--verify",
         action="store_true",
-        help="After emitting the event, poll the Coordination Table to verify the job was created. The console URL "
-        "for the step function is always logged regardless of this flag.",
+        help="After sending the request, wait for the SDC's answer (rejected and why, or accepted and the id of "
+        "the run it started), then for the products the run archives, up to --wait-time.",
     )
     sfn_trigger_parser.add_argument(
         "--wait-time",
         type=float,
-        default=60,
-        help="Maximum time in seconds to wait when verifying the job was successfully created (only used with "
-        "--verify). Default is 60.",
+        default=None,
+        help="Maximum time in seconds to wait, with --verify for the SDC's answer and the products, with --status for "
+        f"anything still missing. Default is {mp.DEFAULT_VERIFY_WAIT_SECONDS} with --verify, 0 (look once) with "
+        "--status.",
     )
     sfn_trigger_parser.add_argument(
         "--profile",
         type=str,
-        help="AWS profile name to use for the session. If not set, the default profile is used.",
+        help="AWS profile name of your own (SSO) login. If not set, the default profile is used.",
     )
 
     # ===========================
@@ -226,55 +241,91 @@ def parse_cli_args(cli_args: list):
     # ===========================
     manual_processing_parser = subparsers.add_parser(
         "manual-processing",
-        help="Manually run a custom processing DAG (or the default DAG) for one or more applicable dates",
-        description="Manually run processing by emitting a ManualProcessing event to the SDC event bus. Optionally "
-        "supply a custom DAG configuration (JSON file) and/or start nodes. With no custom DAG, the SDC's default DAG "
-        "is used (e.g. for reprocessing). Input products must already be ingested into the SDC.",
+        help="Request processing of one or more steps (and optionally their downstream steps) for one or more "
+        "applicable dates",
+        description="Request processing by sending a manual processing request to the SDC event bus. An SDC "
+        "developer or CI login sends it as admin, for any steps; an L2 developer login sends it as the L2 team that "
+        "owns every start step. The SDC runs the steps from its processing DAG, one run per date. Input products must "
+        "already be ingested into the SDC. With --status, looks up a request sent earlier instead.",
     )
     manual_processing_parser.set_defaults(func=mp.manual_processing_cli_handler)
-    manual_processing_parser.add_argument(
-        "applicable_dates",
+    # One of these is required: the dates of a new request, or --status to look up an earlier one.
+    dates_group = manual_processing_parser.add_mutually_exclusive_group(required=True)
+    dates_group.add_argument(
+        "--applicable-dates",
         type=str,
         nargs="+",
-        metavar="applicable_date",
-        help="One or more applicable dates to process. A separate job is created per date. Format: YYYY-MM-DD",
+        metavar="DATE",
+        help="One or more applicable dates to process, one run per date. Format: YYYY-MM-DD",
+    )
+    dates_group.add_argument(
+        "--start-date",
+        type=str,
+        help="First applicable date of a range to process, with --end-date. Format: YYYY-MM-DD",
+    )
+    dates_group.add_argument(
+        "--status",
+        type=str,
+        metavar="REQUEST_ID",
+        help="Look up a request sent earlier, by the request id the command printed, instead of sending one: whether "
+        "the SDC accepted or rejected it, its runs, any that failed, and the products its runs have archived so far. "
+        "Takes only --wait-time and --profile.",
     )
     manual_processing_parser.add_argument(
-        "--dag-config",
+        "--end-date",
         type=str,
-        help="Path to a JSON file containing a custom DAG configuration (ProcessingSystemDagConfig). If omitted, the "
-        "SDC's default DAG is used.",
+        help="Last applicable date (included) of a range to process, with --start-date. Format: YYYY-MM-DD",
     )
     manual_processing_parser.add_argument(
         "--start-steps",
         type=str,
-        nargs="*",
+        nargs="+",
         choices=processing_steps,
-        help="Processing step IDs to start from (entry nodes). If omitted, the DAG's root nodes are used.",
+        help="Processing step IDs to run; required to send a request. From an L2 developer login, all owned by your "
+        "team.",
     )
     manual_processing_parser.add_argument(
-        "--no-process-downstream",
-        action="store_false",
-        dest="process_downstream",
-        help="Run only the start nodes, without their downstream descendants.",
+        "--process-downstream",
+        action="store_true",
+        help="Also run every step downstream of the start steps. By default only the start steps run.",
+    )
+    manual_processing_parser.add_argument(
+        "--run-config",
+        type=str,
+        help="Version pins, as a JSON object or the path to a JSON file holding one: one entry per pinned step, e.g. "
+        '\'{"l2-cf-cam": {"algorithm_version": "==1.4.0", "input_version_specs": {"RAD-4CH": "==3.1.0"}}}\'. '
+        'Steps left out use the versions the processing DAG gives them. An L1A step may also set "force": true, to '
+        "write its product from the L0 present, skipping its day coverage check.",
+    )
+    manual_processing_parser.add_argument(
+        "--campaign",
+        type=str,
+        help="Campaign id the runs are tagged with. Default: manual-requests-<current UTC time>.",
+    )
+    manual_processing_parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="Send a request for more than 3 dates without asking first.",
     )
     manual_processing_parser.add_argument(
         "--verify",
         action="store_true",
-        help="After emitting the event, poll the Coordination Table to verify the job(s) were created. The console "
-        "URL(s) for the step function(s) are always logged regardless of this flag.",
+        help="After sending the request, wait for the SDC's answer (rejected and why, or accepted and the ids of "
+        "the runs it started), then for the products the runs archive, up to --wait-time.",
     )
     manual_processing_parser.add_argument(
         "--wait-time",
         type=float,
-        default=60,
-        help="Maximum time in seconds to wait when verifying the job(s) were created (only used with --verify). "
-        "Default is 60.",
+        default=None,
+        help="Maximum time in seconds to wait, with --verify for the SDC's answer and the products, with --status for "
+        f"anything still missing. Default is {mp.DEFAULT_VERIFY_WAIT_SECONDS} with --verify, 0 (look once) with "
+        "--status.",
     )
     manual_processing_parser.add_argument(
         "--profile",
         type=str,
-        help="AWS profile name to use for the session. If not set, the default profile is used.",
+        help="AWS profile name of your own (SSO) login. If not set, the default profile is used.",
     )
 
     # ===========================

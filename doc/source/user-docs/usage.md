@@ -26,8 +26,9 @@ subcommands:
     ecr-upload          Upload a docker image to the ECR repository for a specific algorithm and register its
                         version(s)
     step-function-trigger
-                        Manually trigger a single processing step for one applicable date
-    manual-processing   Manually run a custom processing DAG (or the default DAG) for one or more applicable dates
+                        Request one L2 team processing step for one applicable date
+    manual-processing   Request processing of one or more steps (and optionally their downstream steps) for one
+                        or more applicable dates
     l1a-processing      Request L1A 24-hour processing for an APID and an applicable date
     register-algorithm-image
                         Emit a NewAlgorithmImage event for an already-uploaded ECR image so the SDC Registrar
@@ -254,23 +255,113 @@ options:
   -v, --verbose         set DEBUG level logging output (otherwise set by LIBSDP_STREAM_LOG_LEVEL)
 ```
 
-### Sub-Command `step-function-trigger`
+### Sub-Command `manual-processing`
 
-```shell
-usage: libera-utils step-function-trigger [-h] [--verify] [--wait-time WAIT_TIME]
-                                          [--profile PROFILE]
-                                          algorithm_name applicable_day
+Sends one manual processing request to the SDC event bus. The SDC runs the start steps (and, with
+`--process-downstream`, every step downstream of them) from its processing DAG, one run per date, as campaign runs
+that wait behind routine processing. Input products must already be ingested.
 
-positional arguments:
-  algorithm_name        Processing step identifier to run
-  applicable_day        Day of data to run. Format: YYYY-MM-DD
+Your SSO login decides how the request is sent. An SDC developer or CI login sends it as `processing-request.admin`
+with that login, for any start steps. An L2 developer login sends it as the team that owns the start steps: every
+start step must belong to one L2 team, the CLI assumes that team's L2 role (which works only for the team's members),
+and the event's source is `processing-request.<team>`. Any other login is not supported yet. With more than 3 dates,
+the CLI asks before sending; the request is sent only when you answer `y` or `yes`, and `-y` sends it without asking.
+
+The CLI prints the request id. Keep it: use it to look up the status of the request and its runs later, with
+`manual-processing --status <request id>`. `--verify` waits for the SDC's answer (accepted with its run ids, or rejected and why),
+then for the products its runs archive, and reports what is archived and what is not yet, all within `--wait-time`.
+It stops waiting for a run that fails, and ends in an error naming each failed run and its reason.
+Runs can take hours, so pass a long `--wait-time`, or look the request up later; an L2 developer's role is assumed
+again as it expires, so a wait longer than an hour keeps working. The SDC
+checks the request against its processing DAG (your team owns every step in the run, each pinned step is in the run,
+each pinned product is an input of its step), so a request can be rejected after it is sent.
+
+```text
+usage: libera-utils manual-processing [-h]
+                                      (--applicable-dates DATE [DATE ...] | --start-date START_DATE |
+                                       --status REQUEST_ID)
+                                      [--end-date END_DATE] [--start-steps STEP [STEP ...]]
+                                      [--process-downstream] [--run-config RUN_CONFIG]
+                                      [--campaign CAMPAIGN] [-y] [--verify] [--wait-time WAIT_TIME]
+                                      [--profile PROFILE]
 
 options:
   -h, --help            show this help message and exit
-  --verify              Poll the Coordination Table to verify that the job was created
+  --applicable-dates DATE [DATE ...]
+                        One or more applicable dates to process, one run per date. Format: YYYY-MM-DD
+  --start-date START_DATE
+                        First applicable date of a range to process, with --end-date.
+  --status REQUEST_ID   Look up a request sent earlier instead of sending one. Takes only --wait-time and --profile.
+  --end-date END_DATE   Last applicable date (included) of a range to process, with --start-date.
+  --start-steps STEP [STEP ...]
+                        Processing step IDs to run; required to send a request.
+  --process-downstream  Also run every step downstream of the start steps.
+  --run-config RUN_CONFIG
+                        Version pins, as a JSON object or the path to a JSON file holding one.
+  --campaign CAMPAIGN   Campaign id the runs are tagged with. Default: manual-requests-<current UTC time>.
+  -y, --yes             Send a request for more than 3 dates without asking first.
+  --verify              Wait for the SDC's answer, then for the products the runs archive.
   --wait-time WAIT_TIME
-                        Maximum verification wait in seconds. Default is 60.
-  --profile PROFILE     AWS profile name to use. If not set, the default profile is used.
+                        Maximum time in seconds to wait. Default is 120 with --verify, 0 (look once) with --status.
+  --profile PROFILE     AWS profile name of your own (SSO) login.
+```
+
+`--run-config` pins versions for some steps of the run, one entry per step. `algorithm_version` replaces the
+step's algorithm image version spec, and `input_version_specs` the version specs of some of its own inputs, keyed by
+product id. A spec is a PEP 440 specifier (`"==1.2.0"`, `">=1.0,<2.0"`) or a list of exact versions. Steps left out
+use the versions the processing DAG gives them. An L1A step may also set `"force": true` (a JSON boolean), to write
+its product from the L0 present, skipping its day coverage check; on any other step it is an error.
+
+```shell
+# One step, one date:
+libera-utils manual-processing --applicable-dates 2026-11-23 --start-steps l1b-cam --campaign l1b-cam-november
+# A step and everything downstream of it over a date range, pinning an L2 step's algorithm version:
+libera-utils manual-processing --start-date 2026-11-22 --end-date 2026-11-23 --start-steps l1b-cam \
+    --process-downstream --run-config '{"l2-unf-rad-cam": {"algorithm_version": "==1.2.0"}}' --verify
+# Pins from a file, here pinning the version of an input:
+#   pins.json: {"l2-toa-flux-cam": {"input_version_specs": {"UNF-RAD-CAM": "==1.2.0"}}}
+libera-utils manual-processing --applicable-dates 2026-11-22 --start-steps l2-toa-flux-cam --run-config pins.json
+```
+
+`--status <request id>` looks up a request sent earlier with `manual-processing` or `step-function-trigger`, by the
+request id the command printed (`step-function-trigger --status` makes the same lookup): whether the SDC accepted it
+(and its runs) or rejected it (and why), any run that failed, and the products its runs have archived so far. It looks once, or waits up to `--wait-time` for what is
+still missing. It reads with an SDC developer's own login, or through the `LiberaUtils` role for an L2 developer.
+
+```shell
+# Look once:
+libera-utils manual-processing --status 01KB8Z5W7Q2R3S4T5V6W7X8Y9Z
+# Wait up to an hour for the products still missing:
+libera-utils manual-processing --status 01KB8Z5W7Q2R3S4T5V6W7X8Y9Z --wait-time 3600
+```
+
+### Sub-Command `step-function-trigger`
+
+Sends the same request as `manual-processing` with fewer options: one step owned by your L2 team, one date, without
+its downstream steps, from an L2 developer login only. SDC developers use `manual-processing`. With
+`--status <request id>`, it looks up a request sent earlier instead, the same lookup as `manual-processing --status`.
+
+```text
+usage: libera-utils step-function-trigger [-h] [--status REQUEST_ID] [--verify] [--wait-time WAIT_TIME]
+                                          [--profile PROFILE]
+                                          [algorithm_name] [applicable_day]
+
+positional arguments:
+  algorithm_name        ID of the L2 team algorithm (processing step) you want to run; required to send a request.
+  applicable_day        Day of data you want to run; required to send a request. Format: YYYY-MM-DD
+
+options:
+  -h, --help            show this help message and exit
+  --status REQUEST_ID   Look up a request sent earlier instead of sending one. Takes only --wait-time and --profile.
+  --verify              Wait for the SDC's answer, then for the products the run archives.
+  --wait-time WAIT_TIME
+                        Maximum time in seconds to wait. Default is 120 with --verify, 0 (look once) with --status.
+  --profile PROFILE     AWS profile name of your own (SSO) login.
+```
+
+```shell
+libera-utils step-function-trigger l2-cf-cam 2026-11-22 --verify
+libera-utils step-function-trigger --status 01KB8Z5W7Q2R3S4T5V6W7X8Y9Z
 ```
 
 ### Sub-Command `l1a-processing`

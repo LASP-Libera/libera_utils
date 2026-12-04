@@ -1,440 +1,919 @@
-"""Tests for the manual_processing module (manual processing via the SDC event bus)."""
+"""Tests for the manual_processing module (manual processing requests via the SDC event bus)."""
 
 import argparse
 import json
-import re
-from datetime import datetime
-from unittest.mock import patch
+import time
+from datetime import date, datetime
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from ulid import ULID
 
 from libera_utils.aws import manual_processing as mp
-from libera_utils.constants import ProcessingStepIdentifier
+from libera_utils.constants import DataProductIdentifier, ProcessingStepIdentifier
+
+REQUESTER = "someone@lasp.colorado.edu"
+ADMIN_LOGIN = (
+    f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_AWSAdministratorAccess_b26fd0fad449c29d/{REQUESTER}"
+)
+CI_LOGIN = "arn:aws:sts::123456789012:assumed-role/GitHubActions-LiberaSDC-dev/GitHubActions"
+L2_LOGIN = (
+    f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Proj-libera-sdc-dev-L2-devs_a55a4bbadf03ced1/{REQUESTER}"
+)
+L2_TEST_LOGIN = f"arn:aws:sts::123456789012:assumed-role/LiberaL2TestBaseRole/{REQUESTER}"
 
 
-def _detail_from_capture(captured: dict) -> tuple[dict, dict]:
-    """Pull the single emitted entry and its parsed Detail payload out of a capturing-session capture dict."""
-    entries = captured["entries"]
-    assert len(entries) == 1
-    entry = entries[0]
-    assert entry["Source"] == "manual-processing"
-    assert entry["DetailType"] == "ManualProcessingEventDetail"
-    return entry, json.loads(entry["Detail"])
+@pytest.fixture
+def login():
+    """Return a function that makes the caller's own login the given caller identity ARN, and returns its session."""
+    with patch("libera_utils.aws.manual_processing.boto3.Session") as mock_session_class:
+
+        def _login(identity_arn: str):
+            base_session = mock_session_class.return_value
+            base_session.client.return_value.get_caller_identity.return_value = {"Arn": identity_arn}
+            return base_session
+
+        yield _login
 
 
-def _ulid(year=2026, month=6, day=1) -> ULID:
-    """Build a deterministic ULID from a fixed datetime for tests."""
-    return ULID.from_datetime(datetime(year, month, day))
+@pytest.fixture
+def write_request_log(mock_s3_context_with_profile, monkeypatch):
+    """Create the request log group and return a function that appends an entry to a request's stream.
 
+    Verification polls without sleeping, so a test that waits only waits ``wait_time``.
+    """
+    monkeypatch.setattr(mp, "VERIFY_POLL_INTERVAL_SECONDS", 0)
+    logs = boto3.Session(profile_name="test-profile").client("logs")
+    logs.create_log_group(logGroupName=mp.REQUEST_LOG_GROUP_NAME)
 
-class TestStepFunctionTrigger:
-    """Tests for the single-node ``step-function-trigger`` path."""
-
-    def test_emits_single_node_default_dag_event(self, make_sdc_event_bus, make_event_capturing_session):
-        """step_function_trigger emits a ManualProcessing event for one node using the default DAG, no downstream."""
-        session, captured = make_event_capturing_session()
-
-        job_ids = mp.step_function_trigger("l1b-rad", "2030-01-01", boto_session=session, verify=False)
-
-        entry, detail = _detail_from_capture(captured)
-        assert entry["EventBusName"] == make_sdc_event_bus
-        assert detail["applicable_dates"] == ["2030-01-01"]
-        assert detail["start_processing_step_ids"] == ["l1b-rad"]
-        assert detail["process_downstream"] is False
-        assert detail["dag"] is None
-        # verify=False so no job ids are minted or sent.
-        assert detail["job_ids"] is None
-        assert job_ids == []
-
-    def test_accepts_enum_and_datetime(self, make_sdc_event_bus, make_event_capturing_session):
-        """The step and date can be passed as enum/datetime; the date is normalized to YYYY-MM-DD."""
-        session, captured = make_event_capturing_session()
-        mp.step_function_trigger(
-            ProcessingStepIdentifier.l1b_cam,
-            datetime.fromisoformat("2030-01-01T12:00:00"),
-            boto_session=session,
-            verify=False,
+    def _write(request_id: str, entry: dict) -> None:
+        streams = logs.describe_log_streams(logGroupName=mp.REQUEST_LOG_GROUP_NAME, logStreamNamePrefix=request_id)
+        if not streams["logStreams"]:
+            logs.create_log_stream(logGroupName=mp.REQUEST_LOG_GROUP_NAME, logStreamName=request_id)
+        logs.put_log_events(
+            logGroupName=mp.REQUEST_LOG_GROUP_NAME,
+            logStreamName=request_id,
+            logEvents=[{"timestamp": int(datetime.now().timestamp() * 1000), "message": json.dumps(entry)}],
         )
-        _, detail = _detail_from_capture(captured)
-        assert detail["start_processing_step_ids"] == ["l1b-cam"]
-        assert detail["applicable_dates"] == ["2030-01-01"]
 
-    @patch("libera_utils.aws.manual_processing._verify_start_nodes_running")
-    @patch("libera_utils.aws.manual_processing._verify_jobs_created")
-    def test_verify_checks_job_created_and_start_node_running(
-        self, mock_verify_created, mock_verify_running, make_sdc_event_bus, make_event_capturing_session
-    ):
-        """With verify=True, step-function-trigger confirms job creation AND its start node reaches RUNNING."""
-        session, _ = make_event_capturing_session()
-        job_ids = mp.step_function_trigger("l1b-rad", "2030-01-01", boto_session=session, verify=True)
-
-        mock_verify_created.assert_called_once()
-        mock_verify_running.assert_called_once()
-        assert mock_verify_running.call_args.args[0] == job_ids
-        assert mock_verify_running.call_args.args[1] == [ProcessingStepIdentifier.l1b_rad]
+    return _write
 
 
-class TestStartManualProcessing:
-    """Tests for the general ``manual-processing`` helper."""
-
-    def test_emits_custom_dag_event(self, make_sdc_event_bus, make_event_capturing_session):
-        """A custom DAG, including optional products, round-trips into the event Detail with process_downstream
-        defaulting to True."""
-        session, captured = make_event_capturing_session()
-        dag = {
-            "nodes": {
-                "l1b-rad": {
-                    "description": "L1B radiometer processing (manual test)",
-                    "algorithm-version": None,
-                    "output-products": ["RAD-4CH", {"id": "CAM", "optional": True}],
-                    "input-products": [{"id": "RAD-SAMPLE-DECODED", "version": None, "optional": True}],
-                    "upstream-nodes": [],
-                }
+@pytest.fixture
+def archive_product(mock_s3_context_with_profile):
+    """Create a File Metadata table with its product search index, and return a function that records an archived
+    file of a product on a day, made by a run (its base record and its partition record)."""
+    session = boto3.Session(profile_name="test-profile")
+    client = session.client("dynamodb")
+    table_name = "SDC-DynamoDbMetadataFileMetadataTableTest"
+    client.create_table(
+        TableName=table_name,
+        KeySchema=[{"AttributeName": "PK", "KeyType": "HASH"}, {"AttributeName": "SK", "KeyType": "RANGE"}],
+        AttributeDefinitions=[
+            {"AttributeName": "PK", "AttributeType": "S"},
+            {"AttributeName": "SK", "AttributeType": "S"},
+            {"AttributeName": "product-id", "AttributeType": "S"},
+        ],
+        GlobalSecondaryIndexes=[
+            {
+                "IndexName": mp.PRODUCT_SEARCH_INDEX_NAME,
+                "KeySchema": [
+                    {"AttributeName": "product-id", "KeyType": "HASH"},
+                    {"AttributeName": "SK", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
             }
+        ],
+        BillingMode="PAY_PER_REQUEST",
+    )
+    table = session.resource("dynamodb").Table(table_name)
+
+    def _archive(product: str, day: str, run_id: str, filename: str) -> None:
+        table.put_item(Item={"PK": filename, "SK": "#", "product-id": product, "job-id": run_id})
+        table.put_item(Item={"PK": filename, "SK": f"PARTITION#{day}", "product-id": product})
+
+    return _archive
+
+
+class TestBuildRequestDetail:
+    """The event detail the SDC's manual request sensor reads."""
+
+    def test_one_node_one_date(self):
+        request_id = ULID()
+        detail = mp.build_request_detail(
+            ["2026-11-23"],
+            ["l1b-cam"],
+            requester=REQUESTER,
+            campaign_id="l1b-cam-november-reprocess",
+            request_id=request_id,
+        )
+        assert detail == {
+            "request_id": str(request_id),
+            "requester": REQUESTER,
+            "campaign_id": "l1b-cam-november-reprocess",
+            "applicable_dates": ["2026-11-23"],
+            "start_processing_step_ids": ["l1b-cam"],
+            "process_downstream": False,
+            "run_config": None,
         }
 
-        mp.start_manual_processing(
-            ["2026-06-01", "2026-06-02"], boto_session=session, custom_dag_config=dag, verify=False
+    def test_dates_and_steps_are_normalized(self):
+        detail = mp.build_request_detail(
+            [date(2026, 11, 1), datetime(2026, 11, 5, 12), "2026-11-12"],
+            [ProcessingStepIdentifier.l1b_rad, "l1b-cam"],
+            requester=REQUESTER,
         )
+        assert detail["applicable_dates"] == ["2026-11-01", "2026-11-05", "2026-11-12"]
+        assert detail["start_processing_step_ids"] == ["l1b-rad", "l1b-cam"]
 
-        _, detail = _detail_from_capture(captured)
-        assert detail["applicable_dates"] == ["2026-06-01", "2026-06-02"]
-        assert detail["start_processing_step_ids"] is None
+    def test_downstream_is_sent_when_asked(self):
+        detail = mp.build_request_detail(["2026-11-22"], ["l1b-cam"], requester=REQUESTER, process_downstream=True)
         assert detail["process_downstream"] is True
-        assert detail["dag"] == dag
 
-    def test_explicit_job_ids_are_sent(self, make_sdc_event_bus, make_event_capturing_session):
-        """Caller-supplied job ids are serialized into the event Detail."""
-        session, captured = make_event_capturing_session()
-        job_ids = [_ulid()]
-
-        returned = mp.start_manual_processing(["2026-06-01"], boto_session=session, job_ids=job_ids, verify=False)
-
-        _, detail = _detail_from_capture(captured)
-        assert detail["job_ids"] == [str(job_ids[0])]
-        assert returned == job_ids
-
-    def test_job_ids_length_mismatch_raises(self, make_sdc_event_bus, make_event_capturing_session):
-        """A job_ids list whose length does not match applicable_dates is rejected before emitting."""
-        session, captured = make_event_capturing_session()
-        with pytest.raises(ValueError, match="must equal applicable_dates length"):
-            mp.start_manual_processing(
-                ["2026-06-01", "2026-06-02"],
-                boto_session=session,
-                job_ids=[_ulid()],
-                verify=False,
-            )
-        assert "entries" not in captured
-
-    def test_verify_succeeds_when_job_present(
-        self, make_sdc_event_bus, make_coordination_table, make_event_capturing_session
-    ):
-        """With verify=True and explicit job ids seeded in the Coordination Table, the helper completes cleanly."""
-        _, seed = make_coordination_table
-        session, captured = make_event_capturing_session()
-        job_ids = [_ulid()]
-        seed(job_ids[0])
-
-        returned = mp.start_manual_processing(
-            ["2026-06-01"], boto_session=session, job_ids=job_ids, verify=True, wait_time=5
+    def test_run_config_is_sent_as_given(self):
+        run_config = mp.parse_run_config(
+            '{"l1b-rad": {"algorithm_version": "==3.1.0"},'
+            ' "l2-cf-cam": {"input_version_specs": {"RAD-4CH": "==3.1.0", "CAM": ["2.0.1"]}}}'
         )
+        detail = mp.build_request_detail(["2026-11-22"], ["l1b-rad"], requester=REQUESTER, run_config=run_config)
+        assert detail["run_config"] == {
+            "l1b-rad": {"algorithm_version": "==3.1.0"},
+            "l2-cf-cam": {"input_version_specs": {"RAD-4CH": "==3.1.0", "CAM": ["2.0.1"]}},
+        }
 
-        _, detail = _detail_from_capture(captured)
-        assert detail["job_ids"] == [str(job_ids[0])]
-        assert returned == job_ids
+    def test_force_on_a_step_that_is_not_l1a_raises(self):
+        """Only an L1A step takes force, so it is refused on any other step before anything is sent."""
+        run_config = mp.parse_run_config('{"l1b-cam": {"force": true}}')
+        with pytest.raises(ValueError, match="Only an L1A step takes force; it is set on l1b-cam"):
+            mp.build_request_detail(["2026-11-22"], ["l1b-cam"], requester=REQUESTER, run_config=run_config)
 
-    def test_verify_mints_job_ids(self, make_sdc_event_bus, make_coordination_table, make_event_capturing_session):
-        """When verifying without supplied job ids, one is minted per date and sent in the event."""
+    def test_default_campaign_id_names_the_current_time(self):
+        with patch("libera_utils.aws.manual_processing.datetime") as mock_datetime:
+            mock_datetime.now.return_value = datetime(2026, 12, 1, 14, 3, 22)
+            detail = mp.build_request_detail([date(2026, 11, 22)], ["l1b-cam"], requester=REQUESTER)
+        assert detail["campaign_id"] == "manual-requests-20261201T140322Z"
+
+    def test_each_request_gets_its_own_id(self):
+        first = mp.build_request_detail(["2026-11-22"], ["l1b-cam"], requester=REQUESTER)
+        second = mp.build_request_detail(["2026-11-22"], ["l1b-cam"], requester=REQUESTER)
+        assert first["request_id"] != second["request_id"]
+        ULID.from_str(first["request_id"])
+
+    @pytest.mark.parametrize(
+        ("dates", "steps", "match"),
+        [
+            (["2026-11-22"], [], "at least one start step"),
+            ([], ["l1b-cam"], "at least one applicable date"),
+            (["2026-11-22"], ["not-a-step"], "not-a-step"),
+            (["2026-02-30"], ["l1b-cam"], "'2026-02-30' is not a real date"),
+            (["2026-11-xx"], ["l1b-cam"], "'2026-11-xx' is not a real date"),
+        ],
+    )
+    def test_invalid_request_raises(self, dates, steps, match):
+        with pytest.raises(ValueError, match=match):
+            mp.build_request_detail(dates, steps, requester=REQUESTER)
+
+
+class TestParseRunConfig:
+    """``--run-config`` checks what it can without the DAG: ids are valid and version specs parse."""
+
+    def test_json_text(self):
+        run_config = mp.parse_run_config('{"l2-unf-rad-cam": {"algorithm_version": "==1.2.0"}}')
+        assert list(run_config) == [ProcessingStepIdentifier.l2_unf_rad_cam]
+        pins = run_config[ProcessingStepIdentifier.l2_unf_rad_cam]
+        assert pins.algorithm_version == "==1.2.0"
+        assert pins.input_version_specs == {}
+
+    def test_json_file(self, tmp_path):
+        path = tmp_path / "pins.json"
+        path.write_text(json.dumps({"l2-toa-flux-cam": {"input_version_specs": {"UNF-RAD-CAM": "==1.2.0"}}}))
+        run_config = mp.parse_run_config(str(path))
+        pins = run_config[ProcessingStepIdentifier.l2_toa_flux_cam]
+        assert pins.algorithm_version is None
+        assert pins.input_version_specs == {DataProductIdentifier.l2_unf_rad_cam: "==1.2.0"}
+
+    def test_list_of_versions(self):
+        run_config = mp.parse_run_config('{"l1b-cam": {"algorithm_version": ["2.0.1", "2.0.2"]}}')
+        assert run_config[ProcessingStepIdentifier.l1b_cam].algorithm_version == ["2.0.1", "2.0.2"]
+
+    @pytest.mark.parametrize(
+        ("run_config", "match"),
+        [
+            ('{"not-a-step": {"algorithm_version": "==1.0.0"}}', "not-a-step"),
+            ('{"l2-cf-cam": {"input_version_specs": {"NOT-A-PRODUCT": "==1.0.0"}}}', "NOT-A-PRODUCT"),
+            ('{"l2-cf-cam": {"algorithm_version": "not a spec"}}', "not a spec"),
+            ('{"l2-cf-cam": {"algorithm_version": ["1.0.0", "not.a.version"]}}', "not.a.version"),
+            ('{"l2-cf-cam": {"algorithm-version": "==1.0.0"}}', "algorithm-version"),
+            ('{"l1b-cam": {"force": "true"}}', "valid boolean"),
+            ('{"l1b-cam": {"force": 1}}', "valid boolean"),
+            ('{"l2-cf-cam": ', "EOF"),
+        ],
+    )
+    def test_invalid_run_config_raises(self, run_config, match):
+        with pytest.raises(ValueError, match=match):
+            mp.parse_run_config(run_config)
+
+
+class TestExpandDateRange:
+    def test_both_ends_are_included(self):
+        assert mp.expand_date_range("2026-11-22", "2026-11-24") == [
+            date(2026, 11, 22),
+            date(2026, 11, 23),
+            date(2026, 11, 24),
+        ]
+
+    def test_one_day(self):
+        assert mp.expand_date_range("2026-11-22", "2026-11-22") == [date(2026, 11, 22)]
+
+    def test_a_date_that_is_not_real_raises(self):
+        with pytest.raises(ValueError, match="'2026-11-31' is not a real date"):
+            mp.expand_date_range("2026-11-22", "2026-11-31")
+
+    def test_end_before_start_raises(self):
+        with pytest.raises(ValueError, match="before start date"):
+            mp.expand_date_range("2026-11-23", "2026-11-22")
+
+
+class TestLogin:
+    """The caller's own login decides whether a request is an admin's or an L2 developer's."""
+
+    @pytest.mark.parametrize("identity_arn", [ADMIN_LOGIN, CI_LOGIN])
+    def test_sdc_developer_and_ci_logins_are_admin(self, identity_arn):
+        assert mp.is_admin_login(identity_arn) is True
+
+    @pytest.mark.parametrize(
+        "identity_arn",
+        [
+            L2_LOGIN,
+            L2_TEST_LOGIN,
+            f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Proj-libera-sdc-prod-L2-devs_8a75f044c93ab43f/{REQUESTER}",
+        ],
+    )
+    def test_l2_developer_logins_are_not_admin(self, identity_arn):
+        assert mp.is_admin_login(identity_arn) is False
+
+    @pytest.mark.parametrize(
+        ("identity_arn", "match"),
+        [
+            (
+                f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_ReadOnlyAccess_0123abcd/{REQUESTER}",
+                "Your sign-in role AWSReservedSSO_ReadOnlyAccess_0123abcd is not supported yet",
+            ),
+            (
+                "arn:aws:sts::123456789012:assumed-role/L2-CloudFraction/libera-utils-cli",
+                "Your sign-in role L2-CloudFraction is not supported yet",
+            ),
+            ("arn:aws:iam::123456789012:user/someone", "is not supported yet; please sign in with AWS SSO"),
+        ],
+    )
+    def test_other_logins_are_not_supported(self, identity_arn, match):
+        with pytest.raises(ValueError, match=match):
+            mp.is_admin_login(identity_arn)
+
+    def test_login_role_is_the_role_before_the_session_name(self):
+        assert mp.login_role(ADMIN_LOGIN) == "AWSReservedSSO_AWSAdministratorAccess_b26fd0fad449c29d"
+
+
+class TestTeamForSteps:
+    """For an L2 developer, the start steps decide the team."""
+
+    def test_one_team(self):
+        steps = [ProcessingStepIdentifier.l2_cf_cam, ProcessingStepIdentifier.l2_cf_cam_camtime]
+        assert mp.team_for_steps(steps) == "L2-CloudFraction"
+
+    def test_sdc_owned_steps_raise(self):
+        with pytest.raises(ValueError, match="not allowed to run l1b-cam, l1b-rad: your team does not own them"):
+            mp.team_for_steps([ProcessingStepIdentifier.l1b_rad, ProcessingStepIdentifier.l1b_cam])
+
+    def test_a_team_step_and_an_sdc_owned_step_raise(self):
+        with pytest.raises(ValueError, match="not allowed to run l1b-cam: your team does not own them"):
+            mp.team_for_steps([ProcessingStepIdentifier.l2_cf_cam, ProcessingStepIdentifier.l1b_cam])
+
+    def test_steps_of_two_teams_raise(self):
+        with pytest.raises(ValueError, match="can run only one team's steps"):
+            mp.team_for_steps([ProcessingStepIdentifier.l2_cf_cam, ProcessingStepIdentifier.l2_unf_rad_cam])
+
+    @pytest.mark.parametrize(
+        ("team", "source"),
+        [
+            ("L2-CloudFraction", "processing-request.l2-cloudfraction"),
+            ("L2-Unfiltering", "processing-request.l2-unfiltering"),
+            (mp.ADMIN_TEAM, "processing-request.admin"),
+        ],
+    )
+    def test_source_is_the_team_lowercased(self, team, source):
+        assert mp.request_source(team) == source
+
+
+@pytest.mark.parametrize(
+    ("arn", "requester"),
+    [
+        (
+            "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_L2-devs_0123abcd/someone@lasp.colorado.edu",
+            "someone@lasp.colorado.edu",
+        ),
+        ("arn:aws:iam::123456789012:user/someone", "someone"),
+    ],
+)
+def test_requester_is_the_last_part_of_the_identity_arn(arn, requester):
+    assert mp.requester_from_identity(arn) == requester
+
+
+class TestSendRequest:
+    def test_sends_one_event_with_the_source(self, make_sdc_event_bus, make_event_capturing_session):
         session, captured = make_event_capturing_session()
-        # wait_time=0 so the (unseeded) verification poll returns immediately with a warning, not a hang/raise.
-        returned = mp.start_manual_processing(
-            ["2026-06-01", "2026-06-02"], boto_session=session, verify=True, wait_time=0
-        )
+        detail = mp.build_request_detail(["2026-11-22"], ["l2-cf-cam"], requester=REQUESTER)
 
-        _, detail = _detail_from_capture(captured)
-        assert len(detail["job_ids"]) == 2
-        assert [str(j) for j in returned] == detail["job_ids"]
+        mp.send_request(detail, source="processing-request.l2-cloudfraction", boto_session=session)
+
+        assert len(captured["entries"]) == 1
+        entry = captured["entries"][0]
+        assert entry == {
+            "Source": "processing-request.l2-cloudfraction",
+            "DetailType": "ManualProcessingEventDetail",
+            "Detail": json.dumps(detail),
+            "EventBusName": make_sdc_event_bus,
+        }
 
     def test_raises_on_failed_entry(self, make_sdc_event_bus):
-        """A failed event entry from put_events surfaces as a RuntimeError."""
         session = boto3.Session(profile_name="test-profile")
         real_client = session.client
 
         def failing_put_client(service_name, *args, **kwargs):
             client = real_client(service_name, *args, **kwargs)
             if service_name == "events":
-                client.put_events = lambda **kwargs: {"FailedEntryCount": 1, "Entries": [{"ErrorCode": "Boom"}]}
+                client.put_events = lambda **kwargs: {
+                    "FailedEntryCount": 1,
+                    "Entries": [{"ErrorCode": "AccessDeniedException", "ErrorMessage": "not authorized"}],
+                }
             return client
 
         session.client = failing_put_client
+        detail = mp.build_request_detail(["2026-11-22"], ["l1b-cam"], requester=REQUESTER)
 
-        with pytest.raises(RuntimeError, match="Failed to put ManualProcessing event"):
-            mp.start_manual_processing(["2026-06-01"], boto_session=session, verify=False)
+        with pytest.raises(
+            RuntimeError,
+            match=r"\(AccessDeniedException: not authorized\)\. If the error is AccessDeniedException, check",
+        ):
+            mp.send_request(detail, source="processing-request.admin", boto_session=session)
 
-    @patch("libera_utils.aws.manual_processing._verify_start_nodes_running")
-    @patch("libera_utils.aws.manual_processing._verify_jobs_created")
-    def test_verify_skips_start_node_running_check(
-        self, mock_verify_created, mock_verify_running, make_sdc_event_bus, make_event_capturing_session
-    ):
-        """General manual-processing verification confirms job creation but does not check node RUNNING status."""
-        session, _ = make_event_capturing_session()
-        mp.start_manual_processing(
-            ["2026-06-01"], boto_session=session, start_processing_step_ids=["l1b-rad"], verify=True
+
+class TestStartManualProcessing:
+    """``start_manual_processing`` reads the login, picks the source and session, and sends the request."""
+
+    @patch("libera_utils.aws.manual_processing.send_request")
+    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
+    def test_l2_developer_is_sent_as_the_steps_team(self, mock_team_session, mock_send, login):
+        login(L2_LOGIN)
+
+        request_id = mp.start_manual_processing(
+            ["2026-11-22", "2026-11-23"],
+            ["l2-unf-rad-cam"],
+            profile_name="l2-profile",
+            campaign_id="unf-november",
         )
 
-        mock_verify_created.assert_called_once()
-        mock_verify_running.assert_not_called()
+        mock_team_session.assert_called_once_with(profile_name="l2-profile", role_name="L2Developer/L2-Unfiltering")
+        mock_send.assert_called_once()
+        assert mock_send.call_args.kwargs == {
+            "source": "processing-request.l2-unfiltering",
+            "boto_session": mock_team_session.return_value,
+        }
+        detail = mock_send.call_args.args[0]
+        assert detail["request_id"] == str(request_id)
+        assert detail["requester"] == REQUESTER
+        assert detail["campaign_id"] == "unf-november"
+        assert detail["applicable_dates"] == ["2026-11-22", "2026-11-23"]
+        assert detail["start_processing_step_ids"] == ["l2-unf-rad-cam"]
+        assert detail["process_downstream"] is False
 
+    @pytest.mark.parametrize("steps", [["l1b-rad", "l1b-cam"], ["l2-cf-cam", "l2-unf-rad-cam"]])
+    @patch("libera_utils.aws.manual_processing.send_request")
+    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
+    def test_admin_is_sent_as_admin_with_their_own_login(self, mock_team_session, mock_send, login, steps):
+        base_session = login(ADMIN_LOGIN)
 
-class TestVerifyJobsCreated:
-    """Tests for the job-creation verification helper (used by both CLIs)."""
+        mp.start_manual_processing(["2026-11-22"], steps, profile_name="admin-profile")
 
-    def test_job_metadata_found(self, make_coordination_table):
-        """The helper confirms job creation via the #JOBMETADATA record."""
-        session = boto3.Session(profile_name="test-profile")
-        _, seed = make_coordination_table
-        job_id = _ulid()
-        seed(job_id)  # #JOBMETADATA record
-        # Should not raise.
-        mp._verify_jobs_created([job_id], boto_session=session, wait_time=5)
+        mock_team_session.assert_not_called()
+        assert mock_send.call_args.kwargs == {"source": "processing-request.admin", "boto_session": base_session}
+        assert mock_send.call_args.args[0]["start_processing_step_ids"] == steps
 
-    def test_timeout_warns_does_not_raise(self, make_coordination_table, caplog):
-        session = boto3.Session(profile_name="test-profile")
-        job_id = _ulid()
-        # Not seeded; wait_time=0 makes the poll loop exit immediately.
-        mp._verify_jobs_created([job_id], boto_session=session, wait_time=0)
-        assert any("did not appear" in record.message for record in caplog.records)
+    @patch("libera_utils.aws.manual_processing.send_request")
+    def test_ci_is_sent_as_admin(self, mock_send, login):
+        login(CI_LOGIN)
 
+        mp.start_manual_processing(["2026-11-22"], ["l1b-cam"])
 
-class TestVerifyStartNodesRunning:
-    """Tests for the start-node RUNNING verification helper (used only by step-function-trigger)."""
-
-    @pytest.mark.parametrize("status", ["RUNNING", "SUCCEEDED"])
-    def test_start_node_running_succeeds(self, make_coordination_table, status):
-        """A start node in RUNNING (or SUCCEEDED) is verified without warnings."""
-        session = boto3.Session(profile_name="test-profile")
-        _, seed = make_coordination_table
-        job_id = _ulid()
-        seed(job_id, sort_key="l1b-rad", status=status)
-        mp._verify_start_nodes_running([job_id], [ProcessingStepIdentifier.l1b_rad], boto_session=session, wait_time=5)
+        assert mock_send.call_args.kwargs["source"] == "processing-request.admin"
+        assert mock_send.call_args.args[0]["requester"] == "GitHubActions"
 
     @pytest.mark.parametrize(
-        ("status", "match"),
+        ("steps", "match"),
         [
-            ("NOTRUN", "reached final status NOTRUN.*input data products"),
-            ("FAILED", "reached final status FAILED"),
+            (["l1b-cam"], "not allowed to run l1b-cam: your team does not own them"),
+            (["l2-cf-cam", "l2-unf-rad-cam"], "can run only one team's steps"),
+            ([], "at least one start step"),
         ],
     )
-    def test_start_node_final_non_running_warns(self, make_coordination_table, caplog, status, match):
-        """A start node that reaches NOTRUN/FAILED is warned about (not raised); NOTRUN mentions missing inputs."""
-        session = boto3.Session(profile_name="test-profile")
-        _, seed = make_coordination_table
-        job_id = _ulid()
-        seed(job_id, sort_key="l1b-rad", status=status)
-        mp._verify_start_nodes_running([job_id], [ProcessingStepIdentifier.l1b_rad], boto_session=session, wait_time=5)
-        assert any(re.search(match, record.message) for record in caplog.records)
+    @patch("libera_utils.aws.manual_processing.send_request")
+    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
+    def test_l2_developer_invalid_steps_send_nothing(self, mock_team_session, mock_send, login, steps, match):
+        login(L2_LOGIN)
 
-    def test_start_node_stuck_pending_warns(self, make_coordination_table, caplog):
-        """A start node still PENDING at timeout is warned about, not raised."""
-        session = boto3.Session(profile_name="test-profile")
-        _, seed = make_coordination_table
-        job_id = _ulid()
-        seed(job_id, sort_key="l1b-rad", status="PENDING")
-        mp._verify_start_nodes_running([job_id], [ProcessingStepIdentifier.l1b_rad], boto_session=session, wait_time=0)
-        assert any("did not reach RUNNING" in record.message for record in caplog.records)
+        with pytest.raises(ValueError, match=match):
+            mp.start_manual_processing(["2026-11-22"], steps)
+
+        mock_team_session.assert_not_called()
+        mock_send.assert_not_called()
+
+    @patch("libera_utils.aws.manual_processing.send_request")
+    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
+    def test_l2_developer_not_on_the_team_sends_nothing(self, mock_team_session, mock_send, login):
+        login(L2_LOGIN)
+        mock_team_session.side_effect = ValueError("Could not assume role L2Developer/L2-CloudFraction")
+
+        with pytest.raises(
+            ValueError,
+            match="not allowed to run l2-cf-cam: they belong to L2-CloudFraction.*member of L2-CloudFraction",
+        ):
+            mp.start_manual_processing(["2026-11-22"], ["l2-cf-cam"])
+
+        mock_send.assert_not_called()
+
+    @patch("libera_utils.aws.manual_processing.send_request")
+    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
+    def test_unsupported_login_sends_nothing(self, mock_team_session, mock_send, login):
+        login(f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_ReadOnlyAccess_0123abcd/{REQUESTER}")
+
+        with pytest.raises(ValueError, match="not supported yet"):
+            mp.start_manual_processing(["2026-11-22"], ["l1b-cam"])
+
+        mock_team_session.assert_not_called()
+        mock_send.assert_not_called()
+
+    @patch("libera_utils.aws.manual_processing.verify_request")
+    @patch("libera_utils.aws.manual_processing.send_request")
+    def test_verify_reads_the_answer_to_this_request(self, mock_send, mock_verify, login):
+        base_session = login(ADMIN_LOGIN)
+
+        request_id = mp.start_manual_processing(["2026-11-22"], ["l1b-cam"], verify=True, wait_time=7)
+
+        mock_verify.assert_called_once_with(str(request_id), boto_session=base_session, wait_time=7)
+
+    @patch("libera_utils.aws.manual_processing.verify_request")
+    @patch("libera_utils.aws.manual_processing.send_request")
+    def test_no_verify_reads_nothing(self, mock_send, mock_verify, login):
+        login(ADMIN_LOGIN)
+
+        mp.start_manual_processing(["2026-11-22"], ["l1b-cam"])
+
+        mock_verify.assert_not_called()
 
 
-class TestValidateDagConfig:
-    """Tests for the basic custom DAG validation."""
+class TestStepFunctionTrigger:
+    """``step-function-trigger`` sends the same request with fewer options, for L2 developers only."""
 
-    def _valid_node(self):
-        return {
-            "description": "test",
-            "algorithm-version": None,
-            "output-products": ["RAD-4CH"],
-            "input-products": [{"id": "RAD-SAMPLE-DECODED", "version": None}],
-            "upstream-nodes": [],
+    @patch("libera_utils.aws.manual_processing.send_request")
+    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
+    def test_one_team_step_one_date_without_downstream(self, mock_team_session, mock_send, login):
+        login(L2_TEST_LOGIN)
+
+        mp.step_function_trigger("l2-cf-cam", "2030-01-01", profile_name="l2-profile")
+
+        mock_team_session.assert_called_once_with(profile_name="l2-profile", role_name="L2Developer/L2-CloudFraction")
+        detail = mock_send.call_args.args[0]
+        assert mock_send.call_args.kwargs["source"] == "processing-request.l2-cloudfraction"
+        assert detail["applicable_dates"] == ["2030-01-01"]
+        assert detail["start_processing_step_ids"] == ["l2-cf-cam"]
+        assert detail["process_downstream"] is False
+        assert detail["run_config"] is None
+
+    @patch("libera_utils.aws.manual_processing.send_request")
+    def test_admin_login_is_refused(self, mock_send, login):
+        login(ADMIN_LOGIN)
+
+        with pytest.raises(ValueError, match="not allowed to run admin operations with step-function-trigger"):
+            mp.step_function_trigger("l2-cf-cam", "2030-01-01")
+
+        mock_send.assert_not_called()
+
+    @patch("libera_utils.aws.manual_processing.send_request")
+    def test_sdc_owned_step_is_refused(self, mock_send, login):
+        login(L2_LOGIN)
+
+        with pytest.raises(ValueError, match="not allowed to run l1b-rad: your team does not own them"):
+            mp.step_function_trigger("l1b-rad", "2030-01-01")
+
+        mock_send.assert_not_called()
+
+
+ACCEPTED_SPICE_JPSS = {"status": "accepted", "dates": ["2026-11-22"], "nodes": ["spice-jpss"], "edges": []}
+RUNS_SPICE_JPSS = {
+    "status": "runs",
+    "ui": "https://dagster.example/runs",
+    "runs": [{"date": "2026-11-22", "run_id": "run-1", "ui": "https://dagster.example/runs/run-1"}],
+}
+
+
+class TestVerifyRequest:
+    """``--verify`` reads the SDC's answer from the request log, then the runs' archived products."""
+
+    def test_accepted_request_with_its_products_archived(self, write_request_log, archive_product):
+        request_id = str(ULID())
+        write_request_log(request_id, ACCEPTED_SPICE_JPSS)
+        write_request_log(request_id, RUNS_SPICE_JPSS)
+        archive_product("JPSS-CK", "2026-11-22", "run-1", "ck.bsp")
+        archive_product("JPSS-SPK", "2026-11-22", "run-1", "spk.bsp")
+
+        result = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
+
+        assert result == {
+            "entries": [ACCEPTED_SPICE_JPSS, RUNS_SPICE_JPSS],
+            "archived": {"2026-11-22": {"JPSS-CK": "ck.bsp", "JPSS-SPK": "spk.bsp"}},
+            "missing": {},
+            "failed": [],
         }
 
-    def test_valid(self):
-        mp._validate_dag_config({"nodes": {"l1b-rad": self._valid_node()}})
+    def test_products_not_archived_yet_are_missing(self, write_request_log, archive_product, caplog):
+        request_id = str(ULID())
+        write_request_log(request_id, ACCEPTED_SPICE_JPSS)
+        write_request_log(request_id, RUNS_SPICE_JPSS)
+        archive_product("JPSS-CK", "2026-11-22", "run-1", "ck.bsp")
 
-    @pytest.mark.parametrize(
-        ("mutator", "match"),
-        [
-            (lambda d: d.pop("nodes"), "top-level 'nodes' key"),
-            (lambda d: d["nodes"].clear(), "non-empty mapping"),
-        ],
-    )
-    def test_structure_errors(self, mutator, match):
-        dag = {"nodes": {"l1b-rad": self._valid_node()}}
-        mutator(dag)
-        with pytest.raises(ValueError, match=match):
-            mp._validate_dag_config(dag)
+        result = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
 
-    def test_invalid_node_id(self):
-        with pytest.raises(ValueError, match="Invalid processing step id"):
-            mp._validate_dag_config({"nodes": {"not-a-step": self._valid_node()}})
+        assert result["archived"] == {"2026-11-22": {"JPSS-CK": "ck.bsp"}}
+        assert result["missing"] == {"2026-11-22": ["JPSS-SPK"]}
+        assert any("not archived yet: 2026-11-22: JPSS-SPK" in record.message for record in caplog.records)
 
-    def test_snake_case_key_rejected(self):
-        node = self._valid_node()
-        node["output_products"] = node.pop("output-products")
-        with pytest.raises(ValueError, match="unexpected key"):
-            mp._validate_dag_config({"nodes": {"l1b-rad": node}})
+    def test_a_file_another_run_archived_does_not_count(self, write_request_log, archive_product):
+        request_id = str(ULID())
+        write_request_log(request_id, ACCEPTED_SPICE_JPSS)
+        write_request_log(request_id, RUNS_SPICE_JPSS)
+        archive_product("JPSS-CK", "2026-11-22", "an-older-run", "old-ck.bsp")
+        archive_product("JPSS-SPK", "2026-11-22", "run-1", "spk.bsp")
 
-    def test_invalid_product_id(self):
-        node = self._valid_node()
-        node["output-products"] = ["NOT-A-PRODUCT"]
-        with pytest.raises(ValueError, match="Invalid data product id"):
-            mp._validate_dag_config({"nodes": {"l1b-rad": node}})
+        result = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
 
-    def test_optional_input_and_output_accepted(self):
-        node = self._valid_node()
-        node["input-products"] = [{"id": "RAD-SAMPLE-DECODED", "version": None, "optional": True}]
-        node["output-products"] = ["RAD-4CH", {"id": "CAM", "optional": True}]
-        mp._validate_dag_config({"nodes": {"l1b-rad": node}})
+        assert result["archived"] == {"2026-11-22": {"JPSS-SPK": "spk.bsp"}}
+        assert result["missing"] == {"2026-11-22": ["JPSS-CK"]}
 
-    @pytest.mark.parametrize(
-        ("output_products", "match"),
-        [
-            ([{"optional": True}], "'id' key"),
-            ([{"id": "NOT-A-PRODUCT", "optional": True}], "Invalid data product id"),
-        ],
-    )
-    def test_invalid_output_mapping(self, output_products, match):
-        node = self._valid_node()
-        node["output-products"] = output_products
-        with pytest.raises(ValueError, match=match):
-            mp._validate_dag_config({"nodes": {"l1b-rad": node}})
+    def test_failed_run_raises(self, write_request_log, archive_product):
+        request_id = str(ULID())
+        write_request_log(request_id, ACCEPTED_SPICE_JPSS)
+        write_request_log(request_id, RUNS_SPICE_JPSS)
+        write_request_log(
+            request_id, {"status": "failed", "date": "2026-11-22", "run_id": "run-1", "reason": "BatchJob failed"}
+        )
 
-    def test_dangling_upstream(self):
-        node = self._valid_node()
-        node["upstream-nodes"] = ["l1b-cam"]
-        with pytest.raises(ValueError, match="not a key in the DAG nodes"):
-            mp._validate_dag_config({"nodes": {"l1b-rad": node}})
+        with pytest.raises(ValueError, match="the run for 2026-11-22 failed: BatchJob failed"):
+            mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
+
+    def test_a_run_failing_during_the_wait_stops_it(self, write_request_log, archive_product, monkeypatch):
+        """The SDC writes a run's failure after its runs entry; the wait sees it and stops, without waiting out
+        ``wait_time`` for products the run will never archive."""
+        request_id = str(ULID())
+        write_request_log(request_id, ACCEPTED_SPICE_JPSS)
+        write_request_log(request_id, RUNS_SPICE_JPSS)
+        failure = {"status": "failed", "date": "2026-11-22", "run_id": "run-1", "reason": "BatchJob failed"}
+        sleeps = []
+
+        def sleep(seconds):
+            if not sleeps:
+                write_request_log(request_id, failure)
+            sleeps.append(seconds)
+
+        monkeypatch.setattr(mp, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep))
+
+        with pytest.raises(ValueError, match="the run for 2026-11-22 failed: BatchJob failed"):
+            mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=3600)
+        assert len(sleeps) == 1
+
+    def test_a_request_log_error_other_than_not_found_is_raised(self):
+        """Only a stream that doesn't exist yet reads as no answer; any other error, such as access denied, is
+        raised rather than reported as no answer."""
+        session = MagicMock()
+        session.client.return_value.get_log_events.side_effect = ClientError(
+            {"Error": {"Code": "AccessDeniedException", "Message": "not authorized"}}, "GetLogEvents"
+        )
+
+        with pytest.raises(ClientError, match="AccessDeniedException"):
+            mp.verify_request(str(ULID()), boto_session=session, wait_time=0)
+
+    def test_products_not_checked_when_asked(self, write_request_log):
+        request_id = str(ULID())
+        write_request_log(request_id, ACCEPTED_SPICE_JPSS)
+        write_request_log(request_id, RUNS_SPICE_JPSS)
+
+        result = mp.verify_request(
+            request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0, check_products=False
+        )
+
+        assert result == {
+            "entries": [ACCEPTED_SPICE_JPSS, RUNS_SPICE_JPSS],
+            "archived": {},
+            "missing": {},
+            "failed": [],
+        }
+
+    def test_rejected_request_raises_with_its_reason(self, write_request_log):
+        request_id = str(ULID())
+        write_request_log(request_id, {"status": "rejected", "reason": "a request needs a campaign_id"})
+
+        with pytest.raises(ValueError, match="rejected request .*: a request needs a campaign_id"):
+            mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
+
+    def test_no_answer_yet_warns(self, write_request_log, caplog):
+        request_id = str(ULID())
+
+        result = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
+
+        assert result == {"entries": [], "archived": {}, "missing": {}, "failed": []}
+        assert any("No answer to request" in record.message for record in caplog.records)
+
+    def test_accepted_without_runs_yet_warns(self, write_request_log, caplog):
+        request_id = str(ULID())
+        write_request_log(request_id, ACCEPTED_SPICE_JPSS)
+
+        result = mp.verify_request(request_id, boto_session=boto3.Session(profile_name="test-profile"), wait_time=0)
+
+        assert result == {"entries": [ACCEPTED_SPICE_JPSS], "archived": {}, "missing": {}, "failed": []}
+        assert any("runs had not started" in record.message for record in caplog.records)
 
 
-@patch("libera_utils.aws.manual_processing.step_function_trigger")
-@patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-def test_step_function_trigger_cli_handler(mock_get_session, mock_trigger):
-    """The CLI handler builds a session from the profile and delegates to step_function_trigger."""
-    args = argparse.Namespace(
-        func=mp.step_function_trigger_cli_handler,
-        algorithm_name="l1b-rad",
-        applicable_day="2030-01-01",
-        wait_time=60,
-        verify=True,
-        profile="test-profile",
-    )
+def test_only_daily_products_are_checked():
+    daily, others = mp._products_to_check(["spice-jpss", "aux-adm-cam"])
 
-    mp.step_function_trigger_cli_handler(args)
+    assert daily == [DataProductIdentifier.spice_jpss_ck, DataProductIdentifier.spice_jpss_spk]
+    assert others == ProcessingStepIdentifier.aux_adm_cam.products
 
-    mock_get_session.assert_called_once_with(profile_name="test-profile")
-    mock_trigger.assert_called_once_with(
-        "l1b-rad",
-        "2030-01-01",
-        boto_session=mock_get_session.return_value,
-        verify=True,
-        wait_time=60,
-    )
+
+class TestRequestStatus:
+    """``manual-processing --status`` looks a request up later, reading as the sign-in allows."""
+
+    @patch("libera_utils.aws.manual_processing.verify_request")
+    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
+    def test_admin_reads_with_their_own_sign_in(self, mock_team_session, mock_verify, login):
+        base_session = login(ADMIN_LOGIN)
+        request_id = str(ULID())
+
+        mp.request_status(request_id, profile_name="admin-profile", wait_time=5)
+
+        mock_team_session.assert_not_called()
+        mock_verify.assert_called_once_with(request_id, boto_session=base_session, wait_time=5)
+
+    @patch("libera_utils.aws.manual_processing.verify_request")
+    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
+    def test_l2_developer_reads_through_the_libera_utils_role(self, mock_team_session, mock_verify, login):
+        login(L2_LOGIN)
+        request_id = str(ULID())
+
+        mp.request_status(request_id, profile_name="l2-profile")
+
+        mock_team_session.assert_called_once_with(profile_name="l2-profile")
+        mock_verify.assert_called_once_with(request_id, boto_session=mock_team_session.return_value, wait_time=0)
+
+    @patch("libera_utils.aws.manual_processing.verify_request")
+    def test_an_id_that_is_not_a_request_id_raises(self, mock_verify, login):
+        login(ADMIN_LOGIN)
+
+        with pytest.raises(ValueError, match="ULID"):
+            mp.request_status("not-a-request-id")
+
+        mock_verify.assert_not_called()
+
+
+def _manual_processing_args(**changes) -> argparse.Namespace:
+    """Build a manual-processing Namespace with one date and one start step, changed by ``changes``."""
+    args = {
+        "func": mp.manual_processing_cli_handler,
+        "status": None,
+        "applicable_dates": ["2026-11-23"],
+        "start_date": None,
+        "end_date": None,
+        "start_steps": ["l1b-cam"],
+        "process_downstream": False,
+        "run_config": None,
+        "campaign": None,
+        "yes": False,
+        "verify": False,
+        "wait_time": mp.DEFAULT_VERIFY_WAIT_SECONDS,
+        "profile": None,
+    }
+    args.update(changes)
+    return argparse.Namespace(**args)
 
 
 @patch("libera_utils.aws.manual_processing.start_manual_processing")
-@patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-def test_manual_processing_cli_handler(mock_get_session, mock_start, tmp_path):
-    """The CLI handler reads the DAG file, parses start steps, and delegates to start_manual_processing."""
-    dag = {
-        "nodes": {
-            "l1b-rad": {
-                "description": "x",
-                "output-products": ["RAD-4CH"],
-                "input-products": [{"id": "RAD-SAMPLE-DECODED"}],
-                "upstream-nodes": [],
-            }
-        }
-    }
-    dag_file = tmp_path / "dag.json"
-    dag_file.write_text(json.dumps(dag))
-
-    args = argparse.Namespace(
-        func=mp.manual_processing_cli_handler,
-        applicable_dates=["2026-06-01", "2026-06-02"],
-        dag_config=str(dag_file),
-        start_steps=["l1b-rad"],
-        process_downstream=False,
-        wait_time=60,
+def test_manual_processing_cli_handler_passes_every_option(mock_start):
+    args = _manual_processing_args(
+        start_steps=["l1b-rad", "l1b-cam"],
+        process_downstream=True,
+        run_config='{"l1b-cam": {"algorithm_version": "==2.0.1"}}',
+        campaign="l1b-november",
         verify=True,
-        profile=None,
+        wait_time=30,
+        profile="test-profile",
     )
 
     mp.manual_processing_cli_handler(args)
 
-    mock_get_session.assert_called_once_with(profile_name=None)
     mock_start.assert_called_once_with(
-        ["2026-06-01", "2026-06-02"],
-        boto_session=mock_get_session.return_value,
-        custom_dag_config=dag,
-        start_processing_step_ids=[ProcessingStepIdentifier.l1b_rad],
-        process_downstream=False,
-        verify=True,
-        wait_time=60,
-    )
-
-
-def _manual_processing_args(applicable_dates):
-    """Build a manual-processing Namespace with the given dates and otherwise-default options."""
-    return argparse.Namespace(
-        func=mp.manual_processing_cli_handler,
-        applicable_dates=applicable_dates,
-        dag_config=None,
-        start_steps=None,
+        [date(2026, 11, 23)],
+        ["l1b-rad", "l1b-cam"],
+        profile_name="test-profile",
         process_downstream=True,
-        wait_time=60,
-        verify=False,
-        profile=None,
+        run_config=mp.parse_run_config('{"l1b-cam": {"algorithm_version": "==2.0.1"}}'),
+        campaign_id="l1b-november",
+        verify=True,
+        wait_time=30,
     )
 
 
-@pytest.mark.parametrize("confirmation", ["yes", "Y"])
+@patch("libera_utils.aws.manual_processing.start_manual_processing")
+def test_manual_processing_cli_handler_waits_the_default_without_wait_time(mock_start):
+    mp.manual_processing_cli_handler(_manual_processing_args(verify=True, wait_time=None))
+
+    assert mock_start.call_args.kwargs["wait_time"] == mp.DEFAULT_VERIFY_WAIT_SECONDS
+
+
+@pytest.mark.parametrize(("wait_time", "expected"), [(None, 0), (600, 600)])
+@patch("libera_utils.aws.manual_processing.start_manual_processing")
+@patch("libera_utils.aws.manual_processing.request_status")
+def test_manual_processing_cli_handler_status_looks_up_the_request(mock_status, mock_start, wait_time, expected):
+    request_id = str(ULID())
+    args = _manual_processing_args(
+        status=request_id, applicable_dates=None, start_steps=None, wait_time=wait_time, profile="test-profile"
+    )
+
+    mp.manual_processing_cli_handler(args)
+
+    mock_status.assert_called_once_with(request_id, profile_name="test-profile", wait_time=expected)
+    mock_start.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"start_steps": ["l1b-cam"]}, {"applicable_dates": ["2026-11-23"]}, {"verify": True}, {"campaign": "c"}],
+)
+@patch("libera_utils.aws.manual_processing.start_manual_processing")
+@patch("libera_utils.aws.manual_processing.request_status")
+def test_manual_processing_cli_handler_status_takes_no_request_options(mock_status, mock_start, changes):
+    args = _manual_processing_args(status=str(ULID()), applicable_dates=None, start_steps=None)
+    for name, value in changes.items():
+        setattr(args, name, value)
+
+    with pytest.raises(ValueError, match="--status looks up a request and takes only --wait-time and --profile"):
+        mp.manual_processing_cli_handler(args)
+
+    mock_status.assert_not_called()
+    mock_start.assert_not_called()
+
+
+@patch("libera_utils.aws.manual_processing.start_manual_processing")
+def test_manual_processing_cli_handler_expands_a_date_range(mock_start):
+    args = _manual_processing_args(applicable_dates=None, start_date="2026-11-22", end_date="2026-11-23")
+
+    mp.manual_processing_cli_handler(args)
+
+    assert mock_start.call_args.args[0] == [date(2026, 11, 22), date(2026, 11, 23)]
+
+
+@pytest.mark.parametrize(
+    ("changes", "match"),
+    [
+        ({"applicable_dates": None, "start_date": "2026-11-22"}, "both --start-date and --end-date"),
+        ({"applicable_dates": None, "end_date": "2026-11-22"}, "both --start-date and --end-date"),
+        ({"end_date": "2026-11-24"}, "Only one of --applicable-dates or --start-date/--end-date"),
+        (
+            {"start_date": "2026-11-22", "end_date": "2026-11-24"},
+            "Only one of --applicable-dates or --start-date/--end-date",
+        ),
+        ({"run_config": '{"l1b-cam": {"algorithm_version": "bad spec"}}'}, "bad spec"),
+        ({"start_steps": None}, "--start-steps is required to send a request"),
+    ],
+)
+@patch("libera_utils.aws.manual_processing.start_manual_processing")
+def test_manual_processing_cli_handler_invalid_options_send_nothing(mock_start, changes, match):
+    with pytest.raises(ValueError, match=match):
+        mp.manual_processing_cli_handler(_manual_processing_args(**changes))
+    mock_start.assert_not_called()
+
+
+@pytest.mark.parametrize("answer", ["y", "Yes"])
 @patch("builtins.input")
 @patch("libera_utils.aws.manual_processing.start_manual_processing")
-@patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-def test_manual_processing_cli_handler_many_dates_confirmed(mock_get_session, mock_start, mock_input, confirmation):
-    """More than 3 applicable dates prompts for confirmation and proceeds when the user confirms."""
-    mock_input.return_value = confirmation
-    dates = ["2026-06-01", "2026-06-02", "2026-06-03", "2026-06-04"]
+def test_manual_processing_cli_handler_many_dates_are_sent_only_when_the_user_says_yes(mock_start, mock_input, answer):
+    mock_input.return_value = answer
+    args = _manual_processing_args(applicable_dates=None, start_date="2026-11-01", end_date="2026-11-04")
 
-    mp.manual_processing_cli_handler(_manual_processing_args(dates))
+    mp.manual_processing_cli_handler(args)
 
     mock_input.assert_called_once()
     mock_start.assert_called_once()
-    assert mock_start.call_args.args[0] == dates
 
 
-@patch("builtins.input", return_value="no")
+@pytest.mark.parametrize("answer", ["n", "No", "", "nope"])
+@patch("builtins.input")
 @patch("libera_utils.aws.manual_processing.start_manual_processing")
-@patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-def test_manual_processing_cli_handler_many_dates_aborted(mock_get_session, mock_start, mock_input):
-    """More than 3 applicable dates aborts (no session, no submission) when the user does not confirm."""
-    dates = ["2026-06-01", "2026-06-02", "2026-06-03", "2026-06-04"]
+def test_manual_processing_cli_handler_many_dates_cancelled_send_nothing(mock_start, mock_input, answer):
+    mock_input.return_value = answer
+    args = _manual_processing_args(applicable_dates=["2026-11-01", "2026-11-05", "2026-11-12", "2026-11-20"])
 
-    mp.manual_processing_cli_handler(_manual_processing_args(dates))
+    mp.manual_processing_cli_handler(args)
 
     mock_input.assert_called_once()
-    mock_get_session.assert_not_called()
     mock_start.assert_not_called()
 
 
 @patch("builtins.input")
 @patch("libera_utils.aws.manual_processing.start_manual_processing")
-@patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-def test_manual_processing_cli_handler_three_dates_no_prompt(mock_get_session, mock_start, mock_input):
-    """Three or fewer applicable dates do not trigger the confirmation prompt."""
-    dates = ["2026-06-01", "2026-06-02", "2026-06-03"]
+def test_manual_processing_cli_handler_many_dates_with_yes_do_not_ask(mock_start, mock_input):
+    args = _manual_processing_args(applicable_dates=None, start_date="2026-11-01", end_date="2026-11-30", yes=True)
 
-    mp.manual_processing_cli_handler(_manual_processing_args(dates))
+    mp.manual_processing_cli_handler(args)
 
     mock_input.assert_not_called()
     mock_start.assert_called_once()
+    assert len(mock_start.call_args.args[0]) == 30
+
+
+@patch("builtins.input")
+@patch("libera_utils.aws.manual_processing.start_manual_processing")
+def test_manual_processing_cli_handler_three_dates_do_not_ask(mock_start, mock_input):
+    args = _manual_processing_args(applicable_dates=None, start_date="2026-11-01", end_date="2026-11-03")
+
+    mp.manual_processing_cli_handler(args)
+
+    mock_input.assert_not_called()
+    mock_start.assert_called_once()
+
+
+def _step_function_trigger_args(**changes) -> argparse.Namespace:
+    """Build a step-function-trigger Namespace for one team step and one day, changed by ``changes``."""
+    args = {
+        "func": mp.step_function_trigger_cli_handler,
+        "algorithm_name": "l2-cf-cam",
+        "applicable_day": "2030-01-01",
+        "status": None,
+        "verify": True,
+        "wait_time": 60,
+        "profile": "test-profile",
+    }
+    args.update(changes)
+    return argparse.Namespace(**args)
+
+
+@pytest.mark.parametrize(("wait_time", "expected"), [(60, 60), (None, mp.DEFAULT_VERIFY_WAIT_SECONDS)])
+@patch("libera_utils.aws.manual_processing.step_function_trigger")
+def test_step_function_trigger_cli_handler(mock_trigger, wait_time, expected):
+    mp.step_function_trigger_cli_handler(_step_function_trigger_args(wait_time=wait_time))
+
+    mock_trigger.assert_called_once_with(
+        "l2-cf-cam", "2030-01-01", profile_name="test-profile", verify=True, wait_time=expected
+    )
+
+
+@pytest.mark.parametrize(("wait_time", "expected"), [(None, 0), (600, 600)])
+@patch("libera_utils.aws.manual_processing.step_function_trigger")
+@patch("libera_utils.aws.manual_processing.request_status")
+def test_step_function_trigger_cli_handler_status_looks_up_the_request(mock_status, mock_trigger, wait_time, expected):
+    request_id = str(ULID())
+    args = _step_function_trigger_args(
+        status=request_id, algorithm_name=None, applicable_day=None, verify=False, wait_time=wait_time
+    )
+
+    mp.step_function_trigger_cli_handler(args)
+
+    mock_status.assert_called_once_with(request_id, profile_name="test-profile", wait_time=expected)
+    mock_trigger.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "changes", [{"algorithm_name": "l2-cf-cam"}, {"applicable_day": "2030-01-01"}, {"verify": True}]
+)
+@patch("libera_utils.aws.manual_processing.step_function_trigger")
+@patch("libera_utils.aws.manual_processing.request_status")
+def test_step_function_trigger_cli_handler_status_takes_no_request_options(mock_status, mock_trigger, changes):
+    args = _step_function_trigger_args(status=str(ULID()), algorithm_name=None, applicable_day=None, verify=False)
+    for name, value in changes.items():
+        setattr(args, name, value)
+
+    with pytest.raises(ValueError, match="--status looks up a request and takes only --wait-time and --profile"):
+        mp.step_function_trigger_cli_handler(args)
+
+    mock_status.assert_not_called()
+    mock_trigger.assert_not_called()
+
+
+@pytest.mark.parametrize("changes", [{"algorithm_name": None}, {"applicable_day": None}])
+@patch("libera_utils.aws.manual_processing.step_function_trigger")
+def test_step_function_trigger_cli_handler_needs_a_step_and_a_day(mock_trigger, changes):
+    with pytest.raises(ValueError, match="algorithm_name and applicable_day are required to send a request"):
+        mp.step_function_trigger_cli_handler(_step_function_trigger_args(**changes))
+
+    mock_trigger.assert_not_called()
