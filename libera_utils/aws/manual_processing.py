@@ -476,9 +476,15 @@ def send_request(detail: dict, *, source: str, boto_session: boto3.Session) -> N
         ]
     )
     if response.get("FailedEntryCount", 0) > 0:
+        errors = "; ".join(
+            f"{entry.get('ErrorCode')}: {entry.get('ErrorMessage')}"
+            for entry in response["Entries"]
+            if "ErrorCode" in entry
+        )
         raise RuntimeError(
-            f"Failed to put the manual processing request on event bus {event_bus_name}. Response entries: "
-            f"{response['Entries']}"
+            f"Failed to put the manual processing request on event bus {event_bus_name} ({errors}). If the error is "
+            "AccessDeniedException, check that you are on the team that owns the start steps and are using the "
+            "latest libera-utils; if it persists, contact the SDC team."
         )
     logger.info(f"Put manual processing request {detail['request_id']} ({source}) on event bus {event_bus_name}.")
 
@@ -771,13 +777,22 @@ def start_manual_processing(
         not all of one L2 team, an admin login when ``allow_admin`` is False), the L2 developer is not on the steps'
         team, or, with ``verify``, the SDC rejected it or one of its runs failed.
     """
-    steps = [ProcessingStepIdentifier(step) for step in start_processing_step_ids]
-    if not steps:
-        raise ValueError("A request needs at least one start step.")
-
     base_session = boto3.Session(profile_name=profile_name)
     identity_arn = base_session.client("sts").get_caller_identity()["Arn"]
     requester = requester_from_identity(identity_arn)
+    request_id = ULID()
+    # build_request_detail checks the dates and start steps, so the steps are read back from it.
+    detail = build_request_detail(
+        applicable_dates,
+        start_processing_step_ids,
+        requester=requester,
+        process_downstream=process_downstream,
+        run_config=run_config,
+        campaign_id=campaign_id,
+        request_id=request_id,
+    )
+    logger.debug(f"Manual processing request detail: {detail}")
+    steps = [ProcessingStepIdentifier(step) for step in detail["start_processing_step_ids"]]
     if is_admin_login(identity_arn):
         if not allow_admin:
             raise ValueError(
@@ -787,17 +802,6 @@ def start_manual_processing(
         team = ADMIN_TEAM
     else:
         team = team_for_steps(steps)
-    request_id = ULID()
-    detail = build_request_detail(
-        applicable_dates,
-        steps,
-        requester=requester,
-        process_downstream=process_downstream,
-        run_config=run_config,
-        campaign_id=campaign_id,
-        request_id=request_id,
-    )
-    logger.debug(f"Manual processing request detail: {detail}")
 
     if team == ADMIN_TEAM:
         session = base_session
