@@ -141,6 +141,12 @@ class TestBuildRequestDetail:
             "l2-cf-cam": {"input_version_specs": {"RAD-4CH": "==3.1.0", "CAM": ["2.0.1"]}},
         }
 
+    def test_force_on_a_step_that_is_not_l1a_raises(self):
+        """Only an L1A step takes force, so it is refused on any other step before anything is sent."""
+        run_config = mp.parse_run_config('{"l1b-cam": {"force": true}}')
+        with pytest.raises(ValueError, match="Only an L1A step takes force; it is set on l1b-cam"):
+            mp.build_request_detail(["2026-11-22"], ["l1b-cam"], requester=REQUESTER, run_config=run_config)
+
     def test_default_campaign_id_names_the_current_time(self):
         with patch("libera_utils.aws.manual_processing.datetime") as mock_datetime:
             mock_datetime.now.return_value = datetime(2026, 12, 1, 14, 3, 22)
@@ -198,6 +204,8 @@ class TestParseRunConfig:
             ('{"l2-cf-cam": {"algorithm_version": "not a spec"}}', "not a spec"),
             ('{"l2-cf-cam": {"algorithm_version": ["1.0.0", "not.a.version"]}}', "not.a.version"),
             ('{"l2-cf-cam": {"algorithm-version": "==1.0.0"}}', "algorithm-version"),
+            ('{"l1b-cam": {"force": "true"}}', "valid boolean"),
+            ('{"l1b-cam": {"force": 1}}', "valid boolean"),
             ('{"l2-cf-cam": ', "EOF"),
         ],
     )

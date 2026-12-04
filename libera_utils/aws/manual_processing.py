@@ -40,7 +40,7 @@ from botocore.exceptions import ClientError
 from cloudpathlib import AnyPath
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool, TypeAdapter
 from ulid import ULID
 
 from libera_utils.aws.s3_utilities import FILE_METADATA_TABLE_PARTIAL_NAME
@@ -52,7 +52,7 @@ from libera_utils.aws.utils import (
     find_event_bus_in_account_by_partial_name,
     get_l2_team_role_session,
 )
-from libera_utils.constants import DataProductIdentifier, PartitionScheme, ProcessingStepIdentifier
+from libera_utils.constants import DataLevel, DataProductIdentifier, PartitionScheme, ProcessingStepIdentifier
 from libera_utils.logutil import configure_task_logging
 from libera_utils.time import to_date
 
@@ -135,7 +135,8 @@ VersionSpec = Annotated[str | list[str], AfterValidator(_check_version_spec)]
 
 
 class NodeVersionPins(BaseModel):
-    """One node's version pins in a request's ``run_config``; each field left out keeps the DAG's own setting.
+    """One node's settings in a request's ``run_config``: its version pins, and ``force``; each field left out keeps
+    the DAG's own setting.
 
     The same shape as ``ManualRequestRunConfig`` in libera_cdk, which the SDC validates the request with.
 
@@ -145,12 +146,16 @@ class NodeVersionPins(BaseModel):
         The node's algorithm image version spec, in place of the DAG's ``algorithm-version``.
     input_version_specs : dict[DataProductIdentifier, str | list[str] | None]
         Version specs for some of the node's own inputs, keyed by product id, in place of the DAG's ``version``.
+    force : bool
+        Write the node's product from the data present, skipping its day coverage check. Only an L1A step takes it.
+        Must be a JSON boolean. Defaults to False.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     algorithm_version: VersionSpec | None = None
     input_version_specs: dict[DataProductIdentifier, VersionSpec | None] = Field(default_factory=dict)
+    force: StrictBool = False
 
 
 # A request's run_config: one entry per pinned node, a start step or a node downstream of one.
@@ -162,7 +167,8 @@ def parse_run_config(value: str) -> RunConfig:
     """Parse a ``--run-config`` value: a JSON object, or the path to a JSON file holding one.
 
     The object maps each pinned node to its pins, e.g.
-    ``{"l2-cf-cam": {"algorithm_version": "==1.4.0", "input_version_specs": {"RAD-4CH": "==3.1.0"}}}``.
+    ``{"l2-cf-cam": {"algorithm_version": "==1.4.0", "input_version_specs": {"RAD-4CH": "==3.1.0"}}}``, and an L1A
+    step may set ``"force": true``.
 
     Parameters
     ----------
@@ -177,10 +183,31 @@ def parse_run_config(value: str) -> RunConfig:
     Raises
     ------
     ValueError
-        If the JSON doesn't parse, or a node id, product id or version spec is not valid.
+        If the JSON doesn't parse, a node id, product id or version spec is not valid, or ``force`` is not a
+        boolean.
     """
     text = value if value.lstrip().startswith("{") else AnyPath(value).read_text()
     return _RUN_CONFIG_ADAPTER.validate_json(text)
+
+
+def _check_force(run_config: RunConfig) -> None:
+    """Raise if ``force`` is set on a node that is not an L1A step, since only an L1A step takes it.
+
+    Parameters
+    ----------
+    run_config : dict[ProcessingStepIdentifier, NodeVersionPins]
+        The request's run_config.
+
+    Raises
+    ------
+    ValueError
+        If a node that is not an L1A step sets ``force``.
+    """
+    forced = sorted(
+        str(node) for node, settings in run_config.items() if settings.force and node.level is not DataLevel.L1A
+    )
+    if forced:
+        raise ValueError(f"Only an L1A step takes force; it is set on {', '.join(forced)}.")
 
 
 def to_applicable_date(value: str | date | datetime) -> date:
@@ -378,7 +405,8 @@ def build_request_detail(
     process_downstream : bool, optional
         Also run every node downstream of the start steps. Defaults to False.
     run_config : dict[ProcessingStepIdentifier, NodeVersionPins], optional
-        Version pins, one entry per pinned node. None (default) uses the DAG's own versions for every node.
+        Version pins and ``force``, one entry per node that sets any. None (default) uses the DAG's own versions for
+        every node.
     campaign_id : str, optional
         The campaign the runs are tagged with. Defaults to ``manual-requests-<current UTC time>``.
     request_id : ULID, optional
@@ -392,13 +420,15 @@ def build_request_detail(
     Raises
     ------
     ValueError
-        If there are no dates or no start steps, or a step id is not valid.
+        If there are no dates or no start steps, a step id is not valid, or ``run_config`` sets ``force`` on a node
+        that is not an L1A step.
     """
     if not applicable_dates:
         raise ValueError("A request needs at least one applicable date.")
     if not start_processing_step_ids:
         raise ValueError("A request needs at least one start step.")
     steps = [ProcessingStepIdentifier(step) for step in start_processing_step_ids]
+    _check_force(run_config or {})
     if campaign_id is None:
         campaign_id = f"{DEFAULT_CAMPAIGN_PREFIX}{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
     return {
@@ -703,7 +733,7 @@ def start_manual_processing(
     process_downstream : bool, optional
         Also run every node downstream of the start steps. Defaults to False.
     run_config : dict[ProcessingStepIdentifier, NodeVersionPins], optional
-        Version pins, one entry per pinned node.
+        Version pins and ``force``, one entry per node that sets any.
     campaign_id : str, optional
         The campaign the runs are tagged with. Defaults to ``manual-requests-<current UTC time>``.
     allow_admin : bool, optional
