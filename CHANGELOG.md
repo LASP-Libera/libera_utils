@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.31.1] - 2026-12-04
+
+### Changed
+
+- **BREAKING:** The SWC, LWC and solar diffuser combiners (`cal_combine_swc_*`, `cal_combine_lwc_*`, `cal_combine_solar_*`) no longer declare `l1a_icie_axis_sample_decoded` (AXIS-SAMPLE-DECODED) as a required input, so `get_combiner_inputs()` no longer returns it. A consumer that declares or checks a combiner's inputs against it must drop AXIS-SAMPLE-DECODED from those steps.
+
 ## [5.31.0] - 2026-12-03
 
 _Note:_ The change below to `get_combiner_inputs()` ships in a minor release: no merged consumer calls it yet, and the
@@ -1263,7 +1269,8 @@ _Note:_ NOM-HK L1A changes the shape and dtype of five variables (replacing per-
 - Stub out project structure
 - Switch to Poetry for project dependency configuration and build management
 
-[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.31.0...HEAD
+[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.31.1...HEAD
+[5.31.1]: https://github.com/LASP-Libera/libera_utils/compare/5.31.0...5.31.1
 [5.31.0]: https://github.com/LASP-Libera/libera_utils/compare/5.30.0...5.31.0
 [5.30.0]: https://github.com/LASP-Libera/libera_utils/compare/5.29.0...5.30.0
 [5.29.0]: https://github.com/LASP-Libera/libera_utils/compare/5.28.0...5.29.0

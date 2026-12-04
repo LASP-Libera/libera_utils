@@ -518,13 +518,12 @@ class TestCombinerInputs:
             assert spice_inputs == (cks if spec.obsid in obsids_with_cks else ()), spec.trimmed_product.name
 
     def test_swc_inputs_match_the_historical_combined_list(self):
-        """Every SWC LED combiner takes the historical `SW-COMBINED` list, less the daily NOM-HK, plus the CKs."""
+        """Every SWC LED combiner takes the historical `SW-COMBINED` list, less the daily NOM-HK and AXIS-SAMPLE, plus the CKs."""
         expected = (
             DataProductIdentifier.l1a_pev_sw_stat_decoded,
             DataProductIdentifier.l1a_pec_sw_stat_decoded,
             DataProductIdentifier.l1a_icie_rad_sample_decoded,
             DataProductIdentifier.l1a_icie_cal_sample_decoded,
-            DataProductIdentifier.l1a_icie_axis_sample_decoded,
             DataProductIdentifier.spice_az_ck,
             DataProductIdentifier.spice_el_ck,
         )
