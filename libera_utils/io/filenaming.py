@@ -1776,15 +1776,16 @@ class AncillaryDataProductFilename(AbstractDataProductFilename):
     not build them. Setting the path parses every field, so a name whose fields match the pattern but do not form
     a real date or time is rejected when the object is created.
 
-    Each concrete class's parsed parts include ``data_product_id``, ``version`` (the upstream version string, or
-    the version the SDC records where the name carries none), ``revision`` (the production or creation time the name
-    carries, or ``None``) and ``utc_start`` / ``utc_end``, the UTC period the file is used for. CERES gives its hour,
-    and VIIRS L3 and NISE their day, each ending at the start of the next hour or day (end exclusive); the VJ143C1
-    BRDF composite gives its ``A`` date, the ninth day of the 16-day retrieval window it is computed from (the 8 days
-    before to the 7 after), the day the retrieval weights most (LP DAAC VJ143C1 product description); a VIIRS SDR
-    granule gives its start and stop times (``t``, ``e``); ERA5 gives its first and last hourly steps (end
-    inclusive). An IGBP version archive gives its production date to two calendar years later (end exclusive); they
-    are ``None`` for a land/ocean mask archive and for the files inside any archive, whose names give no period.
+    Each concrete class's parsed parts include ``data_product_id``, ``version`` (the upstream version string, the
+    version the SDC records for the land/ocean mask, or ``None`` where the name carries none: NISE and the VIIRS
+    SDR), ``revision`` (the production or creation time the name carries, or ``None``) and ``utc_start`` /
+    ``utc_end``, the UTC period the file is used for. CERES gives its hour, and VIIRS L3 and NISE their day, each
+    ending at the start of the next hour or day (end exclusive); the VJ143C1 BRDF composite gives its ``A`` date,
+    the ninth day of the 16-day retrieval window it is computed from (the 8 days before to the 7 after), the day the
+    retrieval weights most (LP DAAC VJ143C1 product description); a VIIRS SDR granule gives its start and stop times
+    (``t``, ``e``); ERA5 gives its first and last hourly steps (end inclusive). An IGBP version archive gives its
+    production date to two calendar years later (end exclusive); they are ``None`` for a land/ocean mask archive and
+    for the files inside any archive, whose names give no period.
 
     A CERES or NISE file's revision, and a NISE file's own ``VERSIONID``, are in the file itself:
     :func:`~libera_utils.io.ancillary_metadata.read_ancillary_file_metadata` reads them. A filename class never
@@ -1882,7 +1883,7 @@ class AncillaryDataProductFilename(AbstractDataProductFilename):
     def version(self) -> str | None:
         """The upstream version as provided in the filename, the version the SDC records for a product whose version
         is in no file (the NSIDC-0609 dataset version for the land/ocean mask), the production date for an IGBP
-        archive, or None where the name carries none (NISE, whose version is in the file).
+        archive, or None where the name carries none (NISE, whose version is in the file, and the VIIRS SDR).
 
         Returns
         -------
@@ -2198,7 +2199,11 @@ class ViirsSdrFilename(DailyAncillaryDataProductFilename):
     - ``utc_start`` and ``utc_end`` are the ``t`` and ``e`` times on the ``d`` date; an end earlier than the start is
       on the next day.
     - ``applicable_date`` is the ``d`` (start) date.
-    - ``version`` is the ``c`` creation time, as its 20 digits.
+    - ``revision`` is the ``c`` creation time, UTC to the microsecond. ``version`` is ``None``: the name carries no
+      provider version.
+
+    Each granule is decompressed and ingested on its own under the name NOAA CLASS gives it; VIIRS M4 granules are
+    not zipped.
     """
 
     _regex = VIIRS_SDR_REGEX
@@ -2230,13 +2235,12 @@ class ViirsSdrFilename(DailyAncillaryDataProductFilename):
         return SimpleNamespace(
             kind=d["kind"],
             data_product_id=DataProductIdentifier.anc_viirs_noaa20_m4_sdr,
-            version=d["creation_time"],
-            revision=None,
+            version=None,
+            revision=datetime.strptime(d["creation_time"], "%Y%m%d%H%M%S%f").replace(tzinfo=UTC),
             utc_start=utc_start,
             utc_end=utc_end,
             applicable_date=start_date.date(),
             orbit=int(d["orbit"]),
-            creation_time=datetime.strptime(d["creation_time"], "%Y%m%d%H%M%S%f").replace(tzinfo=UTC),
             origin=d["origin"],
         )
 
@@ -2356,10 +2360,10 @@ class AncillaryVersionArchiveFilename(AncillaryDataProductFilename):
 
     @property
     def archive_prefix(self) -> str:
-        """Archive prefix ``<ProductID>/<collection>/<production YYYYMMDD>`` for IGBP, ``<ProductID>/<version>`` for
-        the mask"""
+        """Archive prefix ``<ProductID>/<collection>/<production YYYYMMDD>`` when the name carries a collection
+        (IGBP), ``<ProductID>/<version>`` otherwise (the mask)"""
         parts = self.filename_parts
-        if self.data_product_id is DataProductIdentifier.anc_modis_igbp:
+        if parts.collection is not None:
             return f"{self.data_product_id}/{parts.collection}/{parts.production_date:%Y%m%d}"
         return f"{self.data_product_id}/{parts.version}"
 

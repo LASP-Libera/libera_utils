@@ -1,6 +1,7 @@
 """Tests for filenaming module"""
 
 import datetime as dt
+import re
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
@@ -1138,6 +1139,15 @@ def test_LiberaVersionPartitionedDataProductFilename_rejects_daily_filenames(pro
     assert isinstance(filenaming.AbstractValidFilename.from_file_path(daily.path), filenaming.LiberaDataProductFilename)
 
 
+# The name form of each version-partitioned ancillary product's version archive, as error messages give it.
+VERSION_ARCHIVE_FORMS = {
+    DataProductIdentifier.anc_modis_igbp: "MODIS-IGBP_<collection>_<production YYYYMMDD>_<revision>.zip",
+    DataProductIdentifier.anc_nsidc_land_ocean_mask: (
+        "NSIDC-LAND-OCEAN-MASK_<version>_<publication YYYYMMDD>_<revision>.zip"
+    ),
+}
+
+
 @pytest.mark.parametrize(
     "product_id",
     [dpi for dpi in DataProductIdentifier if dpi.partition_scheme is PartitionScheme.VERSION],
@@ -1152,7 +1162,10 @@ def test_LiberaDataProductFilename_rejects_version_partitioned_products(product_
         f"LIBERA_{product_id.data_level}_{product_id}_V1-2-3_20270102T000000_20270103T000000_R20270102T112233000000.nc"
     )
     if product_id.data_level is DataLevel.ANC:
-        expected = f"has partition scheme VERSION.*Ingest it inside its version archive, {product_id}_<"
+        expected = (
+            "has partition scheme VERSION.*Ingest it inside its version archive, "
+            f"{re.escape(VERSION_ARCHIVE_FORMS[product_id])}"
+        )
     else:
         expected = "has partition scheme VERSION.*Name it with LiberaVersionPartitionedDataProductFilename"
     with pytest.raises(ValueError, match=expected):
@@ -1335,7 +1348,7 @@ ANCILLARY_SAMPLES = [
         "IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops_subset.h5",
         filenaming.ViirsSdrFilename,
         DataProductIdentifier.anc_viirs_noaa20_m4_sdr,
-        "20241004192414197049",
+        None,
         dt.date(2024, 10, 2),
         "VIIRS-NOAA20-M4-SDR/2024/10/02",
         id="sdr-radiance",
@@ -1344,7 +1357,7 @@ ANCILLARY_SAMPLES = [
         "ICDBG_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops_subset.h5",
         filenaming.ViirsSdrFilename,
         DataProductIdentifier.anc_viirs_noaa20_m4_sdr,
-        "20241004192414197049",
+        None,
         dt.date(2024, 10, 2),
         "VIIRS-NOAA20-M4-SDR/2024/10/02",
         id="sdr-geolocation",
@@ -1568,6 +1581,8 @@ def test_ancillary_names_give_their_coverage(name, utc_start, utc_end):
             {
                 "utc_end": dt.datetime(2025, 1, 1, 0, 1, 1, 400000, tzinfo=dt.UTC),
                 "applicable_date": dt.date(2024, 12, 31),
+                "version": None,
+                "revision": dt.datetime(2025, 1, 1, 6, 44, 35, 679611, tzinfo=dt.UTC),
             },
             id="sdr-crossing-midnight",
         ),
@@ -1849,7 +1864,7 @@ def test_archive_member_sample_names_parse_only_inside_their_archive(
         _ = member.archive_prefix
     with pytest.raises(ValueError, match="ingested only inside its version archive") as excinfo:
         filenaming.AbstractValidFilename.from_file_path(upstream_name)
-    assert filenaming._version_archive_form(product) in str(excinfo.value)
+    assert VERSION_ARCHIVE_FORMS[product] in str(excinfo.value)
 
 
 @pytest.mark.parametrize(
@@ -2072,7 +2087,7 @@ def test_L0Filename_has_no_partition_key_or_version(name):
             filenaming.ViirsSdrFilename,
             "IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5",
             "2024-10-02",
-            None,
+            dt.datetime(2024, 10, 4, 19, 24, 14, 197049, tzinfo=dt.UTC),
         ),
         (filenaming.NsidcNiseFilename, "NISE_AMSR2_20260610.HDFEOS", "2026-06-10", None),
         (filenaming.NsidcLandOceanMaskFilename, "EASE2_M36km.LOCImask_land50_coast0km.964x406.bin", "1", None),
