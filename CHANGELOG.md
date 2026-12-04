@@ -7,11 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [6.0.0] - 2026-12-09
+
 ### Changed
 
-- An IGBP version archive (`AncillaryVersionArchiveFilename` for `MODIS-IGBP`) gives `utc_start` and `utc_end`: its production date at 00:00 UTC to two calendar years later, end exclusive, with Feb 29 moving to Mar 1. A land/ocean mask archive still gives `None`. (LIBSDC-859)
-- A land/ocean mask archive's `archive_prefix` is `<ProductID>/<version>`; an IGBP archive keeps `<ProductID>/<collection>/<production YYYYMMDD>`. Not breaking: no mask archive has been ingested into any SDC archive. (LIBSDC-859)
-- **BREAKING:** An IGBP version archive's `version` and `partition_key` are its production date as named (`20250724`), the oldest tile's, instead of its MCD12Q1 collection (`061`); the collection is `filename_parts.collection`, and the archive is still stored under `<ProductID>/<collection>/<production YYYYMMDD>`. A land/ocean mask archive's name carries NSIDC-0609's publication date where IGBP's carries its production date. (LIBSDC-859)
+- **BREAKING:** An IGBP version archive's `version` and `partition_key` are its production date as named (`20250724`), the oldest tile's, instead of its MCD12Q1 collection (`061`); the collection is `filename_parts.collection`, and the archive is still stored under `<ProductID>/<collection>/<production YYYYMMDD>`. `ANCILLARY_VERSION_ARCHIVE_REGEX`'s second group is `named_version`, where it was `version`. A land/ocean mask archive's name carries NSIDC-0609's publication date where IGBP's carries its production date. (#121)
+- **BREAKING:** `ViirsSdrFilename.revision` is the granule's creation time, the name's `c` field, as a UTC datetime, and its `version` is `None`, where the version held the 20-digit creation time: a VIIRS SDR granule's name carries no provider version. `filename_parts.creation_time` is removed; read `revision`. (#121)
+- An IGBP version archive (`AncillaryVersionArchiveFilename` for `MODIS-IGBP`) gives `utc_start` and `utc_end`: its production date at 00:00 UTC to two calendar years later, end exclusive, with Feb 29 moving to Mar 1. A land/ocean mask archive still gives `None`. (#121)
+- A land/ocean mask archive's `archive_prefix` is `<ProductID>/<version>`; an IGBP archive keeps `<ProductID>/<collection>/<production YYYYMMDD>`. Not breaking: no mask archive has been ingested into any SDC archive. (#121)
+- The File Naming page gives each ancillary class's revision, partition key and coverage, and how a filename's attributes fill a File Metadata record. (#121)
 
 ## [5.33.0] - 2026-12-08
 
@@ -1324,7 +1328,8 @@ _Note:_ NOM-HK L1A changes the shape and dtype of five variables (replacing per-
 - Stub out project structure
 - Switch to Poetry for project dependency configuration and build management
 
-[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.33.0...HEAD
+[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/6.0.0...HEAD
+[6.0.0]: https://github.com/LASP-Libera/libera_utils/compare/5.33.0...6.0.0
 [5.33.0]: https://github.com/LASP-Libera/libera_utils/compare/5.32.0...5.33.0
 [5.32.0]: https://github.com/LASP-Libera/libera_utils/compare/5.31.1...5.32.0
 [5.31.1]: https://github.com/LASP-Libera/libera_utils/compare/5.31.0...5.31.1
