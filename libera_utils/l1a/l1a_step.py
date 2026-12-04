@@ -187,7 +187,7 @@ def run_l1a_step(
     dataset = parse_packets_to_l1a_dataset(files, apid, ground_data=ground_data)
     dataset = trim_l1a_to_day_window(dataset, day=day)
     check_data_times(dataset)
-    time_variable = _product_time_variable(dataset, apid)
+    time_variable = _product_time_variable(apid)
     _require_time_on_day(dataset, time_variable, apid, day)
     for axis in data_time_axes(dataset):
         coverage = measure_time_axis_coverage(dataset[axis].values, day=day)
@@ -359,18 +359,16 @@ def _check_coverage(l0_spans: Any, files: list[str], apid: LiberaApid, day: date
     )
 
 
-def _product_time_variable(dataset: xr.Dataset, apid: LiberaApid) -> str:
+def _product_time_variable(apid: LiberaApid) -> str:
     """Return the time variable that names the APID's L1A product, the one the L1A Preprocessor names it from.
 
-    ``CAMERA_TIME`` for WFOV SCI when present; else the first sample group's time dimension when the dataset has it;
-    else the packet time coordinate.
+    ``CAMERA_TIME`` for WFOV SCI; else the first sample group's time dimension for an APID with sample groups; else
+    the packet time coordinate.
 
     Parameters
     ----------
-    dataset : xarray.Dataset
-        The decoded L1A dataset.
     apid : LiberaApid
-        Its APID.
+        The product's APID.
 
     Returns
     -------
@@ -378,12 +376,10 @@ def _product_time_variable(dataset: xr.Dataset, apid: LiberaApid) -> str:
         The time variable's name.
     """
     packet_config = get_packet_config(apid)
-    if apid == LiberaApid.icie_wfov_sci and CAMERA_TIME_COORD in dataset.variables:
+    if apid == LiberaApid.icie_wfov_sci:
         return CAMERA_TIME_COORD
     if packet_config.sample_groups:
-        sample_dim = packet_config.sample_groups[0].sample_time_dimension
-        if sample_dim in dataset.dims or sample_dim in dataset.coords:
-            return sample_dim
+        return packet_config.sample_groups[0].sample_time_dimension
     return packet_config.packet_time_coordinate
 
 
