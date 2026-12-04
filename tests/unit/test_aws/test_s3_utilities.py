@@ -274,7 +274,7 @@ class TestManualIngestPut:
         with pytest.raises(
             ValueError,
             match="cannot be manually ingested: .* ingested only inside its version archive "
-            r"MODIS-IGBP_<version>_<production YYYYMMDD>_<revision>\.zip",
+            r"MODIS-IGBP_<collection>_<production YYYYMMDD>_<revision>\.zip",
         ):
             s3_utilities.manual_ingest_data_products([tmp_path / tile_name], boto_session=session)
 

@@ -88,8 +88,8 @@ class PartitionScheme(StrEnum):
       carries no time range, it is archived once under its product ID and version, and its key is its version in
       PEP 440 form. A Libera product is named by LiberaVersionPartitionedDataProductFilename. An external ancillary
       product with this scheme (IGBP and the land/ocean mask) is named by AncillaryVersionArchiveFilename: one
-      SDC-named zip per version, whose files keep their providers' names, archived under its version and production
-      date and keyed by its version as named.
+      SDC-named zip per version, whose files keep their providers' names. IGBP is keyed by its oldest tile's
+      production date and archived under its collection and that date; the mask is keyed and archived by its version.
 
     A new scheme needs:
 
