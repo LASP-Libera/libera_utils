@@ -265,12 +265,14 @@ Your SSO login decides how the request is sent. An SDC developer or CI login sen
 with that login, for any start steps. An L2 developer login sends it as the team that owns the start steps: every
 start step must belong to one L2 team, the CLI assumes that team's L2 role (which works only for the team's members),
 and the event's source is `processing-request.<team>`. Any other login is not supported yet. With more than 3 dates,
-the CLI asks before sending; the request is sent unless you answer no, and `-y` sends it without asking.
+the CLI asks before sending; the request is sent only when you answer `y` or `yes`, and `-y` sends it without asking.
 
 The CLI prints the request id. Keep it: use it to look up the status of the request and its runs later, with
 `manual-processing --status <request id>`. `--verify` waits for the SDC's answer (accepted with its run ids, or rejected and why),
 then for the products its runs archive, and reports what is archived and what is not yet, all within `--wait-time`.
-Runs can take hours, so pass a long `--wait-time`, or look the request up later. The SDC
+It stops waiting for a run that fails, and ends in an error naming each failed run and its reason.
+Runs can take hours, so pass a long `--wait-time`, or look the request up later; an L2 developer's role is assumed
+again as it expires, so a wait longer than an hour keeps working. The SDC
 checks the request against its processing DAG (your team owns every step in the run, each pinned step is in the run,
 each pinned product is an input of its step), so a request can be rejected after it is sent.
 
