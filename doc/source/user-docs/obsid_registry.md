@@ -162,9 +162,9 @@ spec.obsid, spec.cal_product   # (256, cal_swc_365nm)
 ## The other inputs a combiner needs
 
 NOM-HK is the only product the L1A preprocessor trims. A combiner needs more than NOM-HK — the
-shortwave LED cal, for instance, also needs PEV-SW, PEC-SW, RAD-SAMPLE, CAL-SAMPLE and AXIS-SAMPLE,
-and the azimuth and elevation CK kernels (AZROT-CK, ELSCAN-CK) — and those arrive as the **full
-daily L1A granules and daily SPICE kernels**. The combiner reads the event's time range off the
+shortwave LED cal, for instance, also needs PEV-SW, PEC-SW, RAD-SAMPLE and CAL-SAMPLE, and the
+azimuth and elevation CK kernels (AZROT-CK, ELSCAN-CK) — and those arrive as the **full daily L1A
+granules and daily SPICE kernels**. The combiner reads the event's time range off the
 TRIMMED NOM-HK filename it was handed and selects the event's span from them.
 
 Which products those are is stored in `libera_utils/data/cal_combiner_inputs.csv`, one row per
@@ -178,7 +178,7 @@ from libera_utils.obsids import get_combiner_inputs
 
 get_combiner_inputs(DataProductIdentifier.l1a_icie_nom_hk_swc_365nm_trimmed)
 # (PEV-SW-STAT-DECODED, PEC-SW-STAT-DECODED,
-#  RAD-SAMPLE-DECODED, CAL-SAMPLE-DECODED, AXIS-SAMPLE-DECODED,
+#  RAD-SAMPLE-DECODED, CAL-SAMPLE-DECODED,
 #  AZROT-CK, ELSCAN-CK)
 ```
 
