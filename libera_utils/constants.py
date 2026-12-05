@@ -10,6 +10,14 @@ from libera_utils.aws.constants import LiberaAccountSuffix, LiberaDataBucketName
 # Shared ECR repository name for the calibration combiner steps (radiometer and camera).
 CAL_RAD_SHARED_ECR_NAME = "cal-rad-docker-repo"
 
+# Shared ECR repository name for the L1A processing steps, one image for every APID.
+L1A_SHARED_ECR_NAME = "l1a-docker-repo"
+
+# Shared state machine the L1A processing steps run on. libera_cdk names a shared state machine's Step Function
+# "<shared state machine>-processing-step-function", so every L1A processing step's step_function_name is
+# "l1a-processing-step-function".
+L1A_SHARED_STATE_MACHINE = "l1a"
+
 
 class ManifestType(StrEnum):
     """Enumerated legal manifest type values"""
@@ -646,10 +654,11 @@ class ProcessingStepIdentifier(StrEnum):
 
     The string values are the processing step names used in orchestration.
 
-    Each member is defined as a tuple: (step_name, products_list[, shared_ecr_name])
+    Each member is defined as a tuple: (step_name, products_list[, shared_ecr_name[, shared_state_machine]])
     - step_name: The string value used in orchestration and AWS resources
     - products_list: List of DataProductIdentifier members that this step produces
     - shared_ecr_name: Optional ECR repository name shared by multiple steps (e.g. cal-rad steps)
+    - shared_state_machine: Optional name of a state machine shared by multiple steps (e.g. the L1A steps)
 
     Example:
         >>> step = ProcessingStepIdentifier.l1b_rad
@@ -660,17 +669,20 @@ class ProcessingStepIdentifier(StrEnum):
     When adding new processing steps:
         1. Add the enum member with its step name and list of produced products
         2. Optionally pass a shared ECR name when multiple steps use one image repository
-        3. No need to update any lookup dictionaries - relationships are embedded!
+        3. Optionally pass a shared state machine name when multiple steps run on one state machine
+        4. No need to update any lookup dictionaries - relationships are embedded!
     """
 
     _products: list["DataProductIdentifier"]
     _shared_ecr_name: str | None
+    _shared_state_machine: str | None
 
     def __new__(
         cls,
         value: str,
         products: list[DataProductIdentifier] | None = None,
         shared_ecr_name: str | None = None,
+        shared_state_machine: str | None = None,
     ):  # type: ignore
         """Create a new ProcessingStepIdentifier with embedded metadata.
 
@@ -683,6 +695,9 @@ class ProcessingStepIdentifier(StrEnum):
         shared_ecr_name : str, optional
             Shared ECR repository name. When set, ``ecr_name`` returns this value
             instead of ``{step}-docker-repo``.
+        shared_state_machine : str, optional
+            Name of the state machine the step shares with other steps. When set,
+            ``step_function_name`` is built from this name instead of the step's.
         """
         if value != value.lower():
             raise ValueError(
@@ -692,7 +707,71 @@ class ProcessingStepIdentifier(StrEnum):
         obj._value_ = value
         obj._products = products or []
         obj._shared_ecr_name = shared_ecr_name
+        obj._shared_state_machine = shared_state_machine
         return obj
+
+    # L1A processing steps: one per APID, all on one image and one state machine. Each writes its APID's
+    # DECODED day product; l1a-nom-hk also writes the day's TRIMMED NOM-HK products (libera_utils.l1a.l1a_algorithm).
+    l1a_sc_pos = (
+        "l1a-sc-pos",
+        [DataProductIdentifier.l1a_jpss_sc_pos_decoded],
+        L1A_SHARED_ECR_NAME,
+        L1A_SHARED_STATE_MACHINE,
+    )
+    l1a_rad_sample = (
+        "l1a-rad-sample",
+        [DataProductIdentifier.l1a_icie_rad_sample_decoded],
+        L1A_SHARED_ECR_NAME,
+        L1A_SHARED_STATE_MACHINE,
+    )
+    l1a_wfov_sci = (
+        "l1a-wfov-sci",
+        [DataProductIdentifier.l1a_icie_wfov_sci_decoded],
+        L1A_SHARED_ECR_NAME,
+        L1A_SHARED_STATE_MACHINE,
+    )
+    l1a_axis_sample = (
+        "l1a-axis-sample",
+        [DataProductIdentifier.l1a_icie_axis_sample_decoded],
+        L1A_SHARED_ECR_NAME,
+        L1A_SHARED_STATE_MACHINE,
+    )
+    l1a_nom_hk = (
+        "l1a-nom-hk",
+        [DataProductIdentifier.l1a_icie_nom_hk_decoded],
+        L1A_SHARED_ECR_NAME,
+        L1A_SHARED_STATE_MACHINE,
+    )
+    l1a_pev_sw_stat = (
+        "l1a-pev-sw-stat",
+        [DataProductIdentifier.l1a_pev_sw_stat_decoded],
+        L1A_SHARED_ECR_NAME,
+        L1A_SHARED_STATE_MACHINE,
+    )
+    l1a_pec_sw_stat = (
+        "l1a-pec-sw-stat",
+        [DataProductIdentifier.l1a_pec_sw_stat_decoded],
+        L1A_SHARED_ECR_NAME,
+        L1A_SHARED_STATE_MACHINE,
+    )
+    l1a_rad_full = (
+        "l1a-rad-full",
+        [DataProductIdentifier.l1a_icie_rad_full_decoded],
+        L1A_SHARED_ECR_NAME,
+        L1A_SHARED_STATE_MACHINE,
+    )
+    l1a_cal_full = (
+        "l1a-cal-full",
+        [DataProductIdentifier.l1a_icie_cal_full_decoded],
+        L1A_SHARED_ECR_NAME,
+        L1A_SHARED_STATE_MACHINE,
+    )
+    l1a_cal_sample = (
+        "l1a-cal-sample",
+        [DataProductIdentifier.l1a_icie_cal_sample_decoded],
+        L1A_SHARED_ECR_NAME,
+        L1A_SHARED_STATE_MACHINE,
+    )
 
     # SPICE processing steps
     spice_azel = ("spice-azel", [DataProductIdentifier.spice_az_ck, DataProductIdentifier.spice_el_ck])
@@ -983,12 +1062,20 @@ class ProcessingStepIdentifier(StrEnum):
         return levels.pop()
 
     @property
-    def step_function_name(self):
+    def step_function_name(self) -> str:
         """Get the name formatted for the step function for this processing step
 
-        The step function name is used to create a step function that orchestrates the processing step.
+        The step function name is used to create a step function that orchestrates the processing step. A step on a
+        shared state machine takes that state machine's name, so every step sharing it has the same step function.
+
+        Returns
+        -------
+        str
+            ``{shared state machine}-processing-step-function`` for a step with a shared state machine, otherwise
+            ``{step}-processing-step-function``.
         """
-        return f"{str(self).replace('_', '-')}-processing-step-function"
+        name = self._shared_state_machine if self._shared_state_machine is not None else str(self)
+        return f"{name.replace('_', '-')}-processing-step-function"
 
     @property
     def policy_name(self) -> str:

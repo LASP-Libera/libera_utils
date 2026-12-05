@@ -7,6 +7,7 @@ from enum import IntEnum, StrEnum
 import pytest
 
 from libera_utils.constants import (
+    L1A_SHARED_STATE_MACHINE,
     DataLevel,
     DataProductIdentifier,
     LiberaApid,
@@ -15,6 +16,7 @@ from libera_utils.constants import (
     ProcessingStepIdentifier,
     format_coverage_key,
 )
+from libera_utils.l1a.l1a_packet_configs import get_l1a_product_definition_path, get_packet_config
 from libera_utils.time import PRINTABLE_TS_FORMAT
 
 
@@ -482,6 +484,17 @@ class TestProcessingStepIdentifier:
         This ensures API compatibility - the names are part of the contract.
         """
         expected_names = [
+            # L1A steps
+            "l1a_sc_pos",
+            "l1a_rad_sample",
+            "l1a_wfov_sci",
+            "l1a_axis_sample",
+            "l1a_nom_hk",
+            "l1a_pev_sw_stat",
+            "l1a_pec_sw_stat",
+            "l1a_rad_full",
+            "l1a_cal_full",
+            "l1a_cal_sample",
             # SPICE steps
             "spice_azel",
             "spice_jpss",
@@ -652,6 +665,48 @@ class TestProcessingStepIdentifier:
         assert all(str(step).startswith("cal-combine-") for step in cal_steps)
         assert {step.ecr_name for step in cal_steps} == {"cal-rad-docker-repo"}
         assert ProcessingStepIdentifier.l1b_rad.ecr_name == "l1b-rad-docker-repo"
+
+    def test_l1a_steps_share_ecr_and_state_machine(self):
+        """The ten L1A steps, one per APID, share one ECR repository and one state machine."""
+        l1a_steps = [step for step in ProcessingStepIdentifier if step.level is DataLevel.L1A]
+        assert {step.products[0].associated_apid for step in l1a_steps} == {
+            LiberaApid.jpss_sc_pos,
+            LiberaApid.icie_rad_sample,
+            LiberaApid.icie_wfov_sci,
+            LiberaApid.icie_axis_sample,
+            LiberaApid.icie_nom_hk,
+            LiberaApid.pev_sw_stat,
+            LiberaApid.pec_sw_stat,
+            LiberaApid.icie_rad_full,
+            LiberaApid.icie_cal_full,
+            LiberaApid.icie_cal_sample,
+        }
+        assert len(l1a_steps) == 10
+        assert {step.ecr_name for step in l1a_steps} == {"l1a-docker-repo"}
+        assert {step.step_function_name for step in l1a_steps} == {"l1a-processing-step-function"}
+        assert all(len(step.products) == 1 for step in l1a_steps)
+
+    def test_steps_outside_l1a_keep_their_names(self):
+        """Every step that is not an L1A step has its own step function and its own or the cal-rad ECR repository."""
+        for step in ProcessingStepIdentifier:
+            if step.level is DataLevel.L1A:
+                continue
+            assert step.step_function_name == f"{step}-processing-step-function"
+            if str(step).startswith("cal-combine-"):
+                assert step.ecr_name == "cal-rad-docker-repo"
+            else:
+                assert step.ecr_name == f"{step}-docker-repo"
+
+    def test_no_step_is_named_as_the_l1a_state_machine(self):
+        """libera_cdk refuses a shared state machine whose name is also a processing step's."""
+        assert L1A_SHARED_STATE_MACHINE not in {str(step) for step in ProcessingStepIdentifier}
+
+    @pytest.mark.parametrize("step", [step for step in ProcessingStepIdentifier if step.level is DataLevel.L1A])
+    def test_l1a_step_apid_has_a_packet_configuration(self, step):
+        """Each L1A step's APID has a packet configuration with a day coverage policy, and a product definition."""
+        apid = step.products[0].associated_apid
+        assert get_packet_config(apid).day_coverage is not None
+        assert get_l1a_product_definition_path(apid)
 
     def test_each_cal_product_has_one_combiner_step_producing_only_it(self):
         """Every CAL product is produced by exactly one step, cal_combine_<x>, which produces nothing else."""
