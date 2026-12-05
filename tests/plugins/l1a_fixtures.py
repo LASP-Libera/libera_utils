@@ -202,7 +202,7 @@ def l1a_test_product(
 
 @pytest.fixture
 def l1a_processing_path(tmp_path, monkeypatch) -> Path:
-    """An empty ``PROCESSING_PATH`` directory for an L1A step run, set in the environment."""
+    """An empty ``PROCESSING_PATH`` directory for an L1A algorithm run, set in the environment."""
     path = tmp_path / "processing"
     path.mkdir()
     monkeypatch.setenv("PROCESSING_PATH", str(path))
@@ -210,13 +210,12 @@ def l1a_processing_path(tmp_path, monkeypatch) -> Path:
 
 
 @pytest.fixture
-def l1a_step_input_manifest(tmp_path):
-    """Factory writing an L1A step input manifest as the L1A processing step hands it to the container.
+def l1a_input_manifest(tmp_path):
+    """Factory writing an L1A algorithm input manifest as the L1A processing step hands it to the container.
 
     The returned function takes the processing step (or ``None`` to leave ``processing_step_id`` out), the applicable
-    day (or ``None`` to leave ``start_time`` out), the L0 files, and keyword-only ``force`` and ``l0_spans``, each left
-    out of the configuration when ``None``, and ``configuration`` for further keys. It lists the files, writes the
-    manifest into a fresh directory under ``tmp_path`` and returns its path.
+    day (or ``None`` to leave ``start_time`` out), the L0 files, and keyword-only ``configuration`` for further keys.
+    It lists the files, writes the manifest into a fresh directory under ``tmp_path`` and returns its path.
     """
     counter = iter(range(1_000_000))
 
@@ -224,8 +223,6 @@ def l1a_step_input_manifest(tmp_path):
         processing_step_id: ProcessingStepIdentifier | str | None,
         day: datetime | None,
         *files: Path,
-        force=None,
-        l0_spans=None,
         configuration: dict | None = None,
     ) -> Path:
         manifest = Manifest(manifest_type=ManifestType.INPUT, configuration=dict(configuration or {}))
@@ -233,10 +230,6 @@ def l1a_step_input_manifest(tmp_path):
             manifest.configuration[PROCESSING_STEP_ID_CONFIGURATION_KEY] = str(processing_step_id)
         if day is not None:
             manifest.add_desired_time_range(day, day)
-        if force is not None:
-            manifest.configuration["force"] = force
-        if l0_spans is not None:
-            manifest.configuration["l0_spans"] = l0_spans
         manifest.add_files(*files)
         manifest_dir = tmp_path / f"input_manifest_{next(counter)}"
         manifest_dir.mkdir()

@@ -1,26 +1,20 @@
-"""The L1A processing step: decode one UTC day of an APID's L0 files into its L1A product, from a manifest.
+"""The L1A algorithm: decode one UTC day of an APID's L0 files into its L1A product, from a manifest.
 
-The SDC runs this as the algorithm of every ``l1a-*`` processing step (:data:`L1A_STEPS`), all from the
-``libera-utils-l1a`` image (``libera-utils l1a-step <manifest>``) on one shared state machine. The input manifest lists
-the L0 files of the step's APID that reach the day or its buffers, and its configuration carries:
+The SDC runs this as the algorithm of every ``l1a-*`` processing step (:data:`L1A_PROCESSING_STEPS`), all from the
+``libera-utils-l1a`` image (``libera-utils l1a <manifest>``) on one shared state machine. The input manifest lists
+the L0 files of the processing step's APID that reach the day or its buffers, and its configuration carries:
 
 ``processing_step_id``
-    The ``l1a-*`` step the run is for, which names the APID; required (or ``--processing_step_id``).
+    The ``l1a-*`` processing step the run is for, which names the APID; required (or ``--processing_step_id``).
 ``start_time``
     The applicable day, as :meth:`~libera_utils.io.manifest.Manifest.add_desired_time_range` writes it
     (:data:`~libera_utils.io.manifest.MANIFEST_TIME_FORMAT`, UTC); its date is the day. Required.
-``l0_spans``
-    Each listed file's effective time span, ``{L0 file basename: [start, end]}``, as ISO 8601 strings with a UTC
-    offset: data time for a data-time-indexed APID, packet time otherwise. Required unless ``force`` is true, and then
-    not read.
-``force``
-    Optional JSON boolean, default false. True skips the coverage gate and writes the product from the data present.
 
-The run follows the daily L1A assembly of the L1A user guide. Unless ``force`` is true it applies the APID's day
-coverage policy (``day_coverage`` in ``l1a_processing_configs.yml``) to ``l0_spans`` and raises
-:class:`DayCoverageIncompleteError` when the day falls short. It parses the files, as ground-test captures when they are
-named ``LIBERA_SDC_<apid>_ccsds_...`` and as flight L0 PDS files otherwise, trims the dataset to the buffered day
-window, checks its data times, logs each data-time axis's coverage of the day and writes the APID's L1A product into
+The run does the parse, trim, check and measure of the daily L1A assembly in the L1A user guide. It applies no
+completeness check: whatever writes the manifest decides whether the day's L0 is complete, and the run writes the
+product from the files the manifest lists. It parses the files, as ground-test captures when they are named
+``LIBERA_SDC_<apid>_ccsds_...`` and as flight L0 PDS files otherwise, trims the dataset to the buffered day window,
+checks its data times, logs each data-time axis's coverage of the day and writes the APID's L1A product into
 ``PROCESSING_PATH``. On ``l1a-nom-hk`` it also writes the day's TRIMMED NOM-HK products
 (:func:`~libera_utils.l1a.nom_hk_trim.write_trimmed_nom_hk_products`). The output manifest lists every file written.
 """
@@ -30,17 +24,22 @@ import logging
 import os
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import xarray as xr
 from cloudpathlib import AnyPath, S3Path
 
-from libera_utils.constants import DataLevel, LiberaApid, ProcessingStepIdentifier
-from libera_utils.io.filenaming import AbstractValidFilename, L0Filename, LiberaGroundCcsdsFilename
+from libera_utils.constants import DataLevel, DataProductIdentifier, LiberaApid, ProcessingStepIdentifier
+from libera_utils.io.filenaming import (
+    AbstractValidFilename,
+    L0Filename,
+    LiberaDataProductFilename,
+    LiberaGroundCcsdsFilename,
+)
 from libera_utils.io.manifest import MANIFEST_TIME_FORMAT, Manifest, resolve_processing_step_id
 from libera_utils.io.netcdf import write_libera_data_product
-from libera_utils.l1a.day_coverage import evaluate_day_coverage, measure_time_axis_coverage
+from libera_utils.io.product_definition import ALGORITHM_VERSION_ATTRIBUTE
+from libera_utils.l1a.day_coverage import measure_time_axis_coverage
 from libera_utils.l1a.day_window import check_data_times, day_bounds, trim_l1a_to_day_window
 from libera_utils.l1a.l1a_packet_configs import get_l1a_product_definition_path, get_packet_config
 from libera_utils.l1a.nom_hk_trim import TrimmedRunTooLongError, write_trimmed_nom_hk_products
@@ -51,25 +50,16 @@ from libera_utils.logutil import configure_task_logging
 
 logger = logging.getLogger(__name__)
 
-#: The processing steps this runner writes, which are the steps whose product is an L1A product.
-L1A_STEPS: tuple[ProcessingStepIdentifier, ...] = tuple(
+#: The processing steps this algorithm runs for, which are the ones whose product is an L1A product.
+L1A_PROCESSING_STEPS: tuple[ProcessingStepIdentifier, ...] = tuple(
     step for step in ProcessingStepIdentifier if step.level is DataLevel.L1A
 )
 
 _START_TIME_KEY = "start_time"
-_L0_SPANS_KEY = "l0_spans"
-_FORCE_KEY = "force"
 
 
-class DayCoverageIncompleteError(ValueError):
-    """The day's L0 spans fall short of the APID's day coverage policy, and the run was not forced.
-
-    A forced run (``configuration["force"]`` true) writes the product from the data present instead.
-    """
-
-
-def l1a_step_cli_handler(parsed_args: argparse.Namespace) -> Path | S3Path:
-    """Run the L1A processing step an input manifest is for.
+def l1a_cli_handler(parsed_args: argparse.Namespace) -> Path | S3Path:
+    """Run the L1A algorithm on an input manifest.
 
     Parameters
     ----------
@@ -85,18 +75,16 @@ def l1a_step_cli_handler(parsed_args: argparse.Namespace) -> Path | S3Path:
     Raises
     ------
     ~libera_utils.io.manifest.ProcessingStepIdMismatchError
-        As :func:`run_l1a_step` raises it.
-    DayCoverageIncompleteError
-        As :func:`run_l1a_step` raises it.
+        As :func:`run_algorithm` raises it.
     ~libera_utils.l1a.nom_hk_trim.TrimmedRunTooLongError
-        As :func:`run_l1a_step` raises it.
+        As :func:`run_algorithm` raises it.
     ValueError
-        As :func:`run_l1a_step` raises it.
+        As :func:`run_algorithm` raises it.
     """
-    return run_l1a_step(AnyPath(parsed_args.manifest), parsed_args.processing_step_id)
+    return run_algorithm(AnyPath(parsed_args.manifest), parsed_args.processing_step_id)
 
 
-def run_l1a_step(
+def run_algorithm(
     manifest_path: Path | S3Path, processing_step_id: str | ProcessingStepIdentifier | None = None
 ) -> Path | S3Path:
     """Decode the manifest's L0 files into the applicable day's L1A product and write the output manifest.
@@ -121,23 +109,21 @@ def run_l1a_step(
     ------
     ~libera_utils.io.manifest.ProcessingStepIdMismatchError
         If the manifest and ``processing_step_id`` name different processing steps.
-    DayCoverageIncompleteError
-        If the run is not forced and the L0 spans fall short of the APID's day coverage policy.
     ~libera_utils.l1a.nom_hk_trim.TrimmedRunTooLongError
         On ``l1a-nom-hk``, if a calibration run starting on the day lasts past the day window. The day's product and
         its other TRIMMED products are written, and listed in the output manifest, before it is raised.
     ValueError
-        If no L1A processing step is named or the one named is not an L1A step; if ``PROCESSING_PATH`` is not set; if
-        ``start_time`` is missing or malformed, ``force`` is not a boolean, or, unforced, ``l0_spans`` is missing, is
-        malformed, has a timezone-naive endpoint, lacks a listed file or names a file not listed; if the manifest lists
-        no file, a file that is not an L0 file of the step's APID (a construction record included), or both
-        ground-test captures and flight files; if no time on the product's time axis falls on the day; or as packet
-        parsing and product writing raise it.
+        If no processing step is named or the one named is not an L1A processing step; if ``PROCESSING_PATH`` is not
+        set; if ``start_time`` is missing or malformed; if the manifest lists no file, a file that is not an L0 file
+        of the processing step's APID (a construction record included), or both ground-test captures and flight
+        files; if no time on the product's time axis falls on the day, or its times would name the product for
+        another day; or as packet parsing and product writing raise it.
     """
     input_manifest = Manifest.from_file(AnyPath(manifest_path))
-    step = resolve_processing_step_id(input_manifest, processing_step_id, L1A_STEPS, "L1A")
-    configure_task_logging(f"l1a_step_{step}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%S')}")
-    apid = step.products[0].associated_apid
+    step = resolve_processing_step_id(input_manifest, processing_step_id, L1A_PROCESSING_STEPS, "L1A")
+    configure_task_logging(f"l1a_algorithm_{step}_{datetime.now(UTC).strftime('%Y%m%dT%H%M%S')}")
+    product_id = step.products[0]
+    apid = product_id.associated_apid
 
     dropbox_path = os.getenv("PROCESSING_PATH")
     if not dropbox_path:
@@ -156,12 +142,6 @@ def run_l1a_step(
             f"form {MANIFEST_TIME_FORMAT}. Set it to the start of the applicable day, as "
             "Manifest.add_desired_time_range writes it."
         ) from err
-    force = configuration.get(_FORCE_KEY, False)
-    if not isinstance(force, bool):
-        raise ValueError(
-            f'The input manifest\'s configuration["{_FORCE_KEY}"] is {force!r}, which is not a boolean. Set it to '
-            "the JSON value true or false, or leave it out for false."
-        )
     files = list(input_manifest.files)
     if not files:
         raise ValueError(
@@ -171,24 +151,20 @@ def run_l1a_step(
     ground_data = _classify_l0_files(files, apid)
     logger.info(
         {
-            "msg": "L1A step input",
+            "msg": "L1A algorithm input",
             "processing_step_id": str(step),
             "apid": int(apid),
             "applicable_date": day.isoformat(),
             "n_files": len(files),
             "ground_data": ground_data,
-            "force": force,
         }
     )
-
-    if not force:
-        _check_coverage(configuration.get(_L0_SPANS_KEY), files, apid, day)
 
     dataset = parse_packets_to_l1a_dataset(files, apid, ground_data=ground_data)
     dataset = trim_l1a_to_day_window(dataset, day=day)
     check_data_times(dataset)
     time_variable = _product_time_variable(apid)
-    _require_time_on_day(dataset, time_variable, apid, day)
+    _require_time_on_day(dataset, time_variable, product_id, day)
     for axis in data_time_axes(dataset):
         coverage = measure_time_axis_coverage(dataset[axis].values, day=day)
         logger.info(
@@ -238,7 +214,7 @@ def _classify_l0_files(paths: list[str], apid: LiberaApid) -> bool:
     paths : list[str]
         The input manifest's files.
     apid : LiberaApid
-        The step's APID.
+        The processing step's APID.
 
     Returns
     -------
@@ -281,84 +257,6 @@ def _classify_l0_files(paths: list[str], apid: LiberaApid) -> bool:
     return True in kinds
 
 
-def _check_coverage(l0_spans: Any, files: list[str], apid: LiberaApid, day: date) -> None:
-    """Raise unless the listed files' spans pass the APID's day coverage policy for the day.
-
-    Parameters
-    ----------
-    l0_spans : typing.Any
-        The configuration's ``l0_spans``: ``{L0 file basename: [start, end]}``, ISO 8601 strings with a UTC offset.
-    files : list[str]
-        The input manifest's files; each must have a span, and no other file may.
-    apid : LiberaApid
-        The step's APID, whose ``day_coverage`` policy is applied.
-    day : datetime.date
-        The applicable day.
-
-    Raises
-    ------
-    DayCoverageIncompleteError
-        If the spans fall short of the policy.
-    ValueError
-        If ``l0_spans`` is missing or not a mapping, a span is not a pair of ISO 8601 times with a UTC offset, a listed
-        file has no span, or a span names a file the manifest does not list.
-    """
-    key = f'configuration["{_L0_SPANS_KEY}"]'
-    if not isinstance(l0_spans, dict):
-        raise ValueError(
-            f"The input manifest's {key} is {l0_spans!r}; an unforced L1A run needs each listed L0 file's span, "
-            f'{{basename: [start, end]}}. Set it, or set configuration["{_FORCE_KEY}"] true to write the product from '
-            "the data present without the coverage gate."
-        )
-    names = [AnyPath(path).name for path in files]
-    unlisted = sorted(set(l0_spans) - set(names))
-    if unlisted:
-        raise ValueError(
-            f"The input manifest's {key} names files the manifest does not list: {unlisted}. Give spans for exactly "
-            "the listed files."
-        )
-    intervals = []
-    for name in names:
-        if name not in l0_spans:
-            raise ValueError(f"The input manifest's {key} has no span for listed file {name}. Add its [start, end].")
-        span = l0_spans[name]
-        try:
-            start, end = (datetime.fromisoformat(value) for value in span)
-        except (TypeError, ValueError) as err:
-            raise ValueError(
-                f"The input manifest's {key}[{name!r}] is {span!r}, not a pair of ISO 8601 times. Give it as "
-                "[start, end] with a UTC offset, e.g. 2028-02-15T00:00:00+00:00."
-            ) from err
-        if start.tzinfo is None or end.tzinfo is None:
-            raise ValueError(
-                f"The input manifest's {key}[{name!r}] is {span!r}, whose times have no UTC offset. Give them with "
-                "one, e.g. 2028-02-15T00:00:00+00:00."
-            )
-        intervals.append((start, end))
-
-    policy = get_packet_config(apid).day_coverage
-    result = evaluate_day_coverage(intervals, day=day, policy=policy)
-    if not result.is_complete:
-        bounds = day_bounds(day)
-        required = "any data" if policy.window_coverage_frac is None else f"{policy.window_coverage_frac:.3f}"
-        raise DayCoverageIncompleteError(
-            f"APID {int(apid)} ({apid.name}) L0 for {day} falls short of its {policy.mode} day coverage policy over "
-            f"the window {bounds.window_start.isoformat()} to {bounds.window_end.isoformat()}: the spans "
-            f"{'reach' if result.covers_window else 'do not reach'} both window edges, and cover "
-            f"{result.window_frac:.3f} of the window against {required} required. Wait for the missing L0, or set "
-            f'configuration["{_FORCE_KEY}"] true to write the product from the data present.'
-        )
-    logger.info(
-        {
-            "msg": "L1A day coverage gate passed",
-            "apid": int(apid),
-            "applicable_date": day.isoformat(),
-            "coverage_mode": str(result.mode),
-            "window_frac": result.window_frac,
-        }
-    )
-
-
 def _product_time_variable(apid: LiberaApid) -> str:
     """Return the time variable that names the APID's L1A product, the one the L1A Preprocessor names it from.
 
@@ -383,10 +281,11 @@ def _product_time_variable(apid: LiberaApid) -> str:
     return packet_config.packet_time_coordinate
 
 
-def _require_time_on_day(dataset: xr.Dataset, time_variable: str, apid: LiberaApid, day: date) -> None:
-    """Raise unless a time on the product's time axis falls on the day itself, not only in its buffers.
+def _require_time_on_day(dataset: xr.Dataset, time_variable: str, product_id: DataProductIdentifier, day: date) -> None:
+    """Raise unless the product's time axis has a time on the day and its file would be named for the day.
 
-    A product with times only in a buffer would be named, and archived, under the adjacent day.
+    A product with times only in a buffer, or whose first and last times have their midpoint on the adjacent day,
+    would be named, and archived, under that adjacent day.
 
     Parameters
     ----------
@@ -394,16 +293,18 @@ def _require_time_on_day(dataset: xr.Dataset, time_variable: str, apid: LiberaAp
         The trimmed L1A dataset.
     time_variable : str
         The product's time variable.
-    apid : LiberaApid
-        Its APID, for the message.
+    product_id : DataProductIdentifier
+        The product the dataset is written as.
     day : datetime.date
         The applicable day.
 
     Raises
     ------
     ValueError
-        If no time on ``time_variable`` is in ``[day, day + 1)``.
+        If no time on ``time_variable`` is in ``[day, day + 1)``, or the applicable date of the product's filename
+        (:attr:`~libera_utils.io.filenaming.LiberaDataProductFilename.applicable_date`) is not ``day``.
     """
+    apid = product_id.associated_apid
     bounds = day_bounds(day)
     # The data axes are datetime64, which carries no timezone; the bounds are UTC by construction.
     day_start = np.datetime64(bounds.day_start.replace(tzinfo=None), "us")
@@ -415,4 +316,19 @@ def _require_time_on_day(dataset: xr.Dataset, time_variable: str, apid: LiberaAp
         raise ValueError(
             f"APID {int(apid)} ({apid.name}) has no {time_variable} time on {day} ({found}), so no product is written. "
             "Check that the manifest lists the L0 files of this day."
+        )
+    first = times.min().astype("datetime64[us]").item()
+    last = times.max().astype("datetime64[us]").item()
+    named_for = LiberaDataProductFilename.from_filename_parts(
+        product_name=product_id,
+        version=dataset.attrs[ALGORITHM_VERSION_ATTRIBUTE],
+        utc_start=first,
+        utc_end=last,
+    ).applicable_date
+    if named_for != day:
+        raise ValueError(
+            f"APID {int(apid)} ({apid.name}) {time_variable} times in the window of {day} run from "
+            f"{first.isoformat()} to {last.isoformat()}, so the product would be named for {named_for}, not {day}, and "
+            f"no product is written. List the rest of {day}'s L0 files in the manifest, or leave {day} without a "
+            "product when it has no more data."
         )
