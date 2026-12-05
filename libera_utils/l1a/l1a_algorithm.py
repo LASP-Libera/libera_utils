@@ -309,7 +309,7 @@ def _require_time_on_day(dataset: xr.Dataset, time_variable: str, product_id: Da
     # The data axes are datetime64, which carries no timezone; the bounds are UTC by construction.
     day_start = np.datetime64(bounds.day_start.replace(tzinfo=None), "us")
     day_end = np.datetime64(bounds.day_end.replace(tzinfo=None), "us")
-    times = np.asarray(dataset[time_variable].values)
+    times = dataset[time_variable].values
     on_day = int(np.count_nonzero((times >= day_start) & (times < day_end)))
     if on_day == 0:
         found = "none in its window" if times.size == 0 else f"{times.size}, all in its buffers"
