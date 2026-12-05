@@ -7,7 +7,7 @@ from libera_utils.aws import algorithm_registration, ecr_upload, l1a_join, s3_ut
 from libera_utils.aws import manual_processing as mp
 from libera_utils.constants import DataProductIdentifier, ProcessingStepIdentifier
 from libera_utils.footprint_matching import footprint_match_algorithm
-from libera_utils.l1a import l1a_step
+from libera_utils.l1a import l1a_algorithm
 from libera_utils.l1a.l1a_packet_configs import configured_apids
 from libera_utils.scene_identification import scene_id_algorithm
 from libera_utils.version import version as libera_utils_version
@@ -108,19 +108,19 @@ def parse_cli_args(cli_args: list):
         "when both are given",
     )
 
-    # ===================
-    # L1A PROCESSING STEP
-    # ===================
-    l1a_step_parser = subparsers.add_parser(
-        "l1a-step",
+    # =============
+    # L1A ALGORITHM
+    # =============
+    l1a_parser = subparsers.add_parser(
+        "l1a",
         help="decode one day of an APID's L0 files into its L1A product from a manifest file, for the L1A processing "
         "step the manifest's configuration or --processing_step_id names",
     )
-    l1a_step_parser.set_defaults(func=l1a_step.l1a_step_cli_handler)
-    l1a_step_parser.add_argument("manifest", type=str, help="path to the input manifest file")
-    l1a_step_parser.add_argument(
+    l1a_parser.set_defaults(func=l1a_algorithm.l1a_cli_handler)
+    l1a_parser.add_argument("manifest", type=str, help="path to the input manifest file")
+    l1a_parser.add_argument(
         "--processing_step_id",
-        choices=[str(step) for step in l1a_step.L1A_STEPS],
+        choices=[str(step) for step in l1a_algorithm.L1A_PROCESSING_STEPS],
         default=None,
         help="the L1A processing step to run; must match the input manifest's configuration processing_step_id "
         "when both are given",
@@ -299,6 +299,7 @@ def parse_cli_args(cli_args: list):
     # ===========================
     # L1A Processing
     # ===========================
+    # TODO[LIBSDC-913]: remove this command; a Dagster processing request for an l1a-* processing step replaces it.
     l1a_processing_parser = subparsers.add_parser(
         "l1a-processing",
         help="Request L1A 24-hour processing for an APID and an applicable date",

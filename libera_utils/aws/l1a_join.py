@@ -30,6 +30,8 @@ from libera_utils.time import to_date
 
 logger = logging.getLogger(__name__)
 
+# TODO[LIBSDC-913]: remove this module with the l1a-processing command, which a Dagster processing request replaces.
+
 # These values are part of the L1AProcessingRequest event contract and must match exactly what the L1A Preprocessor's
 # EventBridge rule expects. If they don't match, the event is not routed and nothing happens.
 L1A_PROCESSING_REQUEST_EVENT_SOURCE = "l1a-processing-request"

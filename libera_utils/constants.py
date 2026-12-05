@@ -14,7 +14,7 @@ CAL_RAD_SHARED_ECR_NAME = "cal-rad-docker-repo"
 L1A_SHARED_ECR_NAME = "l1a-docker-repo"
 
 # Shared state machine the L1A processing steps run on. libera_cdk names a shared state machine's Step Function
-# "<shared state machine>-processing-step-function", so every L1A step's step_function_name is
+# "<shared state machine>-processing-step-function", so every L1A processing step's step_function_name is
 # "l1a-processing-step-function".
 L1A_SHARED_STATE_MACHINE = "l1a"
 
@@ -711,7 +711,7 @@ class ProcessingStepIdentifier(StrEnum):
         return obj
 
     # L1A processing steps: one per APID, all on one image and one state machine. Each writes its APID's
-    # DECODED day product; l1a-nom-hk also writes the day's TRIMMED NOM-HK products (libera_utils.l1a.l1a_step).
+    # DECODED day product; l1a-nom-hk also writes the day's TRIMMED NOM-HK products (libera_utils.l1a.l1a_algorithm).
     l1a_sc_pos = (
         "l1a-sc-pos",
         [DataProductIdentifier.l1a_jpss_sc_pos_decoded],
