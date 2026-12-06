@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.32.0] - 2026-12-07
+
 ### Added
 
 - The ten L1A processing steps, one per APID: `ProcessingStepIdentifier.l1a_sc_pos`, `l1a_rad_sample`, `l1a_wfov_sci`, `l1a_axis_sample`, `l1a_nom_hk`, `l1a_pev_sw_stat`, `l1a_pec_sw_stat`, `l1a_rad_full`, `l1a_cal_full` and `l1a_cal_sample`, each producing its APID's DECODED product. All ten share the ECR repository `l1a-docker-repo` (`L1A_SHARED_ECR_NAME`) and the state machine `l1a` (`L1A_SHARED_STATE_MACHINE`), so each one's `step_function_name` is `l1a-processing-step-function`.
@@ -1281,7 +1283,8 @@ _Note:_ NOM-HK L1A changes the shape and dtype of five variables (replacing per-
 - Stub out project structure
 - Switch to Poetry for project dependency configuration and build management
 
-[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.31.1...HEAD
+[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.32.0...HEAD
+[5.32.0]: https://github.com/LASP-Libera/libera_utils/compare/5.31.1...5.32.0
 [5.31.1]: https://github.com/LASP-Libera/libera_utils/compare/5.31.0...5.31.1
 [5.31.0]: https://github.com/LASP-Libera/libera_utils/compare/5.30.0...5.31.0
 [5.30.0]: https://github.com/LASP-Libera/libera_utils/compare/5.29.0...5.30.0
