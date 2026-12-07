@@ -110,9 +110,11 @@ When it runs in a forked pool, the PSF aggregation's result is identical to the 
 ### What a run does
 
 1. Reads the input manifest and selects the product from `processing_step_id`.
-2. Sorts the manifest's files by product, and gives each reader the product uses the granules of its product.
-3. Selects the Libera inputs from the manifest by product ID. For FMATCH-CAM it also reads every CF-CAM file once
-   and matches each L1B footprint to its CF-CAM row by time.
+2. Sorts the manifest's files by product and selects the Libera inputs by product ID. Their applicable date, which
+   they must share, is the run's day.
+3. Gives each reader the product uses the granules of its product for that day (see
+   [Ancillary inputs](#ancillary-inputs)). For FMATCH-CAM it also reads every CF-CAM file once and matches each L1B
+   footprint to its CF-CAM row by time.
 4. Copies any S3 ancillary granule to a temporary local directory, because the readers open real files, and
    unpacks each version archive there (see [Version archives](#version-archives)), then writes the product
    `processing_step_id` selects, one file per Libera input.
@@ -125,7 +127,11 @@ The run logs its steps as structured JSON; the input manifest and the ancillary 
 ## Ancillary inputs
 
 Each external source has a reader, registered under its reader key, that reads one ancillary product, its
-`PRODUCT_ID`. The runner gives a reader every granule of that product listed in the manifest's `files`.
+`PRODUCT_ID`. The runner gives a reader every granule of that product listed in the manifest's `files`, except a
+reader whose `GRANULE_DATE_WINDOW` is zero (NISE and VIIRS AOD): it reads the one granule of the run's day, so it
+is given only the granule whose name gives that day, and the run raises `FmatchInputError` when the manifest lists
+none or several for the day. A manifest may therefore list each daily and hourly product for the days before and
+after the run's day as well, so footprints near midnight are matched against the neighbouring days' granules.
 
 | Reader key      | Product (`PRODUCT_ID`) | Source                                         | Instrument |
 | --------------- | ---------------------- | ---------------------------------------------- | ---------- |
@@ -155,7 +161,8 @@ granule whose own time span, read from its metadata (`AncillaryReader.granule_sp
 times widened by its reader's `GRANULE_DATE_WINDOW` raises `FmatchInputError`, naming the granule, its reader and
 the range it had to overlap. The NISE and VIIRS AOD readers read one daily granule, so their window is zero and only
 the granule of the input's own day is accepted. Every remaining reader except IGBP has a window of one day either
-side, so a granule from the input's previous or next day is accepted. IGBP has none, since MCD12Q1 is an annual map whose
+side, so a granule from the input's previous or next day is accepted, and every granule of the previous and next day
+is used. IGBP has none, since MCD12Q1 is an annual map whose
 newest year is applied to later dates.
 
 ### Version archives

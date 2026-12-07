@@ -19,7 +19,7 @@ import shutil
 import tempfile
 import zipfile
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -51,6 +51,7 @@ from libera_utils.io.filenaming import (
     AbstractDataProductFilename,
     AbstractValidFilename,
     AncillaryVersionArchiveFilename,
+    DailyAncillaryDataProductFilename,
     LiberaDataProductFilename,
 )
 from libera_utils.io.manifest import Manifest, resolve_processing_step_id
@@ -59,6 +60,8 @@ from libera_utils.logutil import configure_task_logging
 from libera_utils.version import version
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from libera_utils.footprint_matching.types import PseudoFootprint
 
 logger = logging.getLogger(__name__)
@@ -443,8 +446,9 @@ def run_algorithm(
         If the manifest and ``processing_step_id`` name different processing steps.
     FmatchInputError
         If a file in the manifest has a name that does not parse as a data product filename; if the manifest lists
-        no file of the runner's input product; if a FMATCH-CAM manifest lists no CF-CAM input; if it lists no granule
-        of the product of a reader the mode uses; if a version archive is not its reader's only granule or does not
+        no file of the runner's input product, or input files of more than one day; if a FMATCH-CAM manifest lists no
+        CF-CAM input; if it lists no granule of the product of a reader the mode uses, or, for a reader that reads one
+        granule a day, none or several for the run's day; if a version archive is not its reader's only granule or does not
         hold one release of its product's files; if an ancillary granule is dated outside its reader's window; if a
         CF-CAM or CF-CAM-CAMTIME input lacks a variable FMATCH reads from it; or if a CF-CAM or CF-CAM-CAMTIME input's
         ``cam_cloud_fraction`` does not state ``units`` ``"1"``.
@@ -470,23 +474,24 @@ def run_algorithm(
     if not dropbox_path:
         raise ValueError("PROCESSING_PATH environment variable is not set")
 
-    # Step 2: Sort the manifest's files by product, and locate the ancillary granules of this mode's readers.
-    logger.info("Step 2: Locating ancillary inputs")
+    # Step 2: Sort the manifest's files by product, and collect the input file(s), whose names give the run's day.
     files_by_product = manifest_files_by_product_id(input_manifest)
-    ancillary_inputs = ancillary_inputs_by_reader(files_by_product, config.mode)
-    granule_names_by_reader = {key: [AnyPath(path).name for path in paths] for key, paths in ancillary_inputs.items()}
-    logger.info({"msg": "Ancillary inputs", "granules": granule_names_by_reader})
-    ancillary_granule_names = [name for names in granule_names_by_reader.values() for name in names]
-
-    # Step 3: Collect the input file(s) from the manifest.
     input_label = config.input_product_id.value
-    logger.info("Step 3: Collecting %s input files from the manifest", input_label)
+    logger.info("Step 2: Collecting %s input files from the manifest", input_label)
     input_file_paths = files_by_product.get(config.input_product_id, [])
     if not input_file_paths:
         raise FmatchInputError(
             f"The input manifest lists no {input_label} file, which {config.mode.value} reads its footprints from. "
             f"Add the {input_label} file(s) for the run to the input manifest's files."
         )
+    day = processing_day(input_file_paths)
+
+    # Step 3: Locate the ancillary granules of this mode's readers for the run's day.
+    logger.info("Step 3: Locating ancillary inputs for %s", day.isoformat())
+    ancillary_inputs = ancillary_inputs_by_reader(files_by_product, config.mode, day)
+    granule_names_by_reader = {key: [AnyPath(path).name for path in paths] for key, paths in ancillary_inputs.items()}
+    logger.info({"msg": "Ancillary inputs", "granules": granule_names_by_reader})
+    ancillary_granule_names = [name for names in granule_names_by_reader.values() for name in names]
 
     # The CF-CAM inputs are read once here and matched to each L1B input below.
     cloud_fraction = None
@@ -602,13 +607,56 @@ def load_cf_cam_cloud_fraction(cf_cam_file_paths: list[str] | list[Path]) -> Rad
     )
 
 
+def processing_day(input_file_paths: Sequence[str]) -> date:
+    """Return the UTC day a run processes: the applicable date its input files share.
+
+    Parameters
+    ----------
+    input_file_paths : collections.abc.Sequence[str]
+        The run's input files (local paths or S3 urls) of its input product, from
+        :func:`manifest_files_by_product_id`.
+
+    Returns
+    -------
+    datetime.date
+        The applicable date of every input file.
+
+    Raises
+    ------
+    FmatchInputError
+        If an input file is not named as a Libera data product, or the input files' applicable dates differ.
+    """
+    days: dict[str, date] = {}
+    for path in input_file_paths:
+        name = AnyPath(path).name
+        parsed = AbstractValidFilename.from_file_path(path)
+        if not isinstance(parsed, LiberaDataProductFilename):
+            raise FmatchInputError(
+                f"The input file {name} is a {type(parsed).__name__}, not a Libera data product, so it gives the run "
+                "no day. List only the run's Libera input file(s) as its input product."
+            )
+        days[name] = parsed.applicable_date
+    if len(set(days.values())) > 1:
+        listed = ", ".join(f"{name} ({day.isoformat()})" for name, day in days.items())
+        raise FmatchInputError(
+            f"The input manifest lists input files of more than one day: {listed}. A run matches one day's footprints "
+            "against that day's ancillary granules, so list one day's input files per input manifest."
+        )
+    return next(iter(days.values()))
+
+
 def ancillary_inputs_by_reader(
-    files_by_product: dict[DataProductIdentifier, list[str]], mode: OperationalMode
+    files_by_product: dict[DataProductIdentifier, list[str]], mode: OperationalMode, day: date
 ) -> dict[str, list[Path | S3Path]]:
     """Map each reader active for ``mode`` to the manifest's granules of the product it reads.
 
-    Each reader reads one ancillary product, its ``PRODUCT_ID``, and is given every granule of that product in the
-    manifest, in manifest order. Granules of products no active reader reads are not used.
+    Each reader reads one ancillary product, its ``PRODUCT_ID``. A manifest may list a daily or hourly product's
+    granules for the days either side of the run's day as well as the day itself. A reader whose
+    ``GRANULE_DATE_WINDOW`` is zero days (NISE and VIIRS AOD) reads the one granule of the run's day, so it is given
+    only the granule whose name gives ``day`` as its applicable date. Every other reader is given every granule of its
+    product, and its granules are date-checked against the footprints later
+    (:func:`check_ancillary_granule_dates`). Granules are kept in manifest order, and granules of products no active
+    reader reads are not used.
 
     Parameters
     ----------
@@ -616,6 +664,8 @@ def ancillary_inputs_by_reader(
         The manifest's files by product, from :func:`manifest_files_by_product_id`.
     mode : OperationalMode
         The FMATCH operational mode being run, which sets the active readers.
+    day : datetime.date
+        The UTC day the run processes, from :func:`processing_day`.
 
     Returns
     -------
@@ -625,15 +675,24 @@ def ancillary_inputs_by_reader(
     Raises
     ------
     FmatchInputError
-        If the manifest lists no granule of the product of one or more active readers.
+        If the manifest lists no granule of the product of one or more active readers; lists granules of a
+        zero-window reader's product but none for ``day``; or lists several for ``day``.
+    TypeError
+        If a zero-window reader's product is not named by a
+        :class:`~libera_utils.io.filenaming.DailyAncillaryDataProductFilename`, so its granules give no day.
     """
     ancillary_inputs: dict[str, list[Path | S3Path]] = {}
     missing: list[str] = []
     for reader_key in sorted(ReaderRegistry.get_readers_for_mode(mode)):
-        product_id = ReaderRegistry.get(reader_key).PRODUCT_ID
+        reader = ReaderRegistry.get(reader_key)
+        product_id = reader.PRODUCT_ID
         granules = files_by_product.get(product_id, [])
         if not granules:
             missing.append(f"{product_id.value} (reader {reader_key})")
+        elif reader.GRANULE_DATE_WINDOW == np.timedelta64(0, "D"):
+            granules = _granules_of_day(granules, reader_key, day)
+            if not granules:
+                missing.append(f"{product_id.value} for {day.isoformat()} (reader {reader_key})")
         ancillary_inputs[reader_key] = [AnyPath(granule) for granule in granules]
     if missing:
         raise FmatchInputError(
@@ -641,6 +700,51 @@ def ancillary_inputs_by_reader(
             "granule(s) of each to the manifest's files."
         )
     return ancillary_inputs
+
+
+def _granules_of_day(granules: list[str], reader_key: str, day: date) -> list[str]:
+    """Return the granules whose names give ``day`` as their applicable date: none or one.
+
+    Parameters
+    ----------
+    granules : list[str]
+        The manifest's granules of a zero-window reader's product.
+    reader_key : str
+        The reader's registry key, for messages.
+    day : datetime.date
+        The UTC day the run processes.
+
+    Returns
+    -------
+    list[str]
+        The granule of ``day``, or an empty list when the manifest lists none.
+
+    Raises
+    ------
+    FmatchInputError
+        If the manifest lists more than one granule for ``day``.
+    TypeError
+        If a granule's name is not a :class:`~libera_utils.io.filenaming.DailyAncillaryDataProductFilename`.
+    """
+    of_day: list[str] = []
+    for granule in granules:
+        parsed = AbstractValidFilename.from_file_path(granule)
+        if not isinstance(parsed, DailyAncillaryDataProductFilename):
+            raise TypeError(
+                f"Reader {reader_key!r} has a GRANULE_DATE_WINDOW of zero days, so the run gives it the granule of its "
+                f"day, but {AnyPath(granule).name} is a {type(parsed).__name__}, whose name gives no applicable date. "
+                "Give the reader a nonzero window, or a product named by a DailyAncillaryDataProductFilename."
+            )
+        if parsed.applicable_date == day:
+            of_day.append(granule)
+    if len(of_day) > 1:
+        raise FmatchInputError(
+            f"The input manifest lists {len(of_day)} granules for {day.isoformat()} of the product reader "
+            f"{reader_key!r} reads one granule a day of: {', '.join(AnyPath(granule).name for granule in of_day)}. "
+            "List only the granule to use for that day."
+        )
+    logger.info("Reader %r: the granule for %s, of %d listed", reader_key, day.isoformat(), len(granules))
+    return of_day
 
 
 def _materialize_ancillary_inputs(

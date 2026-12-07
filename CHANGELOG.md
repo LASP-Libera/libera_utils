@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A FMATCH run's input manifest may list each daily and hourly ancillary product's granules for the day before and the day after the run's day as well as the day itself. The run's day is the applicable date its Libera input files share (`footprint_match_algorithm.processing_day`); a manifest whose input files apply to different days raises `FmatchInputError`. A reader whose `GRANULE_DATE_WINDOW` is zero days (NISE and VIIRS AOD) is given only its product's granule for that day, and the run raises `FmatchInputError` when the manifest lists none or several for the day; every other reader is given every granule of its product, as before.
+- **BREAKING:** `footprint_match_algorithm.ancillary_inputs_by_reader` takes the run's day as a third argument.
+
 ## [5.34.0] - 2026-12-10
 
 ### Added

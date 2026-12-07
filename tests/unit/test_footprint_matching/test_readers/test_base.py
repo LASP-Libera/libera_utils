@@ -1263,6 +1263,25 @@ class TestFilePaths:
         with pytest.raises(ValueError, match="one granule per period"):
             _ = two.single_file_path
 
+    @pytest.mark.parametrize(
+        "reader_key",
+        [
+            key
+            for key in ReaderRegistry.list_readers()
+            if ReaderRegistry.get(key).GRANULE_DATE_WINDOW == np.timedelta64(0, "D")
+        ],
+    )
+    def test_zero_window_reader_reads_one_granule(self, tmp_path, reader_key):
+        """A built-in reader with a zero-day ``GRANULE_DATE_WINDOW`` raises when loading two granules.
+
+        The FMATCH runner gives such a reader only its day's granule because the reader reads one, so the window and
+        the reader's use of ``single_file_path`` must agree.
+        """
+        (tmp_path / "a").touch()
+        (tmp_path / "b").touch()
+        with pytest.raises(ValueError, match="one granule per period"):
+            ReaderRegistry.get(reader_key)([tmp_path / "a", tmp_path / "b"]).preload()
+
     def test_no_file_raises(self):
         """Constructing a reader with no staged granule raises ``ValueError``.
 

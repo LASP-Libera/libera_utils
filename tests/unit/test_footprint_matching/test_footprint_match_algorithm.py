@@ -5,6 +5,7 @@ import logging
 import re
 import shutil
 import zipfile
+from datetime import date
 from pathlib import Path
 
 import netCDF4
@@ -27,6 +28,7 @@ from libera_utils.footprint_matching.footprint_match_algorithm import (
     load_cf_cam_cloud_fraction,
     load_l1b_radiometer_inputs,
     manifest_files_by_product_id,
+    processing_day,
     resolve_runner_config,
     run_algorithm,
     run_footprint_matching,
@@ -41,6 +43,7 @@ from libera_utils.io.manifest import (
     ManifestType,
     ProcessingStepIdMismatchError,
 )
+from tests.plugins.footprint_matching_fixtures import L1B_DAY
 from tests.plugins.manifest_fixtures import FMATCH_STAGED_GRANULE_NAMES, FMATCH_STAGED_IGBP_TILE_NAME
 
 # The shortened real CF-CAM granule under tests/test_data/footprint_matching; its README says what was kept.
@@ -50,6 +53,9 @@ CAM = ProcessingStepIdentifier.aux_fmatch_cam
 CAM_CAMTIME = ProcessingStepIdentifier.aux_fmatch_cam_camtime
 IMAGER = ProcessingStepIdentifier.aux_fmatch_imager
 IMAGER_CAMTIME = ProcessingStepIdentifier.aux_fmatch_imager_camtime
+
+# The day of the synthetic Libera inputs, on which every staged ancillary granule is dated.
+RUN_DAY: date = L1B_DAY.astype(object)
 
 
 @pytest.fixture
@@ -181,7 +187,7 @@ class TestCameraTimescaleInputs:
         config = RUNNER_CONFIGS[step]
         staged = stage_fmatch_ancillary_granules(tmp_path / "ancillary", config.mode, empty=True)
         ancillary_inputs = ancillary_inputs_by_reader(
-            {product_id: [str(path)] for product_id, path in staged.items()}, config.mode
+            {product_id: [str(path)] for product_id, path in staged.items()}, config.mode, RUN_DAY
         )
 
         with caplog.at_level(logging.WARNING):
@@ -229,27 +235,84 @@ class TestAncillaryInputsByReader:
         }
 
     def test_every_active_reader_gets_its_products_granules(self, files_by_product):
-        resolved = ancillary_inputs_by_reader(files_by_product, self.MODE)
+        resolved = ancillary_inputs_by_reader(files_by_product, self.MODE, RUN_DAY)
 
         assert list(resolved) == sorted(ReaderRegistry.get_readers_for_mode(self.MODE))
         for reader_key, granules in resolved.items():
             assert granules == [S3Path(path) for path in files_by_product[ReaderRegistry.get(reader_key).PRODUCT_ID]]
 
     def test_every_granule_of_the_product_is_kept_in_order(self, files_by_product, tmp_path):
-        local = tmp_path / "NISE_AMSR2_20260611.HDFEOS"
-        files_by_product[DataProductIdentifier.anc_nsidc_ice_snow].append(str(local))
+        local = tmp_path / "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.2026061101.nc"
+        files_by_product[DataProductIdentifier.anc_ceres_noaa20_ssf].append(str(local))
 
-        resolved = ancillary_inputs_by_reader(files_by_product, self.MODE)
+        resolved = ancillary_inputs_by_reader(files_by_product, self.MODE, RUN_DAY)
 
-        assert resolved["NISE"] == [
-            S3Path(f"s3://bucket/{FMATCH_STAGED_GRANULE_NAMES[DataProductIdentifier.anc_nsidc_ice_snow]}"),
+        assert resolved["CERES_SSF"] == [
+            S3Path(f"s3://bucket/{FMATCH_STAGED_GRANULE_NAMES[DataProductIdentifier.anc_ceres_noaa20_ssf]}"),
             local,
         ]
+
+    @pytest.mark.parametrize(
+        ("reader_key", "names"),
+        [
+            ("NISE", ["NISE_AMSR2_20260610.HDFEOS", "NISE_AMSR2_20260611.HDFEOS", "NISE_AMSR2_20260612.HDFEOS"]),
+            (
+                "VIIRS_AOD",
+                [
+                    "AERDB_D3_VIIRS_NOAA20.A2026161.021.2026165001045.nc",
+                    "AERDB_D3_VIIRS_NOAA20.A2026162.021.2026166001045.nc",
+                    "AERDB_D3_VIIRS_NOAA20.A2026163.021.2026167001045.nc",
+                ],
+            ),
+        ],
+    )
+    def test_zero_window_reader_gets_only_the_run_days_granule(self, files_by_product, reader_key, names):
+        files_by_product[ReaderRegistry.get(reader_key).PRODUCT_ID] = [f"s3://bucket/{name}" for name in names]
+
+        resolved = ancillary_inputs_by_reader(files_by_product, self.MODE, RUN_DAY)
+
+        assert resolved[reader_key] == [S3Path(f"s3://bucket/{names[1]}")]
+
+    def test_other_readers_get_the_neighbouring_days_too(self, files_by_product):
+        names = [
+            "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.2026061023.nc",
+            "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.2026061100.nc",
+            "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.2026061200.nc",
+        ]
+        files_by_product[DataProductIdentifier.anc_ceres_noaa20_ssf] = [f"s3://bucket/{name}" for name in names]
+
+        resolved = ancillary_inputs_by_reader(files_by_product, self.MODE, RUN_DAY)
+
+        assert resolved["CERES_SSF"] == [S3Path(f"s3://bucket/{name}") for name in names]
+
+    def test_zero_window_reader_without_the_run_days_granule_raises(self, files_by_product):
+        files_by_product[DataProductIdentifier.anc_nsidc_ice_snow] = [
+            "s3://bucket/NISE_AMSR2_20260610.HDFEOS",
+            "s3://bucket/NISE_AMSR2_20260612.HDFEOS",
+        ]
+
+        with pytest.raises(FmatchInputError, match=r"no granule of NSIDC-ICE-SNOW for 2026-06-11 \(reader NISE\)"):
+            ancillary_inputs_by_reader(files_by_product, self.MODE, RUN_DAY)
+
+    def test_zero_window_reader_with_two_granules_of_the_day_raises(self, files_by_product):
+        files_by_product[DataProductIdentifier.anc_viirs_noaa20_aod] = [
+            "s3://bucket/AERDB_D3_VIIRS_NOAA20.A2026162.021.2026166001045.nc",
+            "s3://bucket/AERDB_D3_VIIRS_NOAA20.A2026162.021.2026170001045.nc",
+        ]
+
+        with pytest.raises(FmatchInputError, match="2 granules for 2026-06-11"):
+            ancillary_inputs_by_reader(files_by_product, self.MODE, RUN_DAY)
+
+    def test_zero_window_reader_of_an_undated_product_raises(self, files_by_product, monkeypatch):
+        monkeypatch.setattr(ReaderRegistry.get("IGBP"), "GRANULE_DATE_WINDOW", np.timedelta64(0, "D"))
+
+        with pytest.raises(TypeError, match="IGBP"):
+            ancillary_inputs_by_reader(files_by_product, self.MODE, RUN_DAY)
 
     def test_product_no_active_reader_reads_is_not_used(self, files_by_product):
         files_by_product[DataProductIdentifier.anc_era5_pressure_level] = ["s3://bucket/era5_pressure.nc"]
 
-        assert "ERA5_Pressure" not in ancillary_inputs_by_reader(files_by_product, self.MODE)
+        assert "ERA5_Pressure" not in ancillary_inputs_by_reader(files_by_product, self.MODE, RUN_DAY)
 
     def test_active_readers_without_granules_raise_naming_each_product(self, files_by_product):
         del files_by_product[DataProductIdentifier.anc_nsidc_ice_snow]
@@ -258,7 +321,25 @@ class TestAncillaryInputsByReader:
         with pytest.raises(
             FmatchInputError, match=r"no granule of MODIS-IGBP \(reader IGBP\), NSIDC-ICE-SNOW \(reader NISE\)"
         ):
-            ancillary_inputs_by_reader(files_by_product, self.MODE)
+            ancillary_inputs_by_reader(files_by_product, self.MODE, RUN_DAY)
+
+
+class TestProcessingDay:
+    """A run's day is the applicable date its input files share."""
+
+    def test_returns_the_shared_day(self, l1b_radiometer_file_factory):
+        assert processing_day([str(l1b_radiometer_file_factory())]) == RUN_DAY
+
+    def test_inputs_of_two_days_raise(self, l1b_radiometer_file_factory):
+        first = l1b_radiometer_file_factory()
+        second = first.with_name(first.name.replace("20260611T", "20260612T"))
+
+        with pytest.raises(FmatchInputError, match="more than one day"):
+            processing_day([str(first), str(second)])
+
+    def test_a_non_libera_input_raises(self):
+        with pytest.raises(FmatchInputError, match="not a Libera data product"):
+            processing_day(["s3://bucket/NISE_AMSR2_20260611.HDFEOS"])
 
 
 class TestMaterializeAncillaryInputs:
@@ -780,7 +861,7 @@ class TestCheckAncillaryGranuleDates:
             cloud_fraction = load_cf_cam_cloud_fraction([cf_cam_file_factory(expected_times)])
         staged = stage_fmatch_ancillary_granules(tmp_path / "ancillary", config.mode, empty=True)
         ancillary_inputs = ancillary_inputs_by_reader(
-            {product_id: [str(path)] for product_id, path in staged.items()}, config.mode
+            {product_id: [str(path)] for product_id, path in staged.items()}, config.mode, RUN_DAY
         )
         checked = {}
 
