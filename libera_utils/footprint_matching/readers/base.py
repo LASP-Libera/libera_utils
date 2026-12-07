@@ -53,8 +53,8 @@ Every reader but IGBP (an annual map) reports the time span a granule covers, re
 metadata (:meth:`AncillaryReader.granule_span`), and declares how far outside a Libera
 input's footprint time range that span may lie (``GRANULE_DATE_WINDOW``). The FMATCH
 runner rejects a staged granule outside that window before aggregating, so a granule
-from the wrong day is reported rather than applied. A window of zero days also chooses the
-granule: the runner gives such a reader only the manifest's granule of the run's day.
+from the wrong day is reported rather than applied. The window does not choose which
+granule a reader reads.
 
 Auto-registration via ``__init_subclass__``
 -------------------------------------------
@@ -320,8 +320,7 @@ class AncillaryReader(abc.ABC):
         How far outside a Libera input's footprint time range a staged granule's span
         (:meth:`granule_span`) may lie before the FMATCH runner rejects the granule.
         Defaults to ``DEFAULT_GRANULE_DATE_WINDOW`` (1 day); a reader that reads the one
-        granule of the input's day sets 0 days, so the runner gives it only that day's
-        granule from the manifest and accepts no other.
+        granule of the input's day sets 0 days, so only that day's granule is accepted.
         ``None`` exempts the reader from the check, for a source applied to dates outside its
         own span (IGBP's annual land-cover map); a reader with a window must implement
         :meth:`granule_span`.
