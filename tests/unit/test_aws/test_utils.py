@@ -59,8 +59,11 @@ def test_get_l2_team_role_session_assumes_the_role_again_before_its_credentials_
         "Arn": "arn:aws:sts::123456789012:assumed-role/L2DeveloperBaseRole/session-name",
     }
     mock_sts.assume_role.side_effect = [
-        {"Credentials": {"AccessKeyId": "first", "SecretAccessKey": "b", "SessionToken": "c", "Expiration": expiry}}
-        for expiry in (datetime.now(UTC) + timedelta(seconds=30), datetime.now(UTC) + timedelta(hours=1))
+        {"Credentials": {"AccessKeyId": key, "SecretAccessKey": "b", "SessionToken": "c", "Expiration": expiry}}
+        for key, expiry in (
+            ("first", datetime.now(UTC) + timedelta(seconds=30)),
+            ("second", datetime.now(UTC) + timedelta(hours=1)),
+        )
     ]
     base_session = MagicMock()
     base_session.client.return_value = mock_sts
@@ -74,9 +77,13 @@ def test_get_l2_team_role_session_assumes_the_role_again_before_its_credentials_
 
     with patch("libera_utils.aws.utils.boto3.Session", side_effect=make_session):
         session = utils.get_l2_team_role_session(profile_name="test-profile")
-        session.get_credentials().get_frozen_credentials()
+        frozen = session.get_credentials().get_frozen_credentials()
 
     assert mock_sts.assume_role.call_count == 2
+    assert frozen.access_key == "second"
+    assert [c.kwargs["RoleArn"] for c in mock_sts.assume_role.call_args_list] == [
+        "arn:aws:iam::123456789012:role/L2Developer/LiberaUtils"
+    ] * 2
     assert session.region_name == "us-west-2"
 
 
