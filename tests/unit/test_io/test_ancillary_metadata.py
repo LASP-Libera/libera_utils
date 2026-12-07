@@ -3,7 +3,9 @@
 import datetime as dt
 import shutil
 
+import h5py
 import netCDF4
+import numpy as np
 import pytest
 from pyhdf import SD
 
@@ -13,6 +15,9 @@ from libera_utils.io.filenaming import AbstractValidFilename
 SSF_NAME = "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.2026061100.nc"
 CLDPIX_NAME = "CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2020041015.nc"
 NISE_NAME = "NISE_AMSR2_20260611.HDFEOS"
+SDR_RADIANCE_NAME = "IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5"
+SDR_GEOLOCATION_NAME = "ICDBG_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5"
+SDR_CREATION_TIME = dt.datetime(2024, 10, 4, 19, 24, 14, 197049, tzinfo=dt.UTC)
 
 NISE_CORE_METADATA = """GROUP                  = INVENTORYMETADATA
   GROUP                  = ECSDATAGRANULE
@@ -63,6 +68,22 @@ def _write_nise(path, core_metadata=None):
     return path
 
 
+def _write_viirs_sdr(path, collection, granule_versions):
+    """Write an HDF5 file at path with one granule dataset per version, in the JPSS IDPS layout.
+
+    A version of None leaves that granule without its N_Algorithm_Version attribute. IDPS stores a string attribute
+    as a 1 x 1 array of fixed-length bytes.
+    """
+    with h5py.File(path, "w") as hdf:
+        group = hdf.create_group(f"Data_Products/{collection}")
+        group.create_dataset(f"{collection}_Aggr", data=np.zeros(1))
+        for number, version in enumerate(granule_versions):
+            granule = group.create_dataset(f"{collection}_Gran_{number}", data=np.zeros(1))
+            if version is not None:
+                granule.attrs["N_Algorithm_Version"] = np.array([[version.encode("ascii")]], dtype="S12")
+    return path
+
+
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
@@ -91,6 +112,56 @@ def test_read_ancillary_file_metadata_from_sample_granules(fmatch_real_data_path
 
     assert metadata == expected
     assert metadata.revision.tzinfo is dt.UTC
+
+
+@pytest.mark.parametrize(
+    ("name", "collection"),
+    [
+        pytest.param(SDR_RADIANCE_NAME, "VIIRS-DualGain-Cal-IP", id="radiance"),
+        pytest.param(SDR_GEOLOCATION_NAME, "VIIRS-MOD-UNAGG-GEO", id="geolocation"),
+    ],
+)
+def test_read_ancillary_file_metadata_reads_a_viirs_sdr_algorithm_version(tmp_path, name, collection):
+    """A VIIRS SDR file's version is its granule's N_Algorithm_Version; its revision is the name's creation time."""
+    filename = AbstractValidFilename.from_file_path(_write_viirs_sdr(tmp_path / name, collection, ["1.O.000.014"]))
+
+    assert read_ancillary_file_metadata(filename) == AncillaryFileMetadata(
+        version="1.O.000.014", revision=SDR_CREATION_TIME
+    )
+
+
+def test_read_ancillary_file_metadata_reads_an_aggregate_whose_granules_agree(tmp_path):
+    """An aggregate of granules made by one algorithm version has that version."""
+    path = _write_viirs_sdr(tmp_path / SDR_RADIANCE_NAME, "VIIRS-DualGain-Cal-IP", ["1.O.000.014", "1.O.000.014"])
+
+    assert read_ancillary_file_metadata(AbstractValidFilename.from_file_path(path)).version == "1.O.000.014"
+
+
+@pytest.mark.parametrize(
+    ("granule_versions", "message"),
+    [
+        pytest.param([], "no N_Algorithm_Version attribute", id="no-granule-dataset"),
+        pytest.param([None], "no N_Algorithm_Version attribute", id="granule-without-the-attribute"),
+        pytest.param(["1.O.000.014", None], "no N_Algorithm_Version attribute", id="one-granule-without-it"),
+        pytest.param(["1.O.000.014", "1.O.000.015"], "different N_Algorithm_Version values", id="granules-disagree"),
+    ],
+)
+def test_read_ancillary_file_metadata_rejects_a_viirs_sdr_file_without_one_version(tmp_path, granule_versions, message):
+    """A VIIRS SDR file with no version to read, or with two, raises rather than guessing one."""
+    path = _write_viirs_sdr(tmp_path / SDR_RADIANCE_NAME, "VIIRS-DualGain-Cal-IP", granule_versions)
+
+    with pytest.raises(ValueError, match=message):
+        read_ancillary_file_metadata(AbstractValidFilename.from_file_path(path))
+
+
+def test_read_ancillary_file_metadata_rejects_a_viirs_sdr_file_without_data_products(tmp_path):
+    """A VIIRS SDR file cut down to its All_Data group has no granule metadata, so no version."""
+    path = tmp_path / SDR_RADIANCE_NAME
+    with h5py.File(path, "w") as hdf:
+        hdf.create_group("All_Data/VIIRS-DualGain-Cal-IP_All")
+
+    with pytest.raises(ValueError, match="no N_Algorithm_Version attribute"):
+        read_ancillary_file_metadata(AbstractValidFilename.from_file_path(path))
 
 
 def test_read_ancillary_file_metadata_converts_an_offset_to_utc(tmp_path):

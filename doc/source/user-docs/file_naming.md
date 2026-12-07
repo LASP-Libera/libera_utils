@@ -60,7 +60,7 @@ their classes parse those names and do not build them. ERA5 is the exception: th
 | --------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | --------------------------------------------- | -------------------------- | ------------------------------------------------------------- |
 | `CeresFilename`                   | `CERES-NOAA20-SSF`, `CERES-NOAA20-CLDPIX`                                | `CER_SSF_NOAA20-FM6-VIIRS_Edition1C_101103.2023010100.nc`                                      | Production strategy (`Edition1C`, `1P9test`)                | None: the production time is in the file      | The granule's start hour   | The hour                                                      |
 | `ModisViirsDailyFilename`         | `VIIRS-NOAA20-AOD`, `VIIRS-NOAA20-CLOUD-PROPERTIES`, `VIIRS-NOAA20-BRDF` | `AERDB_D3_VIIRS_NOAA20.A2026270.021.2026274001051.nc`                                          | Collection (`021`)                                          | The production time (`2026274001051`)         | The `A` (acquisition) date | The applicable day                                            |
-| `ViirsSdrFilename`                | `VIIRS-NOAA20-M4-SDR`                                                    | `IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5` (or `ICDBG_`) | None: the name carries no version                           | The creation time (`c` field)                 | The `d` (start) date       | The start and stop times (`t`, `e`)                           |
+| `ViirsSdrFilename`                | `VIIRS-NOAA20-M4-SDR` (`IVCDB_`), `VIIRS-NOAA20-M4-GEO` (`ICDBG_`)       | `IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5` (or `ICDBG_`) | None: the name carries no version; the file gives one       | The creation time (`c` field)                 | The `d` (start) date       | The start and stop times (`t`, `e`)                           |
 | `NsidcNiseFilename`               | `NSIDC-ICE-SNOW`                                                         | `NISE_AMSR2_20260610.HDFEOS`                                                                   | None: `VERSIONID` is in the file                            | None: `PRODUCTIONDATETIME` is in the file     | The date in the name       | The applicable day                                            |
 | `AncillaryVersionArchiveFilename` | `MODIS-IGBP`, `NSIDC-LAND-OCEAN-MASK`                                    | `MODIS-IGBP_061_20250724_R20261020T120000000000.zip`                                           | IGBP: production date (`20250724`); mask: its version (`1`) | The `R` field, when the SDC built the archive | The version                | IGBP: production date to two calendar years later; mask: None |
 | `Era5Filename`                    | `ERA5-PRESSURE-LEVEL`, `ERA5-SINGLE-LEVEL`                               | `ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250101T230000_R20251028T120000000000.nc`      | Stream: `ERA5` (final) or `ERA5T` (preliminary)             | The `R` field, when the SDC named the file    | Date of `utc_start`        | The first and last hourly steps                               |
@@ -124,11 +124,15 @@ Each ancillary file also gives `partition_key`, `version` and `revision` (see Pa
 (`member_filename`), an IGBP tile's `revision` is its production time, and a mask grid's is `None`. A version
 archive's `revision` is the `R` time the SDC built the zip, not any tile's time.
 
-A CERES or NISE file's revision, and a NISE file's version (`VERSIONID`), are in the file itself, and
+A CERES or NISE file's revision, a NISE file's version (`VERSIONID`) and a VIIRS SDR file's version
+(`N_Algorithm_Version`) are in the file itself, and
 `libera_utils.io.ancillary_metadata.read_ancillary_file_metadata` reads them: CERES SSF's `date_created`, CERES
-CLDPIX's `processTime` (which gives no zone and is read as UTC), and NISE's core-metadata `PRODUCTIONDATETIME` and
-`VERSIONID`. A missing or unparsable value raises `ValueError`. A filename class never opens its file; the Data
-Ingester records NISE's `VERSIONID` as its version.
+CLDPIX's `processTime` (which gives no zone and is read as UTC), NISE's core-metadata `PRODUCTIONDATETIME` and
+`VERSIONID`, and the `N_Algorithm_Version` attribute of a VIIRS SDR file's granule datasets
+(`Data_Products/<collection>/<collection>_Gran_<n>`), radiance and geolocation files alike. A missing or unparsable
+value raises `ValueError`, and so does a VIIRS SDR aggregate whose granules give different versions. A filename
+class never opens its file; the Data Ingester records NISE's `VERSIONID` and a VIIRS SDR file's
+`N_Algorithm_Version` as their versions.
 
 The ERA5 name follows the Libera data product form: `utc_start` and `utc_end` are the first and last hourly steps in
 the file (`YYYYMMDDTHHMMSS`), and `revision` is the time the SDC named it, `R` followed by `YYYYMMDDTHHMMSSffffff`.
