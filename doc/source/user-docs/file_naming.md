@@ -56,42 +56,33 @@ External ancillary products (`DataLevel.ANC`) are ingested under the names their
 their classes parse those names and do not build them. ERA5 is the exception: the SDC names its CDS downloads.
 `AbstractValidFilename.from_file_path` recognizes every form below.
 
-| Class                             | Products                                         | Form                                                                                           | `version`                                                   | `revision`                                    | Partition key                                           | Coverage (`utc_start` / `utc_end`)                            |
-| --------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------- |
-| `CeresFilename`                   | `CERES-NOAA20-SSF`, `-CLDPIX`                    | `CER_SSF_NOAA20-FM6-VIIRS_Edition1C_101103.2023010100.nc`                                      | Production strategy (`Edition1C`, `1P9test`)                | None: the production time is in the file      | The granule's start hour                                | The hour                                                      |
-| `ModisViirsDailyFilename`         | `VIIRS-NOAA20-AOD`, `-CLOUD-PROPERTIES`, `-BRDF` | `AERDB_D3_VIIRS_NOAA20.A2026270.021.2026274001051.nc`                                          | Collection (`021`)                                          | The production time (`2026274001051`)         | The `A` date (BRDF: the ninth day of its 16-day window) | The applicable day                                            |
-| `ViirsSdrFilename`                | `VIIRS-NOAA20-M4-SDR`                            | `IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5` (or `ICDBG_`) | None: the name carries no version                           | The creation time (`c` field)                 | The `d` (start) date                                    | The start and stop times (`t`, `e`)                           |
-| `NsidcNiseFilename`               | `NSIDC-ICE-SNOW`                                 | `NISE_AMSR2_20260610.HDFEOS`                                                                   | None: `VERSIONID` is in the file                            | None: `PRODUCTIONDATETIME` is in the file     | The named date                                          | The applicable day                                            |
-| `AncillaryVersionArchiveFilename` | `MODIS-IGBP`, `NSIDC-LAND-OCEAN-MASK`            | `MODIS-IGBP_061_20250724_R20261020T120000000000.zip`                                           | IGBP: production date (`20250724`); mask: its version (`1`) | The `R` field, when the SDC built the archive | The version                                             | IGBP: production date to two calendar years later; mask: None |
-| `Era5Filename`                    | `ERA5-PRESSURE-LEVEL`, `ERA5-SINGLE-LEVEL`       | `ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250101T230000_R20251028T120000000000.nc`      | Stream: `ERA5` (final) or `ERA5T` (preliminary)             | The `R` field, when the SDC named the file    | Date of `utc_start`                                     | The first and last hourly steps                               |
+| Class                             | Products                                                                 | Form                                                                                           | `version`                                                   | `revision`                                    | Partition key              | Coverage (`utc_start` / `utc_end`)                            |
+| --------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | --------------------------------------------- | -------------------------- | ------------------------------------------------------------- |
+| `CeresFilename`                   | `CERES-NOAA20-SSF`, `CERES-NOAA20-CLDPIX`                                | `CER_SSF_NOAA20-FM6-VIIRS_Edition1C_101103.2023010100.nc`                                      | Production strategy (`Edition1C`, `1P9test`)                | None: the production time is in the file      | The granule's start hour   | The hour                                                      |
+| `ModisViirsDailyFilename`         | `VIIRS-NOAA20-AOD`, `VIIRS-NOAA20-CLOUD-PROPERTIES`, `VIIRS-NOAA20-BRDF` | `AERDB_D3_VIIRS_NOAA20.A2026270.021.2026274001051.nc`                                          | Collection (`021`)                                          | The production time (`2026274001051`)         | The `A` (acquisition) date | The applicable day                                            |
+| `ViirsSdrFilename`                | `VIIRS-NOAA20-M4-SDR`                                                    | `IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5` (or `ICDBG_`) | None: the name carries no version                           | The creation time (`c` field)                 | The `d` (start) date       | The start and stop times (`t`, `e`)                           |
+| `NsidcNiseFilename`               | `NSIDC-ICE-SNOW`                                                         | `NISE_AMSR2_20260610.HDFEOS`                                                                   | None: `VERSIONID` is in the file                            | None: `PRODUCTIONDATETIME` is in the file     | The date in the name       | The applicable day                                            |
+| `AncillaryVersionArchiveFilename` | `MODIS-IGBP`, `NSIDC-LAND-OCEAN-MASK`                                    | `MODIS-IGBP_061_20250724_R20261020T120000000000.zip`                                           | IGBP: production date (`20250724`); mask: its version (`1`) | The `R` field, when the SDC built the archive | The version                | IGBP: production date to two calendar years later; mask: None |
+| `Era5Filename`                    | `ERA5-PRESSURE-LEVEL`, `ERA5-SINGLE-LEVEL`                               | `ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250101T230000_R20251028T120000000000.nc`      | Stream: `ERA5` (final) or `ERA5T` (preliminary)             | The `R` field, when the SDC named the file    | Date of `utc_start`        | The first and last hourly steps                               |
 
 The CERES and VIIRS forms fix the NOAA-20 platform their products name: other platforms' files are rejected.
 
 A file's coverage, `filename_parts.utc_start` and `utc_end`, is the UTC period the file can be used for, not the
-span of the data that went into it, so the BRDF composite covers one day although its data span 16. The classes end
-that period as the name gives it, which is not the same way for every product:
+span of the data that went into it, so the BRDF composite covers one day, its `A` date, although it is computed from
+several days of data. The classes end that period as the name gives it, which is not the same way for every product:
 
-| Product                     | Coverage                                                                         | End                |
-| --------------------------- | -------------------------------------------------------------------------------- | ------------------ |
-| CERES SSF, CLDPIX           | The hour, to the start of the next hour                                          | Exclusive          |
-| VIIRS AOD, cloud properties | The `A` date, 00:00 UTC, to the next day                                         | Exclusive          |
-| VJ143C1 BRDF                | Its `A` date as a day: the ninth day of the 16-day window, the day weighted most | Exclusive          |
-| NISE                        | The named day, to the next day                                                   | Exclusive          |
-| VIIRS SDR granule           | Its start and stop times (`t`, `e`); a stop before the start is on the next day  | The granule's stop |
-| ERA5                        | The first hourly step to the last, such as 00:00 to 23:00                        | Inclusive          |
-| IGBP version archive        | The production date, 00:00 UTC, to two calendar years later (Feb 29 to Mar 1)    | Exclusive          |
-| Land/ocean mask archive     | None: valid for all time                                                         | None               |
-
-The BRDF day is the one LP DAAC's VJ143C1 product description says the retrieval weights most (the 8 days before to
-the 7 after). IGBP's two years is the SDC's choice, since the producer states no period: IGBP is released yearly,
-and two years lets reprocessing less than a year after a release still use concurrent IGBP surface type data. The
-files inside an archive have no coverage, since their names give no period. These classes give each end as the name
-gives it, so a reader of an external file's coverage allows for the end its product uses.
+| Product                     | Coverage                                                                        | End                |
+| --------------------------- | ------------------------------------------------------------------------------- | ------------------ |
+| CERES SSF, CLDPIX           | The hour, to the start of the next hour                                         | Exclusive          |
+| VIIRS AOD, cloud properties | The `A` (acquisition) date, 00:00 UTC, to the next day                          | Exclusive          |
+| VJ143C1 BRDF                | Its `A` (acquisition) date, 00:00 UTC, to the next day                          | Exclusive          |
+| NISE                        | The date in the name, to the next day                                           | Exclusive          |
+| VIIRS SDR granule           | Its start and stop times (`t`, `e`); a stop before the start is on the next day | The granule's stop |
+| ERA5                        | The first hourly step to the last, such as 00:00 to 23:00                       | Inclusive          |
+| IGBP version archive        | The production date, 00:00 UTC, to two calendar years later (Feb 29 to Mar 1)   | Exclusive          |
+| Land/ocean mask archive     | None: valid for all time                                                        | None               |
 
 A daily product is archived under `<ProductID>/YYYY/MM/DD` for its applicable date.
-
-VIIRS M4 SDR granules are not zipped: each is decompressed and ingested on its own under its NOAA CLASS name, which
-`ViirsSdrFilename` parses. Only IGBP and the land/ocean mask are zipped (see Version archives).
 
 ### Version archives
 
@@ -129,10 +120,11 @@ not parse.
 
 Only the global (`M`) EASE-Grid 2.0 mask grids are accepted, as `.bin`.
 
-Each ancillary file also gives `partition_key`, `version` and `revision` (see Partition Schemes). An IGBP tile's
-`revision` is its production time, and a mask grid's is `None`.
+Each ancillary file also gives `partition_key`, `version` and `revision` (see Partition Schemes). Parsed on its own
+(`member_filename`), an IGBP tile's `revision` is its production time, and a mask grid's is `None`. A version
+archive's `revision` is the `R` time the SDC built the zip, not any tile's time.
 
-A CERES or NISE file's revision, and a NISE file's own `VERSIONID`, are in the file itself, and
+A CERES or NISE file's revision, and a NISE file's version (`VERSIONID`), are in the file itself, and
 `libera_utils.io.ancillary_metadata.read_ancillary_file_metadata` reads them: CERES SSF's `date_created`, CERES
 CLDPIX's `processTime` (which gives no zone and is read as UTC), and NISE's core-metadata `PRODUCTIONDATETIME` and
 `VERSIONID`. A missing or unparsable value raises `ValueError`. A filename class never opens its file; the Data

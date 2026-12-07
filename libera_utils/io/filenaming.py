@@ -233,9 +233,11 @@ ANCILLARY_VERSION_ARCHIVE_REGEX = re.compile(
     r"\.zip$"
 )
 
-# An IGBP version archive covers its production date to this many calendar years later ("External Data Acquisition",
-# "IGBP valid for two years"). IGBP is released yearly, and two years lets reprocessing less than a year after a
-# release still use concurrent IGBP surface type data. The period is the SDC's choice; LP DAAC states none.
+# An IGBP version archive's coverage: from its production date at 00:00 UTC to this many calendar years later,
+# end exclusive. It is data time, the observation days the archive's land cover is used for, not a processing
+# deadline ("External Data Acquisition", "IGBP valid for two years", 2026-12-03). IGBP is released yearly, and two
+# years lets reprocessing less than a year after a release still use concurrent IGBP surface type data. The period
+# is the SDC's choice; LP DAAC states none.
 _MODIS_IGBP_COVERAGE_YEARS = 2
 
 # ERA5 files from the Copernicus Climate Data Store, named by the SDC in the Libera data product form; the version
@@ -831,7 +833,9 @@ class _RejectedNameError(ValueError):
 
 
 def _add_calendar_years(day: date, years: int) -> date:
-    """The same day of the year ``years`` calendar years after ``day``, with Feb 29 moving to Mar 1 in a common year.
+    """Return ``day`` moved forward by ``years`` years.
+
+    A Feb 29 lands on Mar 1 when the target year has no Feb 29.
 
     Parameters
     ----------
@@ -843,7 +847,7 @@ def _add_calendar_years(day: date, years: int) -> date:
     Returns
     -------
     : datetime.date
-        The day ``years`` calendar years later.
+        ``day`` moved forward by ``years`` years.
     """
     try:
         return day.replace(year=day.year + years)
@@ -1772,24 +1776,15 @@ class ManifestFilename(AbstractValidFilename):
 class AncillaryDataProductFilename(AbstractDataProductFilename):
     """Abstract base for the filenames of external ancillary products, named by their upstream provider.
 
-    The SDC ingests these files under the names their providers give them, so these classes parse names but do
-    not build them. Setting the path parses every field, so a name whose fields match the pattern but do not form
-    a real date or time is rejected when the object is created.
+    These classes parse provider names and do not build them. Setting the path parses every field, so a name
+    whose fields do not form a real date or time is rejected when the object is created.
 
-    Each concrete class's parsed parts include ``data_product_id``, ``version`` (the upstream version string, the
-    version the SDC records for the land/ocean mask, or ``None`` where the name carries none: NISE and the VIIRS
-    SDR), ``revision`` (the production or creation time the name carries, or ``None``) and ``utc_start`` /
-    ``utc_end``, the UTC period the file is used for. CERES gives its hour, and VIIRS L3 and NISE their day, each
-    ending at the start of the next hour or day (end exclusive); the VJ143C1 BRDF composite gives its ``A`` date,
-    the ninth day of the 16-day retrieval window it is computed from (the 8 days before to the 7 after), the day the
-    retrieval weights most (LP DAAC VJ143C1 product description); a VIIRS SDR granule gives its start and stop times
-    (``t``, ``e``); ERA5 gives its first and last hourly steps (end inclusive). An IGBP version archive gives its
-    production date to two calendar years later (end exclusive); they are ``None`` for a land/ocean mask archive and
-    for the files inside any archive, whose names give no period.
+    Every subclass's parsed parts include ``data_product_id``, ``version``, ``revision`` and ``utc_start`` /
+    ``utc_end``, the UTC period the file is used for. Each subclass documents its own values; the File Naming page
+    compares them.
 
-    A CERES or NISE file's revision, and a NISE file's own ``VERSIONID``, are in the file itself:
-    :func:`~libera_utils.io.ancillary_metadata.read_ancillary_file_metadata` reads them. A filename class never
-    opens its file.
+    :func:`~libera_utils.io.ancillary_metadata.read_ancillary_file_metadata` reads a revision or version that is in
+    the file rather than its name.
     """
 
     @AbstractValidFilename.path.setter
@@ -1943,7 +1938,7 @@ class DailyAncillaryDataProductFilename(AncillaryDataProductFilename):
 
         A granule shorter than a day (hourly CERES, an ~85 s VIIRS SDR granule) or computed from more than a day
         (the VIIRS BRDF composite) takes the date its name gives: the start date, or the BRDF composite's ``A``
-        date, the ninth day of its 16-day retrieval window.
+        (acquisition) date.
         """
         return self.filename_parts.applicable_date
 
@@ -2065,9 +2060,9 @@ class ModisViirsDailyFilename(DailyAncillaryDataProductFilename):
     daily grids; the yearly MCD12Q1 land cover map in the same form is named by
     :class:`~libera_utils.io.filenaming.ModisIgbpFilename`.
 
-    - ``applicable_date`` is the ``A`` date, and ``utc_start`` / ``utc_end`` span that day. The BRDF composite
-      (``VJ143C1``), issued daily, is computed from a 16-day retrieval window, the 8 days before its ``A`` date to
-      the 7 after, and weights the ``A`` date, the window's ninth day, most (LP DAAC VJ143C1 product description).
+    - ``applicable_date`` is the ``A`` (acquisition) date, and ``utc_start`` / ``utc_end`` span that day. The BRDF
+      composite (``VJ143C1``), issued daily from several days of retrievals, is keyed and covers its ``A`` date
+      (LP DAAC VJ143C1 product description).
     - ``version`` is the three-digit collection.
     - ``production_time`` is the UTC time the provider produced the file.
     """
@@ -2335,7 +2330,8 @@ class AncillaryVersionArchiveFilename(AncillaryDataProductFilename):
     files, so the SDC zips each version into one file in data acquisition and names it
     ``MODIS-IGBP_<collection>_<production YYYYMMDD>_<revision>.zip``, e.g.
     ``MODIS-IGBP_061_20250724_R20261020T120000000000.zip``, or
-    ``NSIDC-LAND-OCEAN-MASK_<version>_<publication YYYYMMDD>_<revision>.zip``.
+    ``NSIDC-LAND-OCEAN-MASK_<version>_<publication YYYYMMDD>_<revision>.zip``, e.g.
+    ``NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip``.
 
     - ``data_product_id`` is the product, one of the ``DataLevel.ANC`` products partitioned by
       ``PartitionScheme.VERSION``.
