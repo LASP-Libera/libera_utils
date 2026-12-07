@@ -16,7 +16,7 @@ ReaderRegistry : class
 AncillaryReader : abstract class
     Base class for all reader plugins; subclass ``StaticReader`` (one body of data
     per period, served from memory), ``SteppedGridReader`` (a time series of global
-    grids, served one step at a time) or ``PassReader`` (hourly swath granules, held
+    grids, served one step at a time) or ``PassReader`` (time-stamped granules, held
     by time window) to add a reader.
 
 Notes

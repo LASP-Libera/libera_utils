@@ -129,9 +129,9 @@ _DECLARED = [
         NISEReader,
         "AMSR2",
         25.0,  # the nominal NISE EASE-Grid cell
-        TimeMatch.DAILY,
+        TimeMatch.NEAREST_AT_LOCATION,
         None,
-        None,
+        np.timedelta64(257, "D"),  # the largest Age (254 days) plus the three staged days
         (_mean("Sea_Ice_Concentration", _IMAGER_PAIR), _mean("Snow_Free_Land", _IMAGER_PAIR)),
         (),
     ),
@@ -140,9 +140,9 @@ _DECLARED = [
         VIIRSAODReader,
         "NOAA20",
         111.0,  # a 1 degree cell at the equator
-        TimeMatch.DAILY,
-        None,
-        None,
+        TimeMatch.NEAREST_PASS,
+        np.timedelta64(6, "h"),
+        np.timedelta64(36, "h"),
         (
             _mean("Optical_Depth_550", _IMAGER_PAIR, standard_deviation=True),
             _code("Aerosol_Type", 8, _IMAGER_PAIR),

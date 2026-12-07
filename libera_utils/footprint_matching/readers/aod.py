@@ -8,7 +8,18 @@ Data source: Deep Blue single-sensor daily Level-3 aerosol product
 - Grid: 360 × 180 regular lat/lon (global), latitude ASCENDING (−89.5 → 89.5),
   longitude −179.5 → 179.5. Variables are stored in (Latitude, Longitude)
   dimension order, so **no transpose is required**.
-- Temporal resolution: Daily composites
+- Temporal resolution: Daily composites, one per UTC day, with no per-cell observation time
+
+Observation time of a cell
+--------------------------
+The daily grid records only the UTC day it covers (``time_coverage_start`` /
+``time_coverage_end``). Deep Blue retrieves in daylight from NOAA-20, a sun-synchronous
+satellite whose ascending node is at 13:30 local solar time, so each cell is timed at the
+instant its longitude reaches 13:30 local solar time within the granule's UTC day. Every
+staged day (D-1, D and D+1) is read, and a footprint takes the cells nearest it in time:
+a footprint late on D takes D+1's cells where D+1's overpass of its location is nearer
+than D's. A cell with no retrieval that day (every field fill) is not an observation and
+is not loaded, so a nearer day's empty cell never displaces another day's retrieval.
 
 What this reader exposes
 ------------------------
@@ -69,9 +80,10 @@ import netCDF4
 import numpy as np
 
 from libera_utils.constants import DataProductIdentifier
+from libera_utils.footprint_matching.readers._longitude import utc_of_local_solar_time
 from libera_utils.footprint_matching.readers._points import read_granule_time_coverage
-from libera_utils.footprint_matching.readers.base import StaticReader
-from libera_utils.footprint_matching.types import GridSamples, OperationalMode, TimeMatch, VariableSpec
+from libera_utils.footprint_matching.readers.base import PassReader
+from libera_utils.footprint_matching.types import OperationalMode, PointSamples, VariableSpec
 
 # Root-level coordinate and data variable names in the single-sensor Deep Blue
 # L3 granule. (No group navigation: unlike AERDB_D3_GEOLEO_Merged, this product
@@ -91,18 +103,24 @@ _AEROSOL_TYPE_VARIABLE: str = "Aerosol_Type_Land_Ocean_Mode"
 _N_AEROSOL_TYPES: int = 8
 
 
+# NOAA-20's local solar time of ascending node, 13:30 (NASA Earth Science Projects Office, "Joint Polar Satellite
+# System-1" mission page; NOAA OSPO's JPSS status page lists the current value as 13:25). Deep Blue retrieves on the
+# daytime, ascending passes, so a cell's observation is timed at this local solar time.
+_NOAA20_ASCENDING_NODE_LOCAL_SOLAR_HOURS: float = 13.5
+
 # The products that carry the VIIRS AOD variables.
 _MODES: frozenset[OperationalMode] = frozenset({OperationalMode.IMAGER, OperationalMode.IMAGER_CAMTIME})
 
 
-class VIIRSAODReader(StaticReader):
-    """Read NOAA-20 VIIRS Deep Blue AOD + aerosol type from an AERDB_D3_VIIRS_NOAA20 file.
+class VIIRSAODReader(PassReader):
+    """Read NOAA-20 VIIRS Deep Blue AOD + aerosol type from AERDB_D3_VIIRS_NOAA20 files.
 
     Loads two variables -- ``Optical_Depth_550`` (continuous) and ``Aerosol_Type``
-    (categorical) -- from a single-sensor Deep Blue Level-3 daily file as a
-    ``(2, n_lat, n_lon)`` grid stacked in ``VARIABLES`` order. The file is a daily
-    mean with no time axis, so the staged day is the time match
-    (``TIME_MATCH = DAILY``).
+    (categorical) -- from each staged single-sensor Deep Blue Level-3 daily file as one
+    point per 1° cell, stacked in ``VARIABLES`` order. Each cell is timed at NOAA-20's
+    13:30 local-solar-time overpass of its longitude within the granule's UTC day (see the
+    module docstring), and the nearest-pass selection serves each footprint the cells
+    nearest it in time across every staged day.
 
     Class Attributes
     ----------------
@@ -116,14 +134,20 @@ class VIIRSAODReader(StaticReader):
     ADDITIONAL_PRODUCT_VARIABLES : tuple[VariableSpec, ...]
         Three ranked aerosol-type outputs (primary/secondary/tertiary), derived
         during PSF aggregation like IGBP's ranked scenes.
-    GRANULE_DATE_WINDOW : np.timedelta64
-        0 days: the reader reads the one daily composite of the input's day, so only a
-        granule overlapping the input's footprint times is accepted.
+    PASS_WINDOW : np.timedelta64
+        6 h: the cells of one overpass in a footprint's box are minutes apart, and the
+        same location's overpasses on neighbouring days are 24 h apart, so one day's cells
+        are served at a location, never two.
+    MAX_TIME_OFFSET : np.timedelta64
+        36 h: a footprint on D always reaches D's cell of its location when D is staged.
+    PRELOAD_GRANULES : bool
+        ``True``: a few daily 1° grids fit in memory, so they load before the process
+        pool forks.
 
     Parameters
     ----------
     file_paths : Sequence[Path]
-        The one AERDB_D3_VIIRS_NOAA20 NetCDF4 file for the processing day.
+        The AERDB_D3_VIIRS_NOAA20 NetCDF4 files staged for the run, one per UTC day.
     """
 
     READER_KEY: str = "VIIRS_AOD"
@@ -133,8 +157,9 @@ class VIIRSAODReader(StaticReader):
     # second reader.
     INSTRUMENT: str = "NOAA20"
     RESOLUTION_KM: float = 111.0
-    TIME_MATCH: TimeMatch = TimeMatch.DAILY
-    GRANULE_DATE_WINDOW: np.timedelta64 | None = np.timedelta64(0, "D")
+    PASS_WINDOW: np.timedelta64 | None = np.timedelta64(6, "h")
+    MAX_TIME_OFFSET: np.timedelta64 | None = np.timedelta64(36, "h")
+    PRELOAD_GRANULES: bool = True
     VARIABLES: tuple[VariableSpec, ...] = (
         VariableSpec(
             name="Optical_Depth_550",
@@ -209,55 +234,84 @@ class VIIRSAODReader(StaticReader):
         """
         return read_granule_time_coverage(path, source=cls.READER_KEY)
 
-    def _load_native(self) -> GridSamples:
-        """Read the full NOAA-20 VIIRS aerosol grid once.
+    def _load_granule(self, path: Path) -> PointSamples:
+        """Read one daily NOAA-20 VIIRS aerosol grid as time-stamped points.
 
-        Opens the NetCDF4 file, reads the root coordinate arrays (ascending
-        latitude, no transpose needed) and both the AOD and aerosol-type fields,
-        replaces each field's fill and out-of-``valid_range`` values with NaN, and
-        stacks the two fields in ``VARIABLES`` order.
+        Opens the NetCDF4 file, reads the root coordinate arrays and both the AOD and
+        aerosol-type fields, replaces each field's fill and out-of-``valid_range`` values
+        with NaN, drops the cells where both fields are NaN (no retrieval that day), and
+        times each remaining cell at the 13:30 local-solar-time overpass of its longitude
+        within the granule's UTC day, the start of :meth:`granule_span`.
+
+        Parameters
+        ----------
+        path : Path
+            One staged AERDB_D3 granule.
 
         Returns
         -------
-        GridSamples
-            ``data`` is float32 shape ``(2, n_lat, n_lon)`` with axis 0 =
-            [Optical_Depth_550, Aerosol_Type] (fill / out-of-range as NaN). The categorical
-            aerosol type is carried as float32 with NaN fill here; its ``int16``
-            product dtype is applied at product-write time (the same convention
-            IGBP uses).
+        PointSamples
+            One point per cell with a retrieval; ``values`` is float32 shape ``(2, n)`` with
+            axis 0 = [Optical_Depth_550, Aerosol_Type] (NaN where only the other field has
+            a value). The categorical aerosol type is carried as float32 with NaN fill here;
+            its ``int16`` product dtype is applied at product-write time (the same
+            convention IGBP uses).
 
         Raises
         ------
         ValueError
-            If either field lacks a ``_FillValue`` or ``valid_range`` attribute, or the
-            aerosol-type ``valid_range`` admits a code outside the 8 categories (0..7).
+            If either field lacks a ``_FillValue`` or ``valid_range`` attribute, the
+            aerosol-type ``valid_range`` admits a code outside the 8 categories (0..7), or
+            the granule's ``time_coverage_start`` is missing or not an ISO 8601 instant.
         """
-        with netCDF4.Dataset(str(self.single_file_path), "r") as ds:
+        with netCDF4.Dataset(str(path), "r") as ds:
             # Root-level coordinate arrays: (180,) and (360,) respectively.
-            lats_full = np.array(ds.variables[_LAT_VAR][:], dtype=np.float64)
-            lons_full = np.array(ds.variables[_LON_VAR][:], dtype=np.float64)
+            lats_axis = np.array(ds.variables[_LAT_VAR][:], dtype=np.float64)
+            lons_axis = np.array(ds.variables[_LON_VAR][:], dtype=np.float64)
 
             # Both fields are stored (Latitude, Longitude) -- no transpose needed.
-            aod = self._valid_values(ds.variables[_AOD_VARIABLE])
+            aod = self._valid_values(path, ds.variables[_AOD_VARIABLE])
             type_variable = ds.variables[_AEROSOL_TYPE_VARIABLE]
-            aerosol_type = self._valid_values(type_variable)
+            aerosol_type = self._valid_values(path, type_variable)
             type_range = np.asarray(type_variable.valid_range)
 
         # The modal / ranked-type histograms have one bin per category, so a code the
         # file calls valid must still be one of the 8 types.
         if type_range.min() < 0 or type_range.max() > _N_AEROSOL_TYPES - 1:
             raise ValueError(
-                f"{self.single_file_path}: {_AEROSOL_TYPE_VARIABLE} valid_range is {type_range.tolist()}, but this "
+                f"{path}: {_AEROSOL_TYPE_VARIABLE} valid_range is {type_range.tolist()}, but this "
                 f"reader maps aerosol types 0..{_N_AEROSOL_TYPES - 1}. The product's category set has changed; "
                 "update the reader's aerosol-type categories before reading it."
             )
 
+        lons, lats = np.meshgrid(lons_axis, lats_axis)
         # Stack in VARIABLES order: axis 0 = [Optical_Depth_550, Aerosol_Type].
-        data = np.stack([aod, aerosol_type], axis=0)  # (2, n_lat_full, n_lon_full)
-        return GridSamples(lat_axis=lats_full, lon_axis=lons_full, data=data)
+        values = np.stack([aod.ravel(), aerosol_type.ravel()], axis=0)
+        retrieved = ~np.isnan(values).all(axis=0)
+        granule_day, _ = self.granule_span(path)
+        lons_kept = lons.ravel()[retrieved]
+        return PointSamples(
+            lats=lats.ravel()[retrieved],
+            lons=lons_kept,
+            values=values[:, retrieved],
+            times=utc_of_local_solar_time(lons_kept, granule_day, _NOAA20_ASCENDING_NODE_LOCAL_SOLAR_HOURS),
+        )
 
-    def _valid_values(self, variable: netCDF4.Variable) -> np.ndarray:
+    @staticmethod
+    def _valid_values(path: Path, variable: netCDF4.Variable) -> np.ndarray:
         """Return one field as float32 with its own fill and out-of-range values as NaN.
+
+        Parameters
+        ----------
+        path : Path
+            The granule the field belongs to, for the error message.
+        variable : netCDF4.Variable
+            The field.
+
+        Returns
+        -------
+        np.ndarray
+            The field as float32, NaN where it is fill or outside ``valid_range``.
 
         Raises
         ------
@@ -267,7 +321,7 @@ class VIIRSAODReader(StaticReader):
         missing = [attr for attr in ("_FillValue", "valid_range") if not hasattr(variable, attr)]
         if missing:
             raise ValueError(
-                f"{self.single_file_path}: {variable.name} has no {' or '.join(missing)} attribute. The Deep Blue "
+                f"{path}: {variable.name} has no {' or '.join(missing)} attribute. The Deep Blue "
                 "AERDB_D3_VIIRS_NOAA20 granule carries both on every field; stage the granule as distributed."
             )
         # netCDF4's automatic masking applies the field's own _FillValue and valid_range,

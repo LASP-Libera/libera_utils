@@ -147,16 +147,26 @@ from libera_utils.footprint_matching.types import OperationalMode
 ReaderRegistry.get_readers_for_mode(OperationalMode.CAM)
 ```
 
-Each reader takes the granule or granules of its source for the period; a reader that reads one granule per period
-raises when it is handed more.
+A manifest lists each daily and hourly product's granules for the day before, the day and the day after the
+footprints' day, and each reader takes every one of them. For each footprint a reader serves the co-located
+observation nearest the footprint in time, whichever day's granule holds it, so a footprint near midnight takes the
+neighbouring day's observation when it is the nearer:
+
+- CERES SSF and CLDPIX carry a time per sample, and ERA5 one per hourly step; those times are used.
+- VIIRS AOD's daily grid records only its UTC day. Each cell is timed at NOAA-20's daytime overpass of its longitude,
+  13:30 local solar time, within that day, and the nearest pass in time is served. A cell with no retrieval that day
+  (fill in every field) is not loaded, and nothing more than 36 hours from the footprint is served.
+- NISE records each pixel's `Age`, the days since it was last observed. A pixel is dated on the file's date minus its
+  `Age` (the file's date for a surface class with no age, such as ocean) and timed at both GCOM-W crossings of its
+  longitude that day, 13:30 and 01:30 local solar time. At each location the one observation nearest the footprint is
+  served, however old, and an observation repeated in several files is served once.
 
 Before a product is written, the runner checks each granule's date against the Libera input's footprint times: a
 granule whose own time span, read from its metadata (`AncillaryReader.granule_span`), does not overlap the footprint
 times widened by its reader's `GRANULE_DATE_WINDOW` raises `FmatchInputError`, naming the granule, its reader and
-the range it had to overlap. The NISE and VIIRS AOD readers read one daily granule, so their window is zero and only
-the granule of the input's own day is accepted. Every remaining reader except IGBP has a window of one day either
-side, so a granule from the input's previous or next day is accepted. IGBP has none, since MCD12Q1 is an annual map whose
-newest year is applied to later dates.
+the range it had to overlap. Every reader except IGBP has a window of one day either side, so the granules of the
+input's previous and next day are accepted and one two days away is rejected. IGBP has none, since MCD12Q1 is an
+annual map whose newest year is applied to later dates.
 
 ### Version archives
 
@@ -267,7 +277,8 @@ For example, moving the VIIRS readers from NOAA-20 to NOAA-21:
 2. In every FMATCH product definition, change the instrument in parentheses at the end of each affected `long_name`,
    for example `(NOAA20)` to `(NOAA21)`.
 3. If the new product's file layout differs (group paths, variable names, dimension order, fill or geolocation
-   conventions), update the reader's field table and its `_load_granule` or `_load_native`, and add a cut of a real
+   conventions), update the reader's field table and its `_load_granule`, `_load_native` or `_load_step`, and add a
+   cut of a real
    granule under `tests/test_data/footprint_matching/` with a test that reads it.
 
 If the new source is a different ancillary product, set the readers' `PRODUCT_ID` to it, adding its
@@ -295,6 +306,10 @@ change, so downstream consumers are unaffected unless step 3 changes a variable.
    and the `DataLevel.ANC` product it reads as `PRODUCT_ID`, and import it in
    `libera_utils/footprint_matching/readers/__init__.py` to register it. A product with no `DataProductIdentifier` or
    filename class needs both first, so its granules' names parse.
+   A `PassReader` sets its `TIME_MATCH` (`NEAREST_PASS` to keep one pass together within `PASS_WINDOW`, or
+   `NEAREST_AT_LOCATION` to serve each location its own nearest sample) and `MAX_TIME_OFFSET`, and sets
+   `PRELOAD_GRANULES = True` when all of a run's granules fit in memory, so they load once before the aggregation's
+   process pool forks.
 2. Name the products it feeds in each of its variables' `modes`; `FMATCH_MODE_READERS` is derived from them.
 3. Add its variables to those products' definitions, as above.
 4. List its product's granules in the manifest's `files`; the runner derives the readers it needs from the registry

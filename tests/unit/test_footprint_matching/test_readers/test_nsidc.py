@@ -83,16 +83,20 @@ def _filled(code: int) -> np.ndarray:
 def nise_granule_factory(nise_file_factory) -> Callable[..., Path]:
     """Factory writing a 4 x 4 NISE granule on the test grid; a hemisphere not given is all ocean (255).
 
-    Keywords other than ``north`` and ``south`` override the ``StructMetadata.0`` keywords of ``nise_file_factory``.
+    Keywords other than ``north`` and ``south`` pass to ``nise_file_factory``, overriding its ``StructMetadata.0``
+    corners and the file name.
     """
 
     def _write(north: np.ndarray | None = None, south: np.ndarray | None = None, **metadata) -> Path:
-        corners = {"upper_left_m": _TEST_UPPER_LEFT_M, "lower_right_m": _TEST_LOWER_RIGHT_M}
+        defaults = {
+            "upper_left_m": _TEST_UPPER_LEFT_M,
+            "lower_right_m": _TEST_LOWER_RIGHT_M,
+            "filename": "NISE_AMSR2_20260101.HDFEOS",
+        }
         return nise_file_factory(
             north=_filled(255) if north is None else north,
             south=_filled(255) if south is None else south,
-            filename="NISE_AMSR2_20260101.HDFEOS",
-            **{**corners, **metadata},
+            **{**defaults, **metadata},
         )
 
     return _write
@@ -217,7 +221,7 @@ class TestNISEReadExtentSds:
     """Hemisphere selection on a written granule whose two grids share SDS names."""
 
     def test_each_label_returns_its_own_grid(self, nise_granule_factory):
-        """``_read_extent_sds`` returns the ``Extent`` SDS of the hemisphere whose label it is given.
+        """``_read_sds`` returns the ``Extent`` SDS of the hemisphere whose label it is given.
 
         Both hemispheres name their field ``Extent``, so selecting by name always returns the Northern grid; the
         Southern data would then be silently replaced by the Northern.
@@ -226,12 +230,12 @@ class TestNISEReadExtentSds:
         array.
         """
         north, south = _filled(50), _filled(101)
-        reader = NISEReader([nise_granule_factory(north=north, south=south)])
-        np.testing.assert_array_equal(reader._read_extent_sds(_HEMISPHERE_LABEL_NORTH), north)
-        np.testing.assert_array_equal(reader._read_extent_sds(_HEMISPHERE_LABEL_SOUTH), south)
+        path = nise_granule_factory(north=north, south=south)
+        np.testing.assert_array_equal(NISEReader._read_sds(path, "Extent", _HEMISPHERE_LABEL_NORTH), north)
+        np.testing.assert_array_equal(NISEReader._read_sds(path, "Extent", _HEMISPHERE_LABEL_SOUTH), south)
 
     def test_unknown_label_raises(self, nise_granule_factory):
-        """``_read_extent_sds`` raises ``KeyError`` when no ``Extent`` SDS matches the hemisphere label.
+        """``_read_sds`` raises ``KeyError`` when no ``Extent`` SDS matches the hemisphere label.
 
         A staged file without the expected grid must stop the run with a message saying what file to stage, rather than
         serving no data or another hemisphere's data.
@@ -239,20 +243,20 @@ class TestNISEReadExtentSds:
         A valid granule is read with the label ``"Equatorial"``, and the error message is checked for its staging
         advice.
         """
-        reader = NISEReader([nise_granule_factory()])
         with pytest.raises(KeyError, match="NISE or NISE_A2 HDF-EOS granule"):
-            reader._read_extent_sds("Equatorial")
+            NISEReader._read_sds(nise_granule_factory(), "Extent", "Equatorial")
 
     def test_extent_not_matching_the_grid_raises(self, nise_granule_factory):
-        """``NISEReader._load_native`` raises ``ValueError`` when an ``Extent`` SDS is not its grid's declared shape.
+        """``NISEReader._load_granule`` raises ``ValueError`` when an ``Extent`` SDS is not its grid's declared shape.
 
         Pixel coordinates are computed from the declared grid, so an SDS of another shape cannot be geolocated and would
         otherwise misplace every pixel or fail obscurely.
 
         A 4 x 4 granule is read with the reader's 721 x 721 grids, and the error message must name both shapes.
         """
+        path = nise_granule_factory()
         with pytest.raises(ValueError, match=r"Extent SDS has shape \(4, 4\).*721 x 721"):
-            NISEReader([nise_granule_factory()])._load_native()
+            NISEReader([path])._load_granule(path)
 
 
 @pytest.mark.usefixtures("north_test_grid")
@@ -267,7 +271,7 @@ class TestNISEGridGeometry:
         ],
     )
     def test_other_corners_raise(self, metadata, nise_granule_factory):
-        """``NISEReader._load_native`` raises ``ValueError`` when ``StructMetadata.0`` gives other grid corners.
+        """``NISEReader._load_granule`` raises ``ValueError`` when ``StructMetadata.0`` gives other grid corners.
 
         Pixel centers are computed from the reader's fixed grid, so a granule of the same shape on another extent would
         be geolocated wrongly with no error.
@@ -275,50 +279,54 @@ class TestNISEGridGeometry:
         The parameters move the upper-left or the lower-right corner of an otherwise matching 4 x 4 granule; the load
         must raise a message naming the grid, both sets of corners and what to stage.
         """
+        path = nise_granule_factory(**metadata)
         with pytest.raises(ValueError, match=r"grid 'Northern Hemisphere' YDim=4, XDim=4, corners .*stage the 25 km"):
-            NISEReader([nise_granule_factory(**metadata)])._load_native()
+            NISEReader([path])._load_granule(path)
 
     def test_other_projection_raises(self, nise_granule_factory):
-        """``NISEReader._load_native`` raises ``ValueError`` when a grid names a projection other than ``GCTP_LAMAZ``.
+        """``NISEReader._load_granule`` raises ``ValueError`` when a grid names a projection other than ``GCTP_LAMAZ``.
 
         The pixel centers are reprojected from the EASE-Grid's Lambert azimuthal equal-area CRS, which is wrong for a
         grid in any other projection.
 
         A granule whose grids name ``GCTP_GEO`` is loaded, and the error must name both projections.
         """
+        path = nise_granule_factory(projection="GCTP_GEO")
         with pytest.raises(ValueError, match="Projection=GCTP_GEO .* not the EASE-Grid GCTP_LAMAZ"):
-            NISEReader([nise_granule_factory(projection="GCTP_GEO")])._load_native()
+            NISEReader([path])._load_granule(path)
 
     def test_missing_struct_metadata_raises(self, nise_granule_factory):
-        """``NISEReader._load_native`` raises ``ValueError`` when the granule has no ``StructMetadata.0`` grid.
+        """``NISEReader._load_granule`` raises ``ValueError`` when the granule has no ``StructMetadata.0`` grid.
 
         Without the attribute the reader cannot confirm the grid it geolocates on, and a distributed NISE granule always
         carries it.
 
         A granule written without ``StructMetadata.0`` is loaded, and the error must name the missing grid.
         """
+        path = nise_granule_factory(struct_metadata=False)
         with pytest.raises(ValueError, match="has no grid named 'Northern Hemisphere'"):
-            NISEReader([nise_granule_factory(struct_metadata=False)])._load_native()
+            NISEReader([path])._load_granule(path)
 
 
 class TestNISEReaderBothHemispheres:
     """The reader reads and merges both the Northern and Southern EASE-Grids."""
 
     def test_both_hemispheres_are_concatenated(self, monkeypatch, nise_granule_factory):
-        """``NISEReader._load_native`` merges both hemispheres' pixels into one point cloud.
+        """``NISEReader._load_granule`` merges both hemispheres' pixels into one point cloud.
 
         Footprints over either pole draw from the same cloud, so a hemisphere left out of the merge would leave its
         footprints without data.
 
         A granule with code 50 in both 4 x 4 grids is loaded; the cloud must hold latitudes on both sides of the
-        equator, 32 points and a ``(2, 32)`` value array.
+        equator, 64 points (32 pixels at two crossings each) and a ``(2, 64)`` value array.
         """
         monkeypatch.setattr(NISEReader, "_HEMISPHERES", (_TEST_HEMI_NORTH, _TEST_HEMI_SOUTH))
-        points = NISEReader([nise_granule_factory(north=_filled(50), south=_filled(50))])._load_native()
-        # The point cloud spans both hemispheres and keeps every pixel (no code 254 to drop).
+        path = nise_granule_factory(north=_filled(50), south=_filled(50))
+        points = NISEReader([path])._load_granule(path)
+        # The point cloud spans both hemispheres and keeps every pixel (no code 254 to drop), each at both crossings.
         assert np.any(points.lats > 0)
         assert np.any(points.lats < 0)
-        expected = 2 * _TEST_ROWS * _TEST_COLS
+        expected = 2 * 2 * _TEST_ROWS * _TEST_COLS
         assert points.lats.size == points.lons.size == expected
         assert points.values.shape == (len(NISEReader.VARIABLES), expected)
 
@@ -339,66 +347,207 @@ class TestNISEReaderBothHemispheres:
 
     @pytest.mark.usefixtures("north_test_grid")
     def test_off_earth_code_254_is_dropped_not_zeroed(self, nise_reader_factory):
-        """``NISEReader._load_native`` removes pixels with Extent code 254 from the point cloud.
+        """``NISEReader._load_granule`` removes pixels with Extent code 254 from the point cloud.
 
         Code 254 marks off-Earth grid corners that reproject into the opposite hemisphere; kept as all-zero layers they
         would dilute the class fractions of that hemisphere's footprints.
 
-        Two corners of a 4 x 4 Northern grid of code 50 are set to 254, and the loaded cloud must hold 14 points and 14
-        value columns.
+        Two corners of a 4 x 4 Northern grid of code 50 are set to 254, and the loaded cloud must hold the other 14
+        pixels, each at two crossings.
         """
         # Off-Earth corner pixels (254) are removed from the point cloud entirely, not
         # carried as all-zero layers (which would dilute the opposite hemisphere).
         raw = _filled(50)
         raw[0, 0] = 254
         raw[-1, -1] = 254
-        points = nise_reader_factory(north=raw)._load_native()
-        expected = _TEST_ROWS * _TEST_COLS - 2
+        reader = nise_reader_factory(north=raw)
+        points = reader._load_granule(reader.file_paths[0])
+        expected = 2 * (_TEST_ROWS * _TEST_COLS - 2)
         assert points.lats.size == points.lons.size == expected
         assert points.values.shape == (len(NISEReader.VARIABLES), expected)
+
+
+def _crossing(day: str, lon: float, local_solar_hours: float) -> np.datetime64:
+    """The UTC instant on ``day`` at which longitude ``lon`` reaches ``local_solar_hours`` local solar time."""
+    hours = (local_solar_hours - lon / 15.0) % 24.0
+    return np.datetime64(day, "ns") + np.timedelta64(round(hours * 3600e9), "ns")
+
+
+@pytest.mark.usefixtures("north_test_grid")
+class TestNISEObservationTime:
+    """Each pixel is dated from its Age and timed at both GCOM-W crossings; each location serves its nearest one."""
+
+    # Pixel (1, 1) of the coarse Northern test grid, and its longitude there.
+    _ROW, _COL = 1, 1
+
+    @pytest.fixture
+    def pixel_lon(self):
+        _, lons_2d = NISEReader([UNREAD_GRANULE])._compute_latlon_grid(_TEST_HEMI_NORTH)
+        return float(lons_2d[self._ROW, self._COL])
+
+    @pytest.fixture
+    def pixel_lat(self):
+        lats_2d, _ = NISEReader([UNREAD_GRANULE])._compute_latlon_grid(_TEST_HEMI_NORTH)
+        return float(lats_2d[self._ROW, self._COL])
+
+    @pytest.fixture
+    def pixel_box(self):
+        lats_2d, lons_2d = NISEReader([UNREAD_GRANULE])._compute_latlon_grid(_TEST_HEMI_NORTH)
+        lat, lon = lats_2d[self._ROW, self._COL], lons_2d[self._ROW, self._COL]
+        return BoundingBox(float(lat) - 0.01, float(lat) + 0.01, float(lon) - 0.01, float(lon) + 0.01)
+
+    @pytest.fixture
+    def granule(self, nise_granule_factory):
+        """Factory writing one 4 x 4 Northern granule for ``day`` with every pixel at ``code`` and ``age``."""
+
+        def _write(day, code, age=0):
+            return nise_granule_factory(
+                north=_filled(code),
+                north_age=_filled(age),
+                day=day,
+                filename=f"NISE_AMSR2_{day.replace('-', '')}.HDFEOS",
+            )
+
+        return _write
+
+    @staticmethod
+    def _pixel_times(points, pixel_lat, pixel_lon):
+        at_pixel = np.isclose(points.lats, pixel_lat) & np.isclose(points.lons, pixel_lon)
+        return np.sort(points.times[at_pixel])
+
+    def test_a_pixel_is_dated_by_its_age_at_both_crossings(self, granule, pixel_lat, pixel_lon):
+        """A pixel with Age 2 in the granule of 2026-01-03 is timed on 2026-01-01, at its 13:30 and 01:30 crossings.
+
+        NISE carries a pixel's last observation forward, so the file's date is not when the pixel was seen; serving it
+        at the file's date would pair a footprint with an observation days older than it looks. NISE does not say which
+        AMSR2 pass saw the pixel, so both crossings of its longitude that day are candidates.
+
+        Loads a granule of 2026-01-03 whose pixels have Age 2 and asserts the pixel's two times are its ascending and
+        descending crossings on 2026-01-01.
+        """
+        path = granule("2026-01-03", code=50, age=2)
+        times = self._pixel_times(NISEReader([path])._load_granule(path), pixel_lat, pixel_lon)
+        expected = sorted([_crossing("2026-01-01", pixel_lon, 13.5), _crossing("2026-01-01", pixel_lon, 1.5)])
+        np.testing.assert_array_equal(times, expected)
+
+    def test_age_fill_on_a_surface_class_is_the_file_date(self, granule, pixel_lat, pixel_lon):
+        """An ocean pixel (Extent 255) whose Age is fill (255) is timed on the file's own date.
+
+        Ocean and snow-free land have no ice or snow to age; dropping them as fill would remove open water from every
+        footprint and bias the sea ice and snow-free land fractions.
+
+        Loads an all-ocean granule of 2026-01-03 with Age 255 and asserts the pixel is served, timed on 2026-01-03.
+        """
+        path = granule("2026-01-03", code=255, age=255)
+        times = self._pixel_times(NISEReader([path])._load_granule(path), pixel_lat, pixel_lon)
+        assert times.size == 2
+        assert (times.astype("datetime64[D]") == np.datetime64("2026-01-03")).all()
+
+    @pytest.mark.parametrize(
+        ("day", "hours", "expected"),
+        [
+            pytest.param("2026-01-03", 1.5, 0.30, id="late-D-takes-D+1-descending"),
+            pytest.param("2026-01-02", 13.5, 0.20, id="D-ascending-takes-D"),
+            pytest.param("2026-01-01", 13.5, 0.10, id="D-1-ascending-takes-D-1"),
+        ],
+    )
+    def test_each_location_takes_its_nearest_observation_across_days(
+        self, granule, pixel_lon, pixel_box, day, hours, expected
+    ):
+        """At a footprint's location, the observation nearest the footprint time is served, whichever day holds it.
+
+        A footprint near midnight can be hours from the next day's pass over its location and most of a day from its
+        own day's; serving its own day's would pair it with the farther observation.
+
+        Stages D-1, D and D+1 granules with 10, 20 and 30 % sea ice, queries the pixel 20 minutes before one of its
+        crossings, and asserts only that crossing's day's concentration is served.
+        """
+        paths = [granule(d, code=c) for d, c in (("2026-01-01", 10), ("2026-01-02", 20), ("2026-01-03", 30))]
+        time = _crossing(day, pixel_lon, hours) - np.timedelta64(20, "m")
+        samples = NISEReader(paths).samples_in(pixel_box, time)
+        np.testing.assert_allclose(samples.values[_layer_index("Sea_Ice_Concentration")], [expected], atol=1e-6)
+
+    def test_a_box_with_mixed_ages_keeps_every_pixel(self, nise_granule_factory, monkeypatch):
+        """Pixels last observed on different days are all served, each at its own nearest time.
+
+        A footprint keeps every location's latest observation however old: dropping a neighbour observed on another day
+        would lower the footprint's coverage though NISE has a value there.
+
+        Writes one granule whose pixels alternate Age 0 and Age 5, queries the whole grid, and asserts all 16 pixels are
+        served once each.
+        """
+        ages = np.tile(np.array([0, 5], dtype=np.uint8), (_TEST_ROWS, _TEST_COLS // 2))
+        reader = NISEReader([nise_granule_factory(north=_filled(50), north_age=ages)])
+        samples = reader.samples_in(_whole_grid_box(reader), _T)
+        assert samples.n_samples == _TEST_ROWS * _TEST_COLS
+
+    def test_an_observation_repeated_in_two_files_is_served_once(self, granule):
+        """A pixel carried from one file to the next with the same observation is served once, not once per file.
+
+        An aged pixel is the same observation in every later file (Age 0 on D-1, Age 1 on D); the footprint mean weights
+        each sample, so serving both copies would give that pixel double weight against a pixel seen in one file.
+
+        Stages D-1 with Age 0 and D with Age 1, both at 40 % sea ice, queries the whole grid and asserts 16 samples.
+        """
+        paths = [granule("2026-01-01", code=40, age=0), granule("2026-01-02", code=40, age=1)]
+        reader = NISEReader(paths)
+        samples = reader.samples_in(_whole_grid_box(reader), np.datetime64("2026-01-01T12:00", "ns"))
+        assert samples.n_samples == _TEST_ROWS * _TEST_COLS
+
+    def test_a_granule_without_age_raises(self, fmatch_real_data_path):
+        """A granule with no ``Age`` SDS cannot be dated, so loading it raises ``KeyError`` naming the field.
+
+        Without ``Age`` every pixel would have to be dated at the file's date, silently treating old observations as
+        new; the checked-in real subset dropped its ``Age`` fields, so it stands in for such a file.
+        """
+        path = fmatch_real_data_path / "NISE_AMSR2_20260611_subset.HDFEOS"
+        with pytest.raises(KeyError, match="'Age' SDS"):
+            NISEReader._read_sds(path, "Age", _HEMISPHERE_LABEL_NORTH)
 
 
 class TestNISEReaderRealSubset:
     """A real NISE_A2 (AMSR-2) granule for 2026-06-11, with both full hemisphere grids.
 
-    The reader fixes the 721 x 721 EASE-Grid geometry, so the grids are not cut; only
-    the ``Age`` fields are dropped. Northern ``Extent`` stays the first SDS and Southern
-    the second, so the selection by dimension label runs as on the distributed file.
-    Pinned values are the source granule's own.
+    The reader fixes the 721 x 721 EASE-Grid geometry, so the grids are not cut; the
+    ``Age`` fields were dropped, and the session copy read here has all-zero ones added
+    (``fmatch_real_ancillary_granules``). Northern ``Extent`` stays the first SDS and
+    Southern the second, so the selection by dimension label runs as on the distributed
+    file. Pinned values are the source granule's own.
     """
 
     _TIME = np.datetime64("2026-06-11T00:00:00", "ns")
 
     @pytest.fixture
-    def reader(self, fmatch_real_data_path):
-        return NISEReader([fmatch_real_data_path / "NISE_AMSR2_20260611_subset.HDFEOS"])
+    def reader(self, fmatch_real_ancillary_granules):
+        return NISEReader([fmatch_real_ancillary_granules["NISE"]])
 
     def test_reads_both_extent_sds_by_hemisphere(self, reader):
-        """On the real granule, ``_read_extent_sds`` returns a different 721 x 721 grid for each hemisphere label.
+        """On the real granule, ``_read_sds`` returns a different 721 x 721 Extent grid for each hemisphere label.
 
         This confirms hemisphere selection by dimension label works on the layout NSIDC distributes, not only on the
         written fixture.
 
         Both labels are read; the arrays must have the full grid shape and must differ.
         """
-        north = reader._read_extent_sds(_HEMISPHERE_LABEL_NORTH)
-        south = reader._read_extent_sds(_HEMISPHERE_LABEL_SOUTH)
+        path = reader.file_paths[0]
+        north = NISEReader._read_sds(path, "Extent", _HEMISPHERE_LABEL_NORTH)
+        south = NISEReader._read_sds(path, "Extent", _HEMISPHERE_LABEL_SOUTH)
         assert north.shape == south.shape == (721, 721)
         # Two genuinely different grids, not the same SDS resolved twice.
         assert not np.array_equal(north, south)
 
     def test_point_cloud_spans_both_hemispheres_without_corner_fill(self, reader):
-        """On the real granule, ``NISEReader._load_native`` yields both hemispheres less the off-Earth corners.
+        """On the real granule, ``NISEReader._load_granule`` yields both hemispheres less the off-Earth corners.
 
         The point count pins the number of code 254 corner pixels dropped from the two full grids, and the latitude
         extent shows that both polar regions are covered.
 
-        The real granule is loaded; the cloud must hold 811,786 points with a maximum latitude above 89.9 and a minimum
-        below -89.9.
+        The real granule is loaded; the cloud must hold 811,786 pixels, each at two crossings, with a maximum latitude
+        above 89.9 and a minimum below -89.9.
         """
-        points = reader._load_native()
-        # 2 x 721 x 721 pixels less the off-Earth corners (code 254).
-        assert points.lats.size == 811786
+        points = reader._load_granule(reader.file_paths[0])
+        # 2 x 721 x 721 pixels less the off-Earth corners (code 254), each at the ascending and descending crossing.
+        assert points.lats.size == 2 * 811786
         assert points.lats.max() > 89.9
         assert points.lats.min() < -89.9
 
@@ -412,7 +561,7 @@ class TestNISEReaderRealSubset:
         The parameters run each default hemisphere grid; the Extent codes at the non-finite latitudes must all be 254.
         """
         # The reader drops off-Earth pixels by their code, which covers every non-finite one.
-        raw = reader._read_extent_sds(hemi.hemisphere_label)
+        raw = NISEReader._read_sds(reader.file_paths[0], "Extent", hemi.hemisphere_label)
         lats_2d, _ = reader._compute_latlon_grid(hemi)
         assert np.all(raw[~np.isfinite(lats_2d)] == 254)
 
@@ -468,6 +617,7 @@ class TestNISEGranuleSpan:
         path = nise_file_factory(
             north=np.full((2, 2), 255, dtype=np.uint8),
             south=np.full((2, 2), 255, dtype=np.uint8),
+            day=None,
         )
 
         with pytest.raises(ValueError, match="RANGEBEGINNINGDATE"):

@@ -11,7 +11,23 @@ Data source: NSIDC Near-real-time Ice and Snow Extent (NISE) Product
 - Temporal coverage: 2012-present (NISE_A2)
 - Spatial coverage: Northern and Southern Hemispheres (both grids are read and
   merged into one geolocated point cloud)
-- Data variable: Extent SDS, one per hemisphere (uint8 category codes 0–255)
+- Data variables: Extent SDS (uint8 category codes 0–255) and Age SDS (days), one of
+  each per hemisphere
+
+Observation time of a pixel
+---------------------------
+NISE records no observation time, but its ``Age`` SDS gives each pixel's "age (in
+days) before the date of the data file", 0 to 254, with 255 as fill (NSIDC, NISE_A2
+user guide, Table 1). A pixel was observed on the file's date minus its ``Age``; a pixel
+whose ``Extent`` holds a surface class but whose ``Age`` is 255 (no ice or snow to age,
+such as ocean) is taken as observed on the file's date. NISE does not record which
+AMSR2 pass a pixel came from, so each pixel is served twice, at the two times GCOM-W
+crosses its longitude that day: the ascending crossing at 13:30 local solar time
+(JAXA, GCOM-W mission specification, ±15 minutes) and the descending crossing at 01:30
+(UCAR MetEd, AMSR2 lesson). Every staged day is read, and each location in a footprint's
+box serves its own sample nearest the footprint in time
+(``TimeMatch.NEAREST_AT_LOCATION``), so every pixel keeps its latest observation however
+old, and a pixel repeated in several files with the same observation is served once.
 
 NISE Extent encoding
 --------------------
@@ -73,15 +89,16 @@ Two hemispheres in one granule
 A NISE granule holds two grids — Northern (EPSG:3408) and Southern (EPSG:3409) —
 each with its own ``Extent`` SDS. Both fields are named ``Extent``, so they are
 addressed by their HDF-EOS dimension-name hemisphere label, not by SDS name (see
-``_read_extent_sds``). This reader reads both, reprojects each with its own CRS,
+``_read_sds``). This reader reads both, reprojects each with its own CRS,
 and concatenates the results into a single point cloud; a footprint's box query
 downstream keeps only the points inside its box, so each hemisphere's footprints
 draw from the correct grid automatically.
 
 Each square 721 × 721 grid's corners fall outside the projection's Earth disk and
 reproject into the *opposite* hemisphere; every such corner pixel carries Extent
-code 254. These are dropped before merging (``_load_native``) so they cannot
-contaminate the other hemisphere's footprints.
+code 254. These are dropped before merging (``_load_granule``) so they cannot
+contaminate the other hemisphere's footprints. Each hemisphere's ``Age`` SDS is found
+the same way (see ``_read_sds``).
 
 Geolocation: native pixels, not a regular grid
 ----------------------------------------------
@@ -113,7 +130,8 @@ import pyproj
 from libera_utils.constants import DataProductIdentifier
 from libera_utils.footprint_matching.readers._eos_metadata import parse_eos_grid, struct_metadata_error
 from libera_utils.footprint_matching.readers._hdf4_io import read_hdf4_granule_span, read_hdf4_struct_metadata
-from libera_utils.footprint_matching.readers.base import StaticReader
+from libera_utils.footprint_matching.readers._longitude import utc_of_local_solar_time
+from libera_utils.footprint_matching.readers.base import PassReader
 from libera_utils.footprint_matching.types import OperationalMode, PointSamples, TimeMatch, VariableSpec
 
 # NISE 25-km EASE-Grid North parameters (EPSG:3408).
@@ -159,11 +177,23 @@ _NO_CLASS_CODE_MIN: int = 105  # 105-251 not used, 252 coastline mixed pixels, 2
 _NO_CLASS_CODE_MAX: int = 253
 _CODE_OFF_EARTH: int = 254  # off-Earth corner fill (square-grid corners outside the projection disk)
 
+# Age SDS encoding (NSIDC, NISE_A2 user guide, Table 1): days before the date of the data
+# file, 0..254, with 255 as fill.
+_AGE_MAX_DAYS: int = 254
+_AGE_FILL: int = 255
+
+# GCOM-W's crossings of every longitude, local solar time: ascending at 13:30 (JAXA, GCOM-W
+# mission specification, "Local sun time at ascending node 13:30 ±15 minutes") and
+# descending at 01:30 (UCAR MetEd, AMSR2 lesson: it "crosses the equator at 0130 and 1330
+# local time").
+_GCOM_W_ASCENDING_LOCAL_SOLAR_HOURS: float = 13.5
+_GCOM_W_DESCENDING_LOCAL_SOLAR_HOURS: float = 1.5
+
 # Percent → fraction divisor for the 1–100 sea ice concentration codes.
 _SEA_ICE_PERCENT_DIVISOR: float = 100.0
 
 # Canonical output-variable order. The first axis of the array returned by
-# ``_load_native`` / ``_extent_to_category_masks`` MUST match this order,
+# ``_load_granule`` / ``_extent_to_category_masks`` MUST match this order,
 # which in turn MUST match the ``VARIABLES`` tuple below (the multi-variable
 # reader contract documented on ``PointSamples``).
 _VARIABLE_ORDER: tuple[str, ...] = (
@@ -209,7 +239,7 @@ class _HemisphereGrid:
 _MODES: frozenset[OperationalMode] = frozenset({OperationalMode.IMAGER, OperationalMode.IMAGER_CAMTIME})
 
 
-class NISEReader(StaticReader):
+class NISEReader(PassReader):
     """Read NISE surface-class coverage layers from an HDF-EOS4 file.
 
     The NISE product (Near-real-time Ice and Snow Extent) distributes a uint8
@@ -219,8 +249,10 @@ class NISEReader(StaticReader):
     reprojects each hemisphere's EASE-Grid pixel centers to WGS84 lat/lon with its own
     CRS (North EPSG:3408, South EPSG:3409), and merges both hemispheres into one
     point cloud of ``(2, n_pixels)`` values in ``VARIABLES`` order (see the module
-    docstring's geolocation note). The daily granule has no time axis, so the staged
-    day is the time match (``TIME_MATCH = DAILY``).
+    docstring's geolocation note). Each pixel is timed from its ``Age`` at the two
+    GCOM-W crossings of its longitude, and every staged day is read; at each location the
+    sample nearest the footprint time is served (``TIME_MATCH = NEAREST_AT_LOCATION``; see
+    the module docstring).
 
     Class Attributes
     ----------------
@@ -232,9 +264,16 @@ class NISEReader(StaticReader):
         Two fractional-coverage variables, both continuous float32 with
         ``weighted_mean`` aggregation and range 0.0–1.0:
         ``"Sea_Ice_Concentration"`` and ``"Snow_Free_Land"``.
-    GRANULE_DATE_WINDOW : np.timedelta64
-        0 days: the reader reads the one daily granule of the input's day, so only a
-        granule overlapping the input's footprint times is accepted.
+    PASS_WINDOW : None
+        ``NEAREST_AT_LOCATION`` keeps no pass together: each location serves its own
+        nearest sample, so a footprint keeps every pixel's latest observation.
+    MAX_TIME_OFFSET : np.timedelta64
+        257 days, the largest ``Age`` plus the three staged days: no observation a pixel
+        still carries is too old to serve, so a footprint always gets each location's
+        latest observation.
+    PRELOAD_GRANULES : bool
+        ``True``: the few daily granules of a run are loaded and reprojected once, before
+        the process pool forks.
     _HEMISPHERES : tuple[_HemisphereGrid, ...]
         The EASE-Grids read from every granule, in order: the Northern (EPSG:3408) and
         Southern (EPSG:3409) 721 x 721 25 km grids.
@@ -242,7 +281,7 @@ class NISEReader(StaticReader):
     Parameters
     ----------
     file_paths : Sequence[Path]
-        The one NISE HDF-EOS4 file (``*.HDFEOS``) for the processing day.
+        The NISE HDF-EOS4 files (``*.HDFEOS``) staged for the run, one per day.
     """
 
     READER_KEY: str = "NISE"
@@ -251,8 +290,13 @@ class NISEReader(StaticReader):
     # so provenance is tagged AMSR2.
     INSTRUMENT: str = "AMSR2"
     RESOLUTION_KM: float = 25.0
-    TIME_MATCH: TimeMatch = TimeMatch.DAILY
-    GRANULE_DATE_WINDOW: np.timedelta64 | None = np.timedelta64(0, "D")
+    TIME_MATCH: TimeMatch = TimeMatch.NEAREST_AT_LOCATION
+    PASS_WINDOW: np.timedelta64 | None = None
+    # Aged samples are timed before their granule's span, which the granule window in
+    # PassReader compares against footprint times; an offset beyond the largest Age keeps every
+    # staged granule in the window, so none is released early.
+    MAX_TIME_OFFSET: np.timedelta64 | None = np.timedelta64(_AGE_MAX_DAYS + 3, "D")
+    PRELOAD_GRANULES: bool = True
     # One VariableSpec per Extent code group, in canonical ``_VARIABLE_ORDER``.
     # Both are continuous fractional layers (float32, weighted_mean): the PSF
     # engine averages them to get the fraction of each footprint occupied by the
@@ -306,8 +350,8 @@ class NISEReader(StaticReader):
     def _build_transformer(self, epsg: int) -> object:
         """Build an ``epsg`` → WGS84 transformer for one hemisphere's pixel centers.
 
-        Called once per hemisphere from :meth:`_load_native`, which the base class
-        runs once per reader, so no additional caching is needed. CRS objects (not
+        Called once per hemisphere from :meth:`_load_granule`, which the base class
+        runs once per staged granule. CRS objects (not
         bare EPSG strings) avoid the pyproj FutureWarning about authority-based CRS
         construction.
 
@@ -322,47 +366,59 @@ class NISEReader(StaticReader):
             always_xy=True,  # Input: (x=easting, y=northing); Output: (lon, lat)
         )
 
-    def _load_native(self) -> PointSamples:
-        """Read every hemisphere's Extent SDS and flatten to one geolocated point cloud.
+    def _load_granule(self, path: Path) -> PointSamples:
+        """Read one granule's Extent and Age SDS per hemisphere as one timed, geolocated point cloud.
 
         Reads each configured hemisphere (Northern EPSG:3408, Southern EPSG:3409),
         reprojects its pixel centers to WGS84 with that hemisphere's CRS, drops the
-        off-Earth corner pixels (see below), and concatenates the per-hemisphere
-        points into a single cloud. A box query downstream keeps only the points
-        inside its box, so northern and southern footprints each draw from the
-        correct hemisphere automatically. Every pixel is served at its own
-        reprojected center, so the PSF weigher is the first place a pixel is
-        weighted.
+        off-Earth corner pixels, and concatenates the per-hemisphere points into a single
+        cloud. Each pixel is timed on its observation day, the granule's day (the start of
+        :meth:`granule_span`) minus its ``Age``, at both GCOM-W crossings of its longitude,
+        so it appears twice (see the module docstring).
+
+        Parameters
+        ----------
+        path : Path
+            One staged NISE HDF-EOS file.
 
         Returns
         -------
         PointSamples
-            ``lats``/``lons`` are ``(n_pixels,)`` float64 pixel-center coordinates
-            (WGS84), and ``values`` is float32 shape ``(2, n_pixels)`` holding the two
-            coverage layers in ``_VARIABLE_ORDER``. Pixels outside the EASE-Grid domain
-            reproject to non-finite coordinates (pyproj yields ``inf``) and are dropped
-            by the reader base class's point index.
+            ``lats``/``lons`` are float64 pixel-center coordinates (WGS84), ``values`` is
+            float32 shape ``(2, n)`` holding the two coverage layers in
+            ``_VARIABLE_ORDER``, and ``times`` is ``datetime64[ns]``: every kept pixel
+            once at its ascending and once at its descending crossing. Pixels outside the
+            EASE-Grid domain reproject to non-finite coordinates (pyproj yields ``inf``)
+            and are dropped by the reader base class's point index.
 
         Raises
         ------
+        KeyError
+            If a hemisphere has no ``Extent`` or ``Age`` SDS.
         ValueError
-            If a hemisphere's ``Extent`` SDS is not the shape its grid declares, or its
-            ``StructMetadata.0`` entry is missing or gives other dimensions, corners or
-            projection than the EASE-Grid it is geolocated on (see :meth:`_check_grid`).
+            If a hemisphere's ``Extent`` or ``Age`` SDS is not the shape its grid
+            declares, its ``StructMetadata.0`` entry is missing or gives other
+            dimensions, corners or projection than the EASE-Grid it is geolocated on (see
+            :meth:`_check_grid`), or ``coremetadata.0`` does not give the granule's day.
         """
-        struct_meta = read_hdf4_struct_metadata(self.single_file_path)
+        struct_meta = read_hdf4_struct_metadata(path)
+        granule_start, _ = self.granule_span(path)
+        granule_day = np.datetime64(granule_start, "D")
         hemi_lats: list[np.ndarray] = []
         hemi_lons: list[np.ndarray] = []
         hemi_values: list[np.ndarray] = []
+        hemi_ages: list[np.ndarray] = []
         for hemi in self._HEMISPHERES:
-            raw = self._read_extent_sds(hemi.hemisphere_label)
-            if raw.shape != (hemi.grid_rows, hemi.grid_cols):
-                raise ValueError(
-                    f"{self.single_file_path}: the {hemi.hemisphere_label} Extent SDS has shape {raw.shape}, but the "
-                    f"EASE-Grid it is geolocated on is {hemi.grid_rows} x {hemi.grid_cols}. Stage a NISE or NISE_A2 "
-                    "25 km granule."
-                )
-            self._check_grid(struct_meta, hemi)
+            raw = self._read_sds(path, "Extent", hemi.hemisphere_label)
+            age = self._read_sds(path, "Age", hemi.hemisphere_label)
+            for name, field in (("Extent", raw), ("Age", age)):
+                if field.shape != (hemi.grid_rows, hemi.grid_cols):
+                    raise ValueError(
+                        f"{path}: the {hemi.hemisphere_label} {name} SDS has shape {field.shape}, but the "
+                        f"EASE-Grid it is geolocated on is {hemi.grid_rows} x {hemi.grid_cols}. Stage a NISE or "
+                        "NISE_A2 25 km granule."
+                    )
+            self._check_grid(path, struct_meta, hemi)
             lats_2d, lons_2d = self._compute_latlon_grid(hemi)
             # Split the Extent SDS into the per-code coverage layers.
             # Shape: (2, n_rows, n_cols), axis 0 in canonical _VARIABLE_ORDER.
@@ -371,6 +427,9 @@ class NISEReader(StaticReader):
             lons = np.asarray(lons_2d, dtype=np.float64).ravel()
             # Flatten the lat/lon axes while keeping the variable axis: (2, n_pixels).
             values = masks.reshape(masks.shape[0], -1).astype(np.float32)
+            # A pixel with a surface class but Age fill (no ice or snow to age, such as ocean)
+            # was observed on the file's date.
+            age_days = np.where(age.ravel() == _AGE_FILL, 0, age.ravel()).astype("timedelta64[D]")
             # Drop off-Earth corner pixels (Extent code 254). Each square 721x721 grid
             # has ~114k corner pixels that fall outside the projection's Earth disk and
             # reproject into the OPPOSITE hemisphere; every one of them carries code 254.
@@ -382,14 +441,26 @@ class NISEReader(StaticReader):
             hemi_lats.append(lats[keep])
             hemi_lons.append(lons[keep])
             hemi_values.append(values[:, keep])
-        n_vars = len(self.VARIABLES)
+            hemi_ages.append(age_days[keep])
+        lats = np.concatenate(hemi_lats)
+        lons = np.concatenate(hemi_lons)
+        values = np.concatenate(hemi_values, axis=1)
+        ages = np.concatenate(hemi_ages)
+        # NISE does not say which pass observed a pixel, so each pixel is served at both crossings of its
+        # longitude on its observation day, and the time selection keeps the one nearer the footprint. The copy
+        # doubles the granule's points; it is what lets each footprint take the nearer pass.
+        crossings = [
+            utc_of_local_solar_time(lons, granule_day, hours) - ages
+            for hours in (_GCOM_W_ASCENDING_LOCAL_SOLAR_HOURS, _GCOM_W_DESCENDING_LOCAL_SOLAR_HOURS)
+        ]
         return PointSamples(
-            lats=np.concatenate(hemi_lats) if hemi_lats else np.empty(0, dtype=np.float64),
-            lons=np.concatenate(hemi_lons) if hemi_lons else np.empty(0, dtype=np.float64),
-            values=np.concatenate(hemi_values, axis=1) if hemi_values else np.empty((n_vars, 0), dtype=np.float32),
+            lats=np.concatenate([lats, lats]),
+            lons=np.concatenate([lons, lons]),
+            values=np.concatenate([values, values], axis=1),
+            times=np.concatenate(crossings),
         )
 
-    def _check_grid(self, struct_meta: str, hemi: _HemisphereGrid) -> None:
+    def _check_grid(self, path: Path, struct_meta: str, hemi: _HemisphereGrid) -> None:
         """Check one hemisphere's ``StructMetadata.0`` grid against the EASE-Grid it is geolocated on.
 
         Pixel centers are computed from ``hemi``'s fixed geometry, not from the file, so a
@@ -398,6 +469,8 @@ class NISEReader(StaticReader):
 
         Parameters
         ----------
+        path : Path
+            The granule, for error messages.
         struct_meta : str
             The granule's ``StructMetadata.0`` text.
         hemi : _HemisphereGrid
@@ -410,11 +483,10 @@ class NISEReader(StaticReader):
             one of its geometry fields, names a projection other than ``GCTP_LAMAZ``, or
             gives dimensions or corners other than ``hemi``'s.
         """
-        source = self.single_file_path
-        grid = parse_eos_grid(struct_meta, source, _STRUCT_METADATA_ADVICE, grid_name=hemi.hemisphere_label)
+        grid = parse_eos_grid(struct_meta, path, _STRUCT_METADATA_ADVICE, grid_name=hemi.hemisphere_label)
         if grid.projection != _EASE_GRID_PROJECTION:
             raise struct_metadata_error(
-                source,
+                path,
                 f"names Projection={grid.projection} for grid {hemi.hemisphere_label!r}, not the EASE-Grid "
                 f"{_EASE_GRID_PROJECTION} projection this reader uses to geolocate the pixels",
                 _STRUCT_METADATA_ADVICE,
@@ -429,7 +501,7 @@ class NISEReader(StaticReader):
         )
         if (grid.ydim, grid.xdim) != (hemi.grid_rows, hemi.grid_cols) or not same_corners:
             raise struct_metadata_error(
-                source,
+                path,
                 f"gives grid {hemi.hemisphere_label!r} YDim={grid.ydim}, XDim={grid.xdim}, corners "
                 f"{grid.upper_left} to {grid.lower_right} m, but this reader uses the {hemi.grid_rows} x "
                 f"{hemi.grid_cols} EASE-Grid with corners {upper_left} to {lower_right} m to geolocate the pixels",
@@ -481,11 +553,12 @@ class NISEReader(StaticReader):
         layers[:, no_class] = np.nan
         return layers
 
-    def _read_extent_sds(self, hemisphere_label: str) -> np.ndarray:
-        """Open the NISE HDF-EOS4 file and return one hemisphere's Extent SDS.
+    @staticmethod
+    def _read_sds(path: Path, name: str, hemisphere_label: str) -> np.ndarray:
+        """Open a NISE HDF-EOS4 file and return one hemisphere's ``name`` SDS (``Extent`` or ``Age``).
 
         A NISE granule holds four SDS -- an ``Extent`` and an ``Age`` per hemisphere
-        -- and both hemispheres name their fields identically. ``hdf.select("Extent")``
+        -- and both hemispheres name their fields identically. ``hdf.select(name)``
         resolves the name to the *first* index (always the Northern grid), and
         ``hdf.datasets()`` is name-keyed and hides the duplicates, so neither can
         address the Southern grid. This iterates the real dataset indices and matches
@@ -494,6 +567,10 @@ class NISEReader(StaticReader):
 
         Parameters
         ----------
+        path : Path
+            The NISE HDF-EOS file.
+        name : str
+            The SDS name, ``"Extent"`` or ``"Age"``.
         hemisphere_label : str
             Substring of the grid dimension name identifying the hemisphere
             (see ``_HEMISPHERE_LABEL_NORTH`` / ``_HEMISPHERE_LABEL_SOUTH``).
@@ -501,32 +578,32 @@ class NISEReader(StaticReader):
         Returns
         -------
         np.ndarray
-            Shape ``(grid_rows, grid_cols)``, dtype uint8. Each element holds
-            a NISE Extent code (see module docstring for encoding).
+            Shape ``(grid_rows, grid_cols)``, dtype uint8: Extent codes or Age days (see
+            the module docstring for both encodings).
 
         Raises
         ------
         KeyError
-            If the file has no ``Extent`` SDS for the requested hemisphere.
+            If the file has no ``name`` SDS for the requested hemisphere.
         pyhdf.error.HDF4Error
             If the file cannot be opened (not found, not HDF4, corrupt header).
         """
-        hdf = sd.SD(str(self.single_file_path), sd.SDC.READ)
+        hdf = sd.SD(str(path), sd.SDC.READ)
         try:
             # hdf.info()[0] is the true dataset count; iterate indices (not
             # hdf.datasets(), whose name keys collapse the duplicate Extent/Age SDS).
             n_datasets = hdf.info()[0]
             for index in range(n_datasets):
                 sds = hdf.select(index)
-                name, rank = sds.info()[0], sds.info()[1]
-                if name != "Extent" or rank < 1:
+                sds_name, rank = sds.info()[0], sds.info()[1]
+                if sds_name != name or rank < 1:
                     continue
                 dim_name = sds.dim(0).info()[0]
                 if hemisphere_label in dim_name:
                     return np.array(sds.get(), dtype=np.uint8)
             raise KeyError(
-                f"No 'Extent' SDS for hemisphere {hemisphere_label!r} in {self.single_file_path}. Check that the "
-                "staged file is a NISE or NISE_A2 HDF-EOS granule carrying both the Northern and Southern "
+                f"No {name!r} SDS for hemisphere {hemisphere_label!r} in {path}. Check that the staged file is a "
+                "NISE or NISE_A2 HDF-EOS granule carrying the Extent and Age fields of both the Northern and Southern "
                 "Hemisphere grids."
             )
         finally:

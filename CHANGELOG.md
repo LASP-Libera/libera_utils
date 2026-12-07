@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `PassReader.PRELOAD_GRANULES`: a pass reader that sets it loads and indexes every staged granule in `preload`, so an FMATCH process pool's workers share them. The VIIRS AOD and NISE readers set it.
+- `TimeMatch.NEAREST_AT_LOCATION`: at each location in a footprint's box, the one sample nearest the footprint time is served, whichever staged granule holds it. The NISE reader uses it.
+
+### Changed
+
+- FMATCH readers match each footprint to the co-located observation nearest it in time across every staged day, so a manifest lists each daily and hourly ancillary product for the day before, the day and the day after the footprints' day. The VIIRS AOD and NISE readers read all three days, and their `GRANULE_DATE_WINDOW` is now one day, like the other readers'. FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME values near the day boundary can come from a neighbouring day.
+- **BREAKING:** `VIIRSAODReader` is a `PassReader` with `TIME_MATCH` `nearest_pass`: each 1° cell is timed at NOAA-20's 13:30 local-solar-time overpass of its longitude within the granule's UTC day, `PASS_WINDOW` is 6 h and `MAX_TIME_OFFSET` 36 h. A cell where every field is fill is not loaded.
+- **BREAKING:** `NISEReader` is a `PassReader` with `TIME_MATCH` `nearest_at_location`. It reads each pixel's `Age` and dates the pixel on the file's date minus its `Age` (the file's date where `Age` is fill on a surface class, such as ocean), at both GCOM-W crossings of its longitude, 13:30 and 01:30 local solar time. A granule with no `Age` SDS raises `KeyError`.
+
+### Removed
+
+- **BREAKING:** `AncillaryReader.single_file_path`. No reader reads exactly one granule per period any more; use `file_paths`.
+
 ## [5.34.0] - 2026-12-10
 
 ### Added

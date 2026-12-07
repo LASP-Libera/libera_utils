@@ -19,6 +19,7 @@ from libera_utils.footprint_matching.types import BoundingBox
 from tests.unit.test_footprint_matching.test_readers.grid_helpers import region as _region
 from tests.unit.test_footprint_matching.test_readers.grid_helpers import sample_at
 
+# The fixture granules cover 2026-01-01; on their 10.5..17.5 E grid the 13:30 overpass falls near 12:20 UTC.
 _T = np.datetime64("2026-01-01T00:00:00", "ns")
 
 _N_LAT = 4
@@ -83,22 +84,21 @@ class TestVIIRSAODReaderLoadSpatialRegion:
         assert samples.source == "VIIRS_AOD"
         assert samples.timestamp_source is None
 
-    def test_fill_pixel_becomes_nan_in_both_fields(self, aod_reader_factory):
-        """A cell holding the file's -999 ``_FillValue`` is served as NaN in both the AOD and the aerosol-type plane.
+    def test_cell_with_both_fields_fill_is_not_served(self, aod_reader_factory):
+        """A cell holding the file's -999 ``_FillValue`` in both fields is not served at all.
 
-        A fill sentinel left as a number would be averaged into the footprint's AOD or counted as an aerosol category,
-        corrupting the product.
+        A cell with no retrieval that day is not an observation: kept, it could be the sample nearest a footprint in
+        time and displace another day's retrieval of the same location, and a fill sentinel left as a number would be
+        averaged into the footprint's AOD or counted as an aerosol category.
 
-        Writes the fill value into cell (0, 0) of both fields and asserts that cell is NaN in each plane while the other
-        31 cells of each plane stay finite.
+        Writes the fill value into cell (0, 0) of both fields and asserts the other 31 cells are served, all finite,
+        and none at that cell's location.
         """
         reader = aod_reader_factory(include_fill_pixel=True)
-        data, _, _ = _region(reader, _full_bbox(), _T)
-        assert np.isnan(data[_AOD_AXIS, 0, 0])
-        assert np.isnan(data[_TYPE_AXIS, 0, 0])
-        # Every other pixel of each field remains valid.
-        assert np.isfinite(data[_AOD_AXIS]).sum() == _N_LAT * _N_LON - 1
-        assert np.isfinite(data[_TYPE_AXIS]).sum() == _N_LAT * _N_LON - 1
+        samples = reader.samples_in(_full_bbox(), _T)
+        assert samples.n_samples == _N_LAT * _N_LON - 1
+        assert np.isfinite(samples.values).all()
+        assert not np.any((samples.lats == _LAT_MIN) & (samples.lons == _LON_MIN))
 
     @pytest.mark.parametrize(
         ("kwargs", "aod", "aerosol_type"),
@@ -198,19 +198,23 @@ class TestVIIRSAODReaderRealSubset:
     def reader(self, fmatch_real_data_path):
         return VIIRSAODReader([fmatch_real_data_path / "AERDB_D3_VIIRS_NOAA20.A2026162.021.2026166001045_subset.nc"])
 
-    def test_axes_are_the_global_one_degree_cell_centers(self, reader):
-        """On a real granule, ``VIIRSAODReader`` loads the global 180 x 360 grid of 1 degree cell centers.
+    def test_points_are_one_degree_cell_centers_timed_at_the_overpass(self, reader):
+        """On a real granule, ``VIIRSAODReader`` loads each retrieved cell at its 1 degree cell center, timed on its day.
 
-        Each cell is served at its axis coordinate, so a shifted, truncated or reversed axis would place every AOD and
-        aerosol type at the wrong location.
+        Each cell is served at its own coordinate and time, so a shifted or truncated axis would place every AOD and
+        aerosol type at the wrong location, and a time outside the granule's day would match footprints a day away.
 
-        Loads the native grid of the real granule subset and asserts the axis sizes and that latitude runs from -89.5 to
-        89.5 and longitude from -179.5 to 179.5.
+        Loads the real granule subset and asserts every point lies on a cell center between -89.5 and 89.5 north and
+        -179.5 and 179.5 east, and every time falls on 2026-06-11, the granule's day.
         """
-        native = reader._native
-        assert (native.lat_axis.size, native.lon_axis.size) == (180, 360)
-        assert (native.lat_axis[0], native.lat_axis[-1]) == (-89.5, 89.5)
-        assert (native.lon_axis[0], native.lon_axis[-1]) == (-179.5, 179.5)
+        points = reader._load_granule(reader.file_paths[0])
+        assert np.allclose(np.mod(points.lats, 1.0), 0.5)
+        assert np.allclose(np.mod(points.lons, 1.0), 0.5)
+        assert points.lats.min() >= -89.5
+        assert points.lats.max() <= 89.5
+        assert points.lons.min() >= -179.5
+        assert points.lons.max() <= 179.5
+        assert (points.times.astype("datetime64[D]") == np.datetime64("2026-06-11")).all()
 
     def test_fill_and_out_of_range_cells_are_nan(self, reader):
         """On a real granule, fill cells are NaN and every remaining value lies in its field's valid range.
@@ -218,10 +222,11 @@ class TestVIIRSAODReaderRealSubset:
         This checks the masking against the provider's own attributes rather than the synthetic fixture's: an unmasked
         -999 fill would show up as a negative AOD or an unknown aerosol code.
 
-        Asserts the native AOD plane has exactly 25191 finite cells (the source granule's count inside the valid
-        range), no AOD below 0, and only aerosol-type codes 0 to 7.
+        Asserts the loaded AOD has exactly 25191 finite cells (the source granule's count inside the valid range), no
+        AOD below 0, and only aerosol-type codes 0 to 7.
         """
-        aod, aerosol_type = reader._native.data[_AOD_AXIS], reader._native.data[_TYPE_AXIS]
+        points = reader._load_granule(reader.file_paths[0])
+        aod, aerosol_type = points.values[_AOD_AXIS], points.values[_TYPE_AXIS]
         # 25 191 of the 64 800 cells hold an AOD inside valid_range 0..10; the rest are -999 fill.
         assert np.isfinite(aod).sum() == 25191
         assert np.nanmin(aod) >= 0.0
@@ -235,7 +240,7 @@ class TestVIIRSAODReaderRealSubset:
 
         Queries a 1 degree box around 15.5 S, 21.5 E and asserts the sample there has AOD 0.05647 and aerosol type 6.
         """
-        samples = reader.samples_in(BoundingBox(-16.0, -15.0, 21.0, 22.0), _T)
+        samples = reader.samples_in(BoundingBox(-16.0, -15.0, 21.0, 22.0), np.datetime64("2026-06-11T12:00", "ns"))
         aod, aerosol_type = sample_at(samples, -15.5, 21.5)
         assert aod == pytest.approx(0.05647, abs=1e-5)
         assert aerosol_type == 6
@@ -257,7 +262,128 @@ class TestVIIRSAODGranuleSpan:
 
     def test_granule_without_a_date_raises(self, aod_noaa20_file_factory):
         """A granule with no date metadata cannot be checked against the input's day, so reading its span raises."""
-        path = aod_noaa20_file_factory()
+        path = aod_noaa20_file_factory(day=None)
 
         with pytest.raises(ValueError, match="time_coverage_start"):
             VIIRSAODReader.granule_span(path)
+
+
+class TestVIIRSAODReaderNearestDay:
+    """Each footprint takes the cells nearest it in time across the D-1, D and D+1 granules."""
+
+    # The granules of D-1, D and D+1, each with its own constant AOD so the day served can be read off the value.
+    _DAYS = {"2026-01-01": 0.1, "2026-01-02": 0.2, "2026-01-03": 0.3}
+    _D = np.datetime64("2026-01-02", "ns")
+
+    @pytest.fixture
+    def three_days(self, aod_noaa20_file_factory):
+        """Factory writing one granule per day on a given longitude grid; ``fill_days`` are written as all fill."""
+
+        def _write(lon_min, lon_max, n_lon, days=None, fill_days=()):
+            return [
+                aod_noaa20_file_factory(
+                    n_lat=1,
+                    n_lon=n_lon,
+                    lat_min=10.5,
+                    lat_max=10.5,
+                    lon_min=lon_min,
+                    lon_max=lon_max,
+                    aod_fill=aod,
+                    include_fill_pixel=day in fill_days,
+                    write_histogram=False,
+                    day=day,
+                    filename=f"aerdb_{day}.nc",
+                )
+                for day, aod in self._DAYS.items()
+                if days is None or day in days
+            ]
+
+        return _write
+
+    @staticmethod
+    def _aod_values(paths, bbox, time):
+        samples = VIIRSAODReader(paths).samples_in(bbox, time)
+        return samples.lons, samples.values[_AOD_AXIS]
+
+    def test_a_late_footprint_takes_the_next_days_overpass(self, three_days):
+        """A footprint at 23:00 on D takes D+1's cell where D+1's overpass of its location is the nearer.
+
+        At 172.5 E the 13:30 local-solar-time overpass falls at 02:00 UTC every day, so for a footprint at 23:00 on D
+        D+1's cell is 3 h away and D's 21 h; serving D's would pair the footprint with aerosol observed most of a day
+        earlier when an observation three hours later exists.
+
+        Writes D-1, D and D+1 granules at 172.5 E with AOD 0.1, 0.2 and 0.3, queries at D 23:00, and asserts only
+        D+1's 0.3 is served.
+        """
+        paths = three_days(172.5, 172.5, 1)
+        _, aod = self._aod_values(paths, BoundingBox(10.0, 11.0, 172.0, 173.0), self._D + np.timedelta64(23, "h"))
+        np.testing.assert_allclose(aod, [0.3])
+
+    def test_a_footprint_near_its_days_overpass_takes_its_own_day(self, three_days):
+        """A footprint at 12:00 on D takes D's cell where D's overpass is an hour away.
+
+        At 7.5 E the overpass falls at 13:00 UTC, so D's cell is the nearest in time and the neighbouring days', 23 and
+        25 h away, are not served.
+
+        Writes the three granules at 7.5 E, queries at D 12:00 and asserts only D's 0.2 is served.
+        """
+        paths = three_days(7.5, 7.5, 1)
+        _, aod = self._aod_values(paths, BoundingBox(10.0, 11.0, 7.0, 8.0), self._D + np.timedelta64(12, "h"))
+        np.testing.assert_allclose(aod, [0.2])
+
+    def test_a_box_across_the_overpass_midnight_takes_one_overpass(self, three_days):
+        """A box straddling 157.5 W, where the overpass falls at 00:00 UTC, takes D's east cell and D+1's west cell.
+
+        East of 157.5 W the overpass falls late in the UTC day and west of it early, so at D 23:59 the one overpass
+        nearest the footprint is D's 156.5 W cell (23:56) and D+1's 158.5 W cell (00:04): the cells of that overpass are
+        served together, and D's own 158.5 W cell, 24 h earlier, is not.
+
+        Writes the three granules at 158.5 W and 156.5 W, queries a box spanning both at D 23:59, and asserts 156.5 W
+        carries D's 0.2 and 158.5 W carries D+1's 0.3.
+        """
+        paths = three_days(-158.5, -156.5, 2)
+        bbox = BoundingBox(10.0, 11.0, -159.0, -156.0)
+        lons, aod = self._aod_values(paths, bbox, self._D + np.timedelta64(23 * 60 + 59, "m"))
+        assert dict(zip(lons.tolist(), aod.tolist(), strict=True)) == pytest.approx({-156.5: 0.2, -158.5: 0.3})
+
+    def test_a_cell_with_no_retrieval_does_not_displace_another_days(self, three_days):
+        """When D+1's nearer cell holds no retrieval, a footprint at 23:00 on D takes D's retrieval.
+
+        A cell that is fill in every field was not observed that day (cloud, glint, night), so it is not the nearest
+        observation; serving it would leave the footprint with no aerosol value though D holds one.
+
+        Writes the three granules at 172.5 E with D+1's cell all fill, queries at D 23:00 and asserts D's 0.2 is served.
+        """
+        paths = three_days(172.5, 172.5, 1, fill_days=("2026-01-03",))
+        _, aod = self._aod_values(paths, BoundingBox(10.0, 11.0, 172.0, 173.0), self._D + np.timedelta64(23, "h"))
+        np.testing.assert_allclose(aod, [0.2])
+
+    def test_nothing_beyond_36_hours_is_served(self, three_days):
+        """A footprint more than 36 h from every staged cell of its location gets no samples.
+
+        With only D-1 staged, a footprint at 23:00 on D is 45 h from D-1's 02:00 cell at 172.5 E: too far for that cell
+        to describe the aerosol the footprint saw, so the footprint is scored as having no match.
+
+        Writes only D-1's granule at 172.5 E, queries at D 23:00 and asserts zero samples.
+        """
+        paths = three_days(172.5, 172.5, 1, days=("2026-01-01",))
+        lons, _ = self._aod_values(paths, BoundingBox(10.0, 11.0, 172.0, 173.0), self._D + np.timedelta64(23, "h"))
+        assert lons.size == 0
+
+    def test_a_polar_box_keeps_only_the_nearest_overpass(self, aod_noaa20_file_factory):
+        """A box enclosing a pole spans every longitude, so it serves only the cells of the overpass nearest in time.
+
+        Around a pole the cells' overpass times run across the whole UTC day; the 6 h pass window keeps the cells of the
+        one overpass nearest the footprint together and leaves out those observed most of a day apart.
+
+        Writes one granule with eight cells around 89.5 N, 45 degrees apart (overpasses 3 h apart), queries a box
+        enclosing the pole at 12:00, and asserts some but not all cells are served, all within 12 h of each other.
+        """
+        path = aod_noaa20_file_factory(
+            n_lat=1, n_lon=8, lat_min=89.5, lat_max=89.5, lon_min=-157.5, lon_max=157.5, include_fill_pixel=False
+        )
+        samples = VIIRSAODReader([path]).samples_in(
+            BoundingBox(89.0, 90.0, -180.0, 180.0), _T + np.timedelta64(12, "h")
+        )
+        assert 0 < samples.n_samples < 8
+        assert samples.times.max() - samples.times.min() <= np.timedelta64(12, "h")

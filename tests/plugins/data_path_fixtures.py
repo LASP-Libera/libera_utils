@@ -1,5 +1,6 @@
 """Pytest plugin module for test data paths"""
 
+import shutil
 import sys
 from pathlib import Path
 
@@ -324,12 +325,53 @@ def fmatch_real_data_path(test_data_path):
     return test_data_path / "footprint_matching"
 
 
+def add_zero_nise_age(path: Path) -> Path:
+    """Write an all-zero ``Age`` SDS beside each hemisphere's ``Extent`` SDS of a NISE granule, in place.
+
+    The checked-in NISE_A2 subset dropped the ``Age`` fields, which the reader needs to date each pixel; zero days
+    dates every pixel on the file's own date. Each ``Age`` takes its ``Extent``'s shape and dimension names, so the
+    reader finds it by hemisphere as in a distributed granule.
+
+    Parameters
+    ----------
+    path : Path
+        A NISE HDF-EOS file with an ``Extent`` SDS per hemisphere and no ``Age``.
+
+    Returns
+    -------
+    Path
+        ``path``.
+    """
+    import numpy as np  # noqa: PLC0415
+    import pyhdf.SD as sd  # noqa: PLC0415
+
+    hdf = sd.SD(str(path), sd.SDC.WRITE)
+    try:
+        extents = []
+        for index in range(hdf.info()[0]):
+            sds = hdf.select(index)
+            name, _rank, dims = sds.info()[:3]
+            if name == "Extent":
+                extents.append(([sds.dim(axis).info()[0] for axis in range(len(dims))], tuple(dims)))
+            sds.endaccess()
+        for dim_names, shape in extents:
+            age = hdf.create("Age", sd.SDC.UINT8, shape)
+            for axis, dim_name in enumerate(dim_names):
+                age.dim(axis).setname(dim_name)
+            age[:] = np.zeros(shape, dtype=np.uint8)
+            age.endaccess()
+    finally:
+        hdf.end()
+    return path
+
+
 @pytest.fixture(scope="session")
-def fmatch_real_ancillary_granules(fmatch_real_data_path) -> dict[str, Path]:
+def fmatch_real_ancillary_granules(fmatch_real_data_path, tmp_path_factory) -> dict[str, Path]:
     """The shortened real granule each FMATCH ancillary reader reads, by reader key.
 
     Every granule covers 2026-06-11, the day of the synthetic L1B input, except CLDPIX (2020-04-10) and IGBP's annual
-    map (2025). ``README.md`` in ``fmatch_real_data_path`` says what each was cut from.
+    map (2025). ``README.md`` in ``fmatch_real_data_path`` says what each was cut from. The NISE granule is a session
+    copy with an all-zero ``Age`` SDS added (see :func:`add_zero_nise_age`), since the subset dropped it.
     """
     names = {
         "CLDPIX": "CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2020041015_subset.nc",
@@ -340,7 +382,11 @@ def fmatch_real_ancillary_granules(fmatch_real_data_path) -> dict[str, Path]:
         "NISE": "NISE_AMSR2_20260611_subset.HDFEOS",
         "VIIRS_AOD": "AERDB_D3_VIIRS_NOAA20.A2026162.021.2026166001045_subset.nc",
     }
-    return {reader_key: fmatch_real_data_path / name for reader_key, name in names.items()}
+    granules = {reader_key: fmatch_real_data_path / name for reader_key, name in names.items()}
+    nise_copy = tmp_path_factory.mktemp("nise-with-age") / names["NISE"]
+    shutil.copy(granules["NISE"], nise_copy)
+    granules["NISE"] = add_zero_nise_age(nise_copy)
+    return granules
 
 
 @pytest.fixture
