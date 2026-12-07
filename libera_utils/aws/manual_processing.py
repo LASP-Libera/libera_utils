@@ -400,20 +400,34 @@ def send_request(detail: dict, *, source: str, boto_session: boto3.Session) -> N
 
     Raises
     ------
+    PermissionError
+        If AWS refuses to put the request on the event bus as ``source``, e.g. the role may not send this source.
     RuntimeError
-        If EventBridge refuses the entry.
+        If EventBridge takes the call but does not accept the entry, e.g. an internal failure.
+    botocore.exceptions.ClientError
+        If sending fails for any other reason.
     """
     event_bus_name = find_event_bus_in_account_by_partial_name(boto_session, SDC_EVENT_BUS_PARTIAL_NAME)
-    response = boto_session.client("events").put_events(
-        Entries=[
-            {
-                "Source": source,
-                "DetailType": MANUAL_PROCESSING_EVENT_DETAIL_TYPE,
-                "Detail": json.dumps(detail),
-                "EventBusName": event_bus_name,
-            }
-        ]
-    )
+    try:
+        response = boto_session.client("events").put_events(
+            Entries=[
+                {
+                    "Source": source,
+                    "DetailType": MANUAL_PROCESSING_EVENT_DETAIL_TYPE,
+                    "Detail": json.dumps(detail),
+                    "EventBusName": event_bus_name,
+                }
+            ]
+        )
+    except ClientError as err:
+        # EventBridge refuses a source the role may not send by failing the whole call, not as a failed entry.
+        if err.response["Error"]["Code"] != "AccessDeniedException":
+            raise
+        raise PermissionError(
+            f"AWS refused to put the manual processing request on event bus {event_bus_name} as {source}. Check "
+            "that you are on the team that owns the start steps and are using the latest libera-utils; if it "
+            "persists, contact the SDC team."
+        ) from err
     if response.get("FailedEntryCount", 0) > 0:
         errors = "; ".join(
             f"{entry.get('ErrorCode')}: {entry.get('ErrorMessage')}"
@@ -421,9 +435,8 @@ def send_request(detail: dict, *, source: str, boto_session: boto3.Session) -> N
             if "ErrorCode" in entry
         )
         raise RuntimeError(
-            f"Failed to put the manual processing request on event bus {event_bus_name} ({errors}). If the error is "
-            "AccessDeniedException, check that you are on the team that owns the start steps and are using the "
-            "latest libera-utils; if it persists, contact the SDC team."
+            f"EventBridge did not accept the manual processing request on event bus {event_bus_name} ({errors}); "
+            "nothing was sent. Send it again; if it fails again, contact the SDC team."
         )
     logger.info(f"Put manual processing request {detail['request_id']} ({source}) on event bus {event_bus_name}.")
 
@@ -719,11 +732,13 @@ def start_manual_processing(
         an L2 developer's steps not all of one L2 team, an admin login when ``allow_admin`` is False), the L2
         developer is not on the steps' team, or, with ``verify``, the SDC rejected it or one of its runs failed and
         will not be retried.
+    PermissionError
+        If AWS refuses to put the request on the event bus as its source, e.g. the role may not send this source.
     RuntimeError
-        If EventBridge refuses the request, e.g. the role may not send this source.
+        If EventBridge does not accept the request for another reason.
     botocore.exceptions.ClientError
-        With ``verify``, if the request log can't be read for any reason other than the stream not existing yet, e.g.
-        access denied.
+        If sending the request fails for a reason other than a refusal, or, with ``verify``, if the request log can't
+        be read for any reason other than the stream not existing yet, e.g. access denied.
     """
     base_session = boto3.Session(profile_name=profile_name)
     identity_arn = base_session.client("sts").get_caller_identity()["Arn"]
@@ -823,11 +838,13 @@ def step_function_trigger(
         If the login is an admin login or another login that is not supported, the day is not a real date, no L2
         team owns the step, the user is not on the step's team, or, with ``verify``, the SDC rejected the request or
         its run failed and will not be retried.
+    PermissionError
+        If AWS refuses to put the request on the event bus as its source, e.g. the role may not send this source.
     RuntimeError
-        If EventBridge refuses the request, e.g. the role may not send this source.
+        If EventBridge does not accept the request for another reason.
     botocore.exceptions.ClientError
-        With ``verify``, if the request log can't be read for any reason other than the stream not existing yet, e.g.
-        access denied.
+        If sending the request fails for a reason other than a refusal, or, with ``verify``, if the request log can't
+        be read for any reason other than the stream not existing yet, e.g. access denied.
     """
     return start_manual_processing(
         [applicable_day],

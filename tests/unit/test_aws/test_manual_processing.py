@@ -41,6 +41,26 @@ def login():
 
 
 @pytest.fixture
+def session_with_put_events(make_sdc_event_bus):
+    """Return a function that makes a session on the SDC event bus whose ``put_events`` is the given function."""
+
+    def _session(put_events):
+        session = boto3.Session(profile_name="test-profile")
+        real_client = session.client
+
+        def client(service_name, *args, **kwargs):
+            made = real_client(service_name, *args, **kwargs)
+            if service_name == "events":
+                made.put_events = put_events
+            return made
+
+        session.client = client
+        return session
+
+    return _session
+
+
+@pytest.fixture
 def write_request_log(mock_s3_context_with_profile, monkeypatch):
     """Create the request log group and return a function that appends an entry to a request's stream.
 
@@ -314,27 +334,57 @@ class TestSendRequest:
             "EventBusName": make_sdc_event_bus,
         }
 
-    def test_raises_on_failed_entry(self, make_sdc_event_bus):
-        session = boto3.Session(profile_name="test-profile")
-        real_client = session.client
+    def test_a_refused_source_raises_permission_error(self, session_with_put_events):
+        """EventBridge refuses a source the role may not send by failing the whole call with AccessDeniedException."""
 
-        def failing_put_client(service_name, *args, **kwargs):
-            client = real_client(service_name, *args, **kwargs)
-            if service_name == "events":
-                client.put_events = lambda **kwargs: {
-                    "FailedEntryCount": 1,
-                    "Entries": [{"ErrorCode": "AccessDeniedException", "ErrorMessage": "not authorized"}],
-                }
-            return client
+        def put_events(**kwargs):
+            raise ClientError(
+                {
+                    "Error": {
+                        "Code": "AccessDeniedException",
+                        "Message": "is not authorized to perform: events:PutEvents",
+                    }
+                },
+                "PutEvents",
+            )
 
-        session.client = failing_put_client
+        detail = mp.build_request_detail(["2026-11-22"], ["l2-cf-cam"], requester=REQUESTER)
+
+        with pytest.raises(
+            PermissionError,
+            match=r"as processing-request\.l2-cloudfraction\. Check that you are on the team that owns the start steps "
+            r"and are using the latest libera-utils; if it persists, contact the SDC team",
+        ) as raised:
+            mp.send_request(
+                detail, source="processing-request.l2-cloudfraction", boto_session=session_with_put_events(put_events)
+            )
+        assert isinstance(raised.value.__cause__, ClientError)
+        assert raised.value.__cause__.response["Error"]["Code"] == "AccessDeniedException"
+
+    def test_another_client_error_is_raised_unchanged(self, session_with_put_events):
+        def put_events(**kwargs):
+            raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "slow down"}}, "PutEvents")
+
+        detail = mp.build_request_detail(["2026-11-22"], ["l1b-cam"], requester=REQUESTER)
+
+        with pytest.raises(ClientError, match="ThrottlingException"):
+            mp.send_request(detail, source="processing-request.admin", boto_session=session_with_put_events(put_events))
+
+    def test_raises_on_failed_entry(self, session_with_put_events):
+        def put_events(**kwargs):
+            return {
+                "FailedEntryCount": 1,
+                "Entries": [{"ErrorCode": "InternalFailure", "ErrorMessage": "internal error"}],
+            }
+
         detail = mp.build_request_detail(["2026-11-22"], ["l1b-cam"], requester=REQUESTER)
 
         with pytest.raises(
-            RuntimeError,
-            match=r"\(AccessDeniedException: not authorized\)\. If the error is AccessDeniedException, check",
-        ):
-            mp.send_request(detail, source="processing-request.admin", boto_session=session)
+            RuntimeError, match=r"\(InternalFailure: internal error\); nothing was sent\. Send it again"
+        ) as raised:
+            mp.send_request(detail, source="processing-request.admin", boto_session=session_with_put_events(put_events))
+        assert "AccessDenied" not in str(raised.value)
+        assert "team that owns" not in str(raised.value)
 
 
 class TestStartManualProcessing:
@@ -446,6 +496,16 @@ class TestStartManualProcessing:
         login(ADMIN_LOGIN)
 
         mp.start_manual_processing(["2026-11-22"], ["l1b-cam"])
+
+        mock_verify.assert_not_called()
+
+    @patch("libera_utils.aws.manual_processing.verify_request")
+    @patch("libera_utils.aws.manual_processing.send_request", side_effect=PermissionError("refused"))
+    def test_a_refused_send_is_raised_and_not_verified(self, mock_send, mock_verify, login):
+        login(ADMIN_LOGIN)
+
+        with pytest.raises(PermissionError, match="refused"):
+            mp.start_manual_processing(["2026-11-22"], ["l1b-cam"], verify=True)
 
         mock_verify.assert_not_called()
 
