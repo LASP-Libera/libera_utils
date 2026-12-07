@@ -85,6 +85,7 @@ def test_scene_id_parse_cli_args(cli_args, parsed):
                 algorithm_name="l2-cf-cam",
                 applicable_day="2030-01-01",
                 status=None,
+                yes=False,
                 verify=False,
                 wait_time=None,
                 profile=None,
@@ -104,9 +105,23 @@ def test_scene_id_parse_cli_args(cli_args, parsed):
                 algorithm_name="l2-unf-rad-cam",
                 applicable_day="2030-01-01",
                 status=None,
+                yes=False,
                 verify=True,
                 wait_time=5,
                 profile="test-profile",
+            ),
+        ),
+        (
+            ["step-function-trigger", "l2-cf-cam", "2030-01-01", "-y"],
+            argparse.Namespace(
+                func=mp.step_function_trigger_cli_handler,
+                algorithm_name="l2-cf-cam",
+                applicable_day="2030-01-01",
+                status=None,
+                yes=True,
+                verify=False,
+                wait_time=None,
+                profile=None,
             ),
         ),
         (
@@ -116,6 +131,7 @@ def test_scene_id_parse_cli_args(cli_args, parsed):
                 algorithm_name=None,
                 applicable_day=None,
                 status="01KB8Z5W7Q2R3S4T5V6W7X8Y9Z",
+                yes=False,
                 verify=False,
                 wait_time=600,
                 profile=None,
@@ -557,6 +573,24 @@ def test_l1a_processing_parse_cli_args(cli_args, parsed):
 def test_wrong_libera_ids(cli_args):
     with pytest.raises(SystemExit):
         cli.parse_cli_args(cli_args)
+
+
+@pytest.mark.parametrize(
+    ("command", "not_listed"),
+    [
+        (["ecr-upload", "-h"], "spice-jpss"),
+        (["register-algorithm-image", "-h"], "spice-jpss"),
+        (["manual-processing", "-h"], "spice-jpss"),
+        (["step-function-trigger", "-h"], "l2-unf-rad-cam"),
+        (["s3-utils", "ls", "-h"], "JPSS-SPK"),
+    ],
+)
+def test_help_does_not_list_every_identifier(command, not_listed, capsys):
+    """A step or product argument's help names its identifier type instead of listing every value."""
+    with pytest.raises(SystemExit):
+        cli.parse_cli_args(command)
+
+    assert not_listed not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("flag", [None, *[str(step) for step in scene_id_algorithm.RUNNER_CONFIGS]])

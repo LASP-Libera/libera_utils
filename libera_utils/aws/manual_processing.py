@@ -31,7 +31,9 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
+from enum import StrEnum
 from typing import Annotated, Any
 
 import boto3
@@ -46,7 +48,6 @@ from ulid import ULID
 from libera_utils.aws.s3_utilities import FILE_METADATA_TABLE_PARTIAL_NAME
 from libera_utils.aws.utils import (
     L2_DEVELOPER_ROLE_PATH,
-    MAX_UNCONFIRMED_APPLICABLE_DATES,
     SDC_EVENT_BUS_PARTIAL_NAME,
     find_dynamodb_table_in_account_by_partial_name,
     find_event_bus_in_account_by_partial_name,
@@ -80,12 +81,21 @@ L2_DEVELOPER_LOGIN_ROLES = (
 
 # The CloudWatch log group the SDC answers each request in, one log stream per request id.
 REQUEST_LOG_GROUP_NAME = "dagster-manual-request-log"
-# Request log entry statuses (the "status" of each JSON line): the SDC writes "accepted" then "runs" for an accepted
-# request, or "rejected", and "failed" for each of its runs that fails.
-REQUEST_ACCEPTED = "accepted"
-REQUEST_RUNS = "runs"
-REQUEST_REJECTED = "rejected"
-REQUEST_FAILED = "failed"
+
+
+class RequestLogStatus(StrEnum):
+    """The ``status`` of a request log entry, one JSON line of a request's log stream.
+
+    The SDC writes ``accepted`` then ``runs`` for an accepted request, or ``rejected``, and ``failed`` for each of its
+    runs that fails. A ``failed`` entry with ``will_retry`` true is a failure Dagster retries; its retry is a new run
+    whose ``root_run_id`` is the first run's id.
+    """
+
+    ACCEPTED = "accepted"
+    RUNS = "runs"
+    REJECTED = "rejected"
+    FAILED = "failed"
+
 
 # File Metadata keys the archived-products check reads: a product's files for one day are its partition records
 # (SK ``PARTITION#<date>``, written only once a file is archived) on the product search index, and a file's base
@@ -138,6 +148,10 @@ class NodeVersionPins(BaseModel):
     """One node's settings in a request's ``run_config``: its version pins, and ``force``; each field left out keeps
     the DAG's own setting.
 
+    The SDC validates each request's ``run_config`` with libera_cdk's own ``ManualRequestRunConfig``, which is the
+    authoritative definition of this shape. This model mirrors it, so a change to that model needs the same change
+    here.
+
     Parameters
     ----------
     algorithm_version : str | list[str] | None
@@ -188,50 +202,6 @@ def parse_run_config(value: str) -> RunConfig:
     return _RUN_CONFIG_ADAPTER.validate_json(text)
 
 
-def _check_force(run_config: RunConfig) -> None:
-    """Raise if ``force`` is set on a node that is not an L1A step, since only an L1A step takes it.
-
-    Parameters
-    ----------
-    run_config : dict[ProcessingStepIdentifier, NodeVersionPins]
-        The request's run_config.
-
-    Raises
-    ------
-    ValueError
-        If a node that is not an L1A step sets ``force``.
-    """
-    forced = sorted(
-        str(node) for node, settings in run_config.items() if settings.force and node.level is not DataLevel.L1A
-    )
-    if forced:
-        raise ValueError(f"Only an L1A step takes force; it is set on {', '.join(forced)}.")
-
-
-def to_applicable_date(value: str | date | datetime) -> date:
-    """Return an applicable date, from a ``YYYY-MM-DD`` string, a date or a datetime.
-
-    Parameters
-    ----------
-    value : str | datetime.date | datetime.datetime
-        The date. A string must be a real date, e.g. ``"2026-11-22"``.
-
-    Returns
-    -------
-    datetime.date
-        The UTC calendar date.
-
-    Raises
-    ------
-    ValueError
-        If ``value`` is a string that is not a real date.
-    """
-    try:
-        return to_date(value)
-    except ValueError as err:
-        raise ValueError(f"{value!r} is not a real date; use YYYY-MM-DD.") from err
-
-
 def expand_date_range(start_date: str | date | datetime, end_date: str | date | datetime) -> list[date]:
     """Return every date from ``start_date`` through ``end_date``, both included.
 
@@ -250,9 +220,9 @@ def expand_date_range(start_date: str | date | datetime, end_date: str | date | 
     Raises
     ------
     ValueError
-        If ``end_date`` is before ``start_date``.
+        If a date is a string that is not a real date, or ``end_date`` is before ``start_date``.
     """
-    start, end = to_applicable_date(start_date), to_applicable_date(end_date)
+    start, end = to_date(start_date), to_date(end_date)
     if end < start:
         raise ValueError(f"End date {end.isoformat()} is before start date {start.isoformat()}.")
     return [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
@@ -345,41 +315,6 @@ def team_for_steps(start_processing_step_ids: list[ProcessingStepIdentifier]) ->
     return owners.pop()
 
 
-def request_source(team: str) -> str:
-    """Return the event source for a team's requests.
-
-    Parameters
-    ----------
-    team : str
-        The L2 team role name (e.g. ``"L2-CloudFraction"``), or ``ADMIN_TEAM``.
-
-    Returns
-    -------
-    str
-        The source, e.g. ``processing-request.l2-cloudfraction``.
-    """
-    return f"{PROCESSING_REQUEST_SOURCE_PREFIX}{team.lower()}"
-
-
-def requester_from_identity(identity_arn: str) -> str:
-    """Return the requester: the signed-in user's email, from the caller identity ARN of their sign-in.
-
-    It is a record of who asked, not a check.
-
-    Parameters
-    ----------
-    identity_arn : str
-        The caller identity ARN of the sign-in, e.g.
-        ``arn:aws:sts::<account>:assumed-role/AWSReservedSSO_<set>_<hash>/<email>``.
-
-    Returns
-    -------
-    str
-        The signed-in user's email; for CI, its session name.
-    """
-    return identity_arn.rsplit("/", 1)[-1]
-
-
 def build_request_detail(
     applicable_dates: list[str | date | datetime],
     start_processing_step_ids: list[str | ProcessingStepIdentifier],
@@ -418,22 +353,26 @@ def build_request_detail(
     Raises
     ------
     ValueError
-        If there are no dates or no start steps, a step id is not valid, or ``run_config`` sets ``force`` on a node
-        that is not an L1A step.
+        If there are no dates or no start steps, a date is not a real date, a step id is not valid, or ``run_config``
+        sets ``force`` on a node that is not an L1A step.
     """
     if not applicable_dates:
         raise ValueError("A request needs at least one applicable date.")
     if not start_processing_step_ids:
         raise ValueError("A request needs at least one start step.")
     steps = [ProcessingStepIdentifier(step) for step in start_processing_step_ids]
-    _check_force(run_config or {})
+    forced = sorted(
+        str(node) for node, settings in (run_config or {}).items() if settings.force and node.level is not DataLevel.L1A
+    )
+    if forced:
+        raise ValueError(f"Only an L1A step takes force; it is set on {', '.join(forced)}.")
     if campaign_id is None:
         campaign_id = f"{DEFAULT_CAMPAIGN_PREFIX}{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
     return {
         "request_id": str(request_id or ULID()),
         "requester": requester,
         "campaign_id": campaign_id,
-        "applicable_dates": [to_applicable_date(d).isoformat() for d in applicable_dates],
+        "applicable_dates": [to_date(d).isoformat() for d in applicable_dates],
         "start_processing_step_ids": [str(step) for step in steps],
         "process_downstream": process_downstream,
         "run_config": (
@@ -455,7 +394,7 @@ def send_request(detail: dict, *, source: str, boto_session: boto3.Session) -> N
     detail : dict
         The event detail, from ``build_request_detail``.
     source : str
-        The event source, from ``request_source``.
+        The event source: ``processing-request.<team>``, the team lowercased, or ``processing-request.admin``.
     boto_session : boto3.Session
         The session to send with: the team role's, or an admin's own sign-in.
 
@@ -545,25 +484,6 @@ def _archived_product_file(table: Any, product: DataProductIdentifier, day: str,
     return None
 
 
-def _products_to_check(nodes: list[str]) -> tuple[list[DataProductIdentifier], list[DataProductIdentifier]]:
-    """Split the products the request's nodes make into daily ones, checked per day, and the others, not checked.
-
-    Parameters
-    ----------
-    nodes : list[str]
-        The run's nodes, from the request's ``accepted`` entry.
-
-    Returns
-    -------
-    tuple[list[DataProductIdentifier], list[DataProductIdentifier]]
-        The daily products, and the products on other partitions (e.g. version-partitioned), which a day's run does
-        not archive under that day.
-    """
-    products = [product for node in nodes for product in ProcessingStepIdentifier(node).products]
-    daily = [product for product in products if product.partition_scheme == PartitionScheme.DAILY]
-    return daily, [product for product in products if product not in daily]
-
-
 def verify_request(
     request_id: str, *, boto_session: boto3.Session, wait_time: float, check_products: bool = True
 ) -> dict:
@@ -572,9 +492,11 @@ def verify_request(
     Polls the request's log stream until it holds a ``rejected`` entry or a ``runs`` entry (the run ids, written one
     read after ``accepted``). Then, with ``check_products``, polls File Metadata for each daily product of each node
     in the run, on each day, archived by that day's run, until all are archived. Each poll also reads the stream for
-    ``failed`` entries, which the SDC writes when a run fails, any time after ``runs``; a failed run's products are
-    no longer waited for. Both stop when ``wait_time`` runs out, so a request whose runs take hours needs a long
-    ``wait_time``, or a later look with ``request_status``.
+    ``failed`` entries, which the SDC writes when a run fails, any time after ``runs``. A failure Dagster will not
+    retry ends the wait for that run's products; a retried one does not, since the retry archives under the first
+    run's id. Both stop when ``wait_time`` runs out, so a request whose runs take hours needs a long ``wait_time``, or
+    a later look with ``request_status``. With ``runs``, it logs the Dagster UI link of each run and of all the
+    request's runs, when the SDC gives them.
 
     Parameters
     ----------
@@ -592,14 +514,14 @@ def verify_request(
     dict
         ``entries``: the request's log entries so far; ``archived``: ``{day: {product id: file name}}`` for the
         products found; ``missing``: ``{day: [product id, ...]}`` for those not archived yet; ``failed``: the
-        ``failed`` entries of the request's runs. Empty entries mean the SDC hasn't answered yet, which is logged as a
-        warning.
+        ``failed`` entries of runs Dagster retried. Empty entries mean the SDC hasn't answered yet, which is logged
+        as a warning.
 
     Raises
     ------
     ValueError
-        If the SDC rejected the request, or once the wait ends, if any of its runs failed; the message gives each
-        reason.
+        If the SDC rejected the request, or once the wait ends, if any of its runs failed and will not be retried (a
+        ``failed`` entry without ``will_retry`` counts as final); the message gives each reason.
     botocore.exceptions.ClientError
         If the request log can't be read for any reason other than the stream not existing yet, e.g. access denied.
     """
@@ -608,15 +530,15 @@ def verify_request(
     while True:
         entries = _request_log_entries(logs_client, request_id)
         statuses = {entry.get("status") for entry in entries}
-        if REQUEST_REJECTED in statuses or REQUEST_RUNS in statuses or time.monotonic() >= deadline:
+        if RequestLogStatus.REJECTED in statuses or RequestLogStatus.RUNS in statuses or time.monotonic() >= deadline:
             break
         time.sleep(VERIFY_POLL_INTERVAL_SECONDS)
 
     result: dict = {"entries": entries, "archived": {}, "missing": {}, "failed": []}
-    accepted = next((entry for entry in entries if entry.get("status") == REQUEST_ACCEPTED), None)
-    runs = next((entry for entry in entries if entry.get("status") == REQUEST_RUNS), None)
+    accepted = next((entry for entry in entries if entry.get("status") == RequestLogStatus.ACCEPTED), None)
+    runs = next((entry for entry in entries if entry.get("status") == RequestLogStatus.RUNS), None)
     for entry in entries:
-        if entry.get("status") == REQUEST_REJECTED:
+        if entry.get("status") == RequestLogStatus.REJECTED:
             raise ValueError(f"The SDC rejected request {request_id}: {entry.get('reason')}")
     if accepted:
         logger.info(
@@ -644,9 +566,12 @@ def verify_request(
     if not check_products or not accepted:
         return result
 
-    daily, others = _products_to_check(accepted.get("nodes", []))
+    # Products on other partitions (e.g. version-partitioned) are not archived under a day, so they are not checked.
+    products = [product for node in accepted.get("nodes", []) for product in ProcessingStepIdentifier(node).products]
+    daily = [product for product in products if product.partition_scheme == PartitionScheme.DAILY]
+    others = sorted({str(product) for product in products if product not in daily})
     if others:
-        logger.info(f"Not checked, not daily products: {', '.join(sorted(map(str, set(others))))}.")
+        logger.info(f"Not checked, not daily products: {', '.join(others)}.")
     table = boto_session.resource("dynamodb").Table(
         find_dynamodb_table_in_account_by_partial_name(boto_session, FILE_METADATA_TABLE_PARTIAL_NAME)
     )
@@ -654,21 +579,32 @@ def verify_request(
     while True:
         # A run's failure is written to its stream any time after the runs entry, so each poll reads it again.
         failed = [
-            entry for entry in _request_log_entries(logs_client, request_id) if entry.get("status") == REQUEST_FAILED
+            entry
+            for entry in _request_log_entries(logs_client, request_id)
+            if entry.get("status") == RequestLogStatus.FAILED
         ]
+        retried = [entry for entry in failed if entry.get("will_retry") is True]
+        final = [entry for entry in failed if entry.get("will_retry") is not True]
         for day, run_id, product in sorted(pending):
             name = _archived_product_file(table, product, day, run_id)
             if name:
                 result["archived"].setdefault(day, {})[str(product)] = name
                 pending.discard((day, run_id, product))
-        # A failed run has ended, so whatever it archived was found above; the rest will never come.
-        failed_run_ids = {entry.get("run_id") for entry in failed}
-        pending = {item for item in pending if item[1] not in failed_run_ids}
+        # A run that failed for good has ended, so whatever it archived was found above; the rest will never come. A
+        # retry archives under its first run's id (root_run_id), which the runs entry lists.
+        ended_run_ids = {entry.get("root_run_id") or entry.get("run_id") for entry in final}
+        pending = {item for item in pending if item[1] not in ended_run_ids}
         if not pending or time.monotonic() >= deadline:
             break
         time.sleep(VERIFY_POLL_INTERVAL_SECONDS)
 
-    result["failed"] = failed
+    result["failed"] = retried
+    for entry in retried:
+        link = f" ({entry['ui']})" if entry.get("ui") else ""
+        logger.warning(
+            f"Request {request_id}: the run for {entry.get('date')} failed and Dagster retried it: "
+            f"{entry.get('reason')}{link}."
+        )
     for day, products in sorted(result["archived"].items()):
         for product, name in sorted(products.items()):
             logger.info(f"Request {request_id}: {product} for {day} is archived: {name}.")
@@ -680,10 +616,10 @@ def verify_request(
             + "; ".join(f"{day}: {', '.join(products)}" for day, products in sorted(result["missing"].items()))
             + f". A run can take hours; look up request {request_id} again later."
         )
-    if failed:
+    if final:
         raise ValueError(
             f"Request {request_id}: "
-            + "; ".join(f"the run for {entry.get('date')} failed: {entry.get('reason')}" for entry in failed)
+            + "; ".join(f"the run for {entry.get('date')} failed: {entry.get('reason')}" for entry in final)
             + ". Fix the cause and send the request again for those dates, or ask the SDC team if the reason is "
             "unclear."
         )
@@ -691,7 +627,7 @@ def verify_request(
 
 
 def request_status(request_id: str, *, profile_name: str | None = None, wait_time: float = 0) -> dict:
-    """Look up a request's status: the SDC's answer, its runs, failures, and the products archived so far.
+    """Look up a request's status: the SDC's answer, its runs and their failures, and the products archived so far.
 
     The same lookup as ``--verify``, made any time after the request was sent. An admin sign-in reads with its own
     session; an L2 developer sign-in, which can read nothing itself, reads through the generic ``LiberaUtils`` role.
@@ -714,7 +650,9 @@ def request_status(request_id: str, *, profile_name: str | None = None, wait_tim
     ------
     ValueError
         If the request id is not a ULID, the sign-in is not supported, the SDC rejected the request, or any of its
-        runs failed.
+        runs failed and will not be retried.
+    botocore.exceptions.ClientError
+        If the request log can't be read for any reason other than the stream not existing yet, e.g. access denied.
     """
     request_id = str(ULID.from_str(request_id))
     base_session = boto3.Session(profile_name=profile_name)
@@ -736,7 +674,8 @@ def start_manual_processing(
     allow_admin: bool = True,
     verify: bool = False,
     wait_time: float = DEFAULT_VERIFY_WAIT_SECONDS,
-) -> ULID:
+    confirm: Callable[[dict, str], bool] | None = None,
+) -> ULID | None:
     """Send a manual processing request to the SDC, as an admin or as the L2 team that owns the start steps.
 
     The caller's login decides (see ``is_admin_login``): an admin login sends the admin source with that login, for
@@ -764,22 +703,33 @@ def start_manual_processing(
         Wait for the SDC's answer, then its runs' archived products (see ``verify_request``). Defaults to False.
     wait_time : float, optional
         Maximum seconds to wait when verifying, for the answer and the products together, by default 120.
+    confirm : collections.abc.Callable[[dict, str], bool], optional
+        Called with the event detail and source once every check has passed, just before sending; the request is
+        sent only if it returns True. None (default) sends without asking.
 
     Returns
     -------
-    ULID
-        The request's id.
+    ULID | None
+        The request's id, or None when ``confirm`` declined and nothing was sent.
 
     Raises
     ------
     ValueError
-        If the login is not supported, the request is not valid (no dates, no start steps, an L2 developer's steps
-        not all of one L2 team, an admin login when ``allow_admin`` is False), the L2 developer is not on the steps'
-        team, or, with ``verify``, the SDC rejected it or one of its runs failed.
+        If the login is not supported, the request is not valid (no dates, a date that is not real, no start steps,
+        an L2 developer's steps not all of one L2 team, an admin login when ``allow_admin`` is False), the L2
+        developer is not on the steps' team, or, with ``verify``, the SDC rejected it or one of its runs failed and
+        will not be retried.
+    RuntimeError
+        If EventBridge refuses the request, e.g. the role may not send this source.
+    botocore.exceptions.ClientError
+        With ``verify``, if the request log can't be read for any reason other than the stream not existing yet, e.g.
+        access denied.
     """
     base_session = boto3.Session(profile_name=profile_name)
     identity_arn = base_session.client("sts").get_caller_identity()["Arn"]
-    requester = requester_from_identity(identity_arn)
+    # The session name: the user's email for an SSO sign-in, CI's session name for CI. A record of who asked, not a
+    # check.
+    requester = identity_arn.rsplit("/", 1)[-1]
     request_id = ULID()
     # build_request_detail checks the dates and start steps, so the steps are read back from it.
     detail = build_request_detail(
@@ -814,7 +764,11 @@ def start_manual_processing(
                 f"You are not allowed to run {', '.join(map(str, steps))}: they belong to {team}, and {requester} "
                 f"could not sign in to {team}'s role. Please check that you are a member of {team}."
             ) from err
-    send_request(detail, source=request_source(team), boto_session=session)
+    source = f"{PROCESSING_REQUEST_SOURCE_PREFIX}{team.lower()}"
+    if confirm is not None and not confirm(detail, source):
+        logger.info(f"Not sent: request {request_id} was not confirmed.")
+        return None
+    send_request(detail, source=source, boto_session=session)
 
     logger.info(
         f"Sent request {request_id} for {detail['start_processing_step_ids']} on {len(detail['applicable_dates'])} "
@@ -834,11 +788,14 @@ def step_function_trigger(
     profile_name: str | None = None,
     verify: bool = False,
     wait_time: float = DEFAULT_VERIFY_WAIT_SECONDS,
-) -> ULID:
+    confirm: Callable[[dict, str], bool] | None = None,
+) -> ULID | None:
     """Request one L2 team node for one date, without its downstream nodes.
 
-    The same request as ``start_manual_processing`` with fewer options: one step, one date, never downstream, and
-    only from an L2 developer login, for a step of their team. SDC developers use ``manual-processing``.
+    ``start_manual_processing`` restricted to one step, one date, never downstream, no run config or campaign, and
+    only from an L2 developer login, for a step of their team: it calls
+    ``start_manual_processing(..., process_downstream=False, allow_admin=False)`` and sends the same request. SDC
+    developers use ``manual-processing``.
 
     Parameters
     ----------
@@ -852,17 +809,25 @@ def step_function_trigger(
         Wait for the SDC's answer in the request log. Defaults to False.
     wait_time : float, optional
         Maximum seconds to wait when verifying, by default 120.
+    confirm : collections.abc.Callable[[dict, str], bool], optional
+        As ``start_manual_processing`` takes it. None (default) sends without asking.
 
     Returns
     -------
-    ULID
-        The request's id.
+    ULID | None
+        The request's id, or None when ``confirm`` declined and nothing was sent.
 
     Raises
     ------
     ValueError
-        If the login is an admin login or another login that is not supported, no L2 team owns the step, the user is
-        not on the step's team, or, with ``verify``, the SDC rejected the request or its run failed.
+        If the login is an admin login or another login that is not supported, the day is not a real date, no L2
+        team owns the step, the user is not on the step's team, or, with ``verify``, the SDC rejected the request or
+        its run failed and will not be retried.
+    RuntimeError
+        If EventBridge refuses the request, e.g. the role may not send this source.
+    botocore.exceptions.ClientError
+        With ``verify``, if the request log can't be read for any reason other than the stream not existing yet, e.g.
+        access denied.
     """
     return start_manual_processing(
         [applicable_day],
@@ -872,7 +837,51 @@ def step_function_trigger(
         allow_admin=False,
         verify=verify,
         wait_time=wait_time,
+        confirm=confirm,
     )
+
+
+def _ask_before_sending(detail: dict, source: str) -> bool:
+    """Show the whole request and ask whether to send it: the CLI's ``confirm`` for ``start_manual_processing``.
+
+    Parameters
+    ----------
+    detail : dict
+        The event detail, from ``build_request_detail``.
+    source : str
+        The event source the request is sent with.
+
+    Returns
+    -------
+    bool
+        True if the user answered ``y`` or ``yes``; anything else cancels.
+
+    Raises
+    ------
+    ValueError
+        If there is no input to read an answer from (e.g. a script or CI job), which must pass ``-y``.
+    """
+    dates = sorted(detail["applicable_dates"])
+    contiguous = len(dates) > 2 and dates == [day.isoformat() for day in expand_date_range(dates[0], dates[-1])]
+    shown_dates = f"{dates[0]} through {dates[-1]}" if contiguous else ", ".join(dates)
+    run_config = json.dumps(detail["run_config"]) if detail["run_config"] else "none (the processing DAG's versions)"
+    prompt = (
+        "You are about to send this manual processing request:\n"
+        f"  sent as:          {source}\n"
+        f"  requester:        {detail['requester']}\n"
+        f"  request id:       {detail['request_id']}\n"
+        f"  campaign:         {detail['campaign_id']}\n"
+        f"  dates:            {shown_dates} ({len(dates)} in all)\n"
+        f"  start steps:      {', '.join(detail['start_processing_step_ids'])}\n"
+        f"  downstream steps: {'run' if detail['process_downstream'] else 'not run'}\n"
+        f"  run config:       {run_config}\n"
+        "The SDC starts one run per date. Type 'y' or 'yes' to send it; anything else cancels: "
+    )
+    try:
+        answer = input(prompt)
+    except EOFError as err:
+        raise ValueError("No answer to the confirmation prompt; pass -y to send without asking.") from err
+    return answer.strip().lower() in ("y", "yes")
 
 
 def _look_up_status(parsed_args: argparse.Namespace, request_options: dict[str, Any]) -> None:
@@ -903,7 +912,8 @@ def _look_up_status(parsed_args: argparse.Namespace, request_options: dict[str, 
 def step_function_trigger_cli_handler(parsed_args: argparse.Namespace) -> None:
     """CLI handler function for the ``step-function-trigger`` subcommand.
 
-    With ``--status``, looks up a request sent earlier; otherwise sends one for the step and day.
+    With ``--status``, looks up a request sent earlier; otherwise shows the request for the step and day, asks for
+    confirmation unless ``-y``, and sends it.
 
     Parameters
     ----------
@@ -913,8 +923,9 @@ def step_function_trigger_cli_handler(parsed_args: argparse.Namespace) -> None:
     Raises
     ------
     ValueError
-        If the step or the day is missing when sending, a request option is given with ``--status``, or
-        ``step_function_trigger`` or ``request_status`` raises it.
+        If the step or the day is missing when sending, a request option is given with ``--status``, there is no
+        input to read a confirmation from and ``-y`` was not given, or ``step_function_trigger`` or
+        ``request_status`` raises it.
     """
     now = datetime.now(UTC)
     configure_task_logging(
@@ -928,6 +939,7 @@ def step_function_trigger_cli_handler(parsed_args: argparse.Namespace) -> None:
             {
                 "algorithm_name": parsed_args.algorithm_name,
                 "applicable_day": parsed_args.applicable_day,
+                "-y": parsed_args.yes,
                 "--verify": parsed_args.verify,
             },
         )
@@ -941,6 +953,7 @@ def step_function_trigger_cli_handler(parsed_args: argparse.Namespace) -> None:
         profile_name=parsed_args.profile,
         verify=parsed_args.verify,
         wait_time=parsed_args.wait_time if parsed_args.wait_time is not None else DEFAULT_VERIFY_WAIT_SECONDS,
+        confirm=None if parsed_args.yes else _ask_before_sending,
     )
 
 
@@ -948,8 +961,8 @@ def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
     """CLI handler function for the ``manual-processing`` subcommand.
 
     With ``--status``, looks up a request sent earlier (``request_status``). Otherwise builds the date list from
-    ``--applicable-dates`` or ``--start-date``/``--end-date``, asks for confirmation when there are more than 3 dates
-    (unless ``-y``), and sends the request.
+    ``--applicable-dates`` or ``--start-date``/``--end-date``, shows the whole request and asks for confirmation
+    unless ``-y``, and sends it.
 
     Parameters
     ----------
@@ -961,7 +974,8 @@ def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
     ValueError
         If ``--start-steps`` is missing when sending, both ``--applicable-dates`` and ``--start-date``/``--end-date``
         are given, neither a date list nor a complete range is given, a date or ``--run-config`` is not valid, a
-        request option is given with ``--status``, or ``start_manual_processing`` or ``request_status`` raises it.
+        request option is given with ``--status``, there is no input to read a confirmation from and ``-y`` was
+        not given, or ``start_manual_processing`` or ``request_status`` raises it.
     """
     now = datetime.now(UTC)
     configure_task_logging(
@@ -991,25 +1005,13 @@ def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
     if parsed_args.applicable_dates and (parsed_args.start_date or parsed_args.end_date):
         raise ValueError("Only one of --applicable-dates or --start-date/--end-date is allowed.")
     if parsed_args.applicable_dates:
-        applicable_dates = [to_applicable_date(d) for d in parsed_args.applicable_dates]
+        applicable_dates = parsed_args.applicable_dates
     elif parsed_args.start_date and parsed_args.end_date:
         applicable_dates = expand_date_range(parsed_args.start_date, parsed_args.end_date)
     else:
         raise ValueError("Give --applicable-dates, or both --start-date and --end-date.")
 
     run_config = parse_run_config(parsed_args.run_config) if parsed_args.run_config else None
-
-    # Guard against accidentally submitting a huge processing run (e.g. a year of data). One run is started per date,
-    # so this counts the days asked for, from either --applicable-dates or the expanded range.
-    if len(applicable_dates) > MAX_UNCONFIRMED_APPLICABLE_DATES and not parsed_args.yes:
-        confirmation = input(
-            f"You are about to request processing for {len(applicable_dates)} applicable dates, from "
-            f"{min(applicable_dates).isoformat()} to {max(applicable_dates).isoformat()}, one run per date. "
-            "Type 'y' or 'yes' to send it; anything else cancels: "
-        )
-        if confirmation.strip().lower() not in ("y", "yes"):
-            logger.info("Cancelled: user did not confirm a request for %d applicable dates.", len(applicable_dates))
-            return
 
     start_manual_processing(
         applicable_dates,
@@ -1020,4 +1022,5 @@ def manual_processing_cli_handler(parsed_args: argparse.Namespace) -> None:
         campaign_id=parsed_args.campaign,
         verify=parsed_args.verify,
         wait_time=parsed_args.wait_time if parsed_args.wait_time is not None else DEFAULT_VERIFY_WAIT_SECONDS,
+        confirm=None if parsed_args.yes else _ask_before_sending,
     )

@@ -195,10 +195,14 @@ def to_date(value: str | date | datetime) -> date:
     Raises
     ------
     ValueError
-        If ``value`` is a string that is not ISO 8601.
+        If ``value`` is a string that is not an ISO 8601 date or datetime; the message names the string and asks for
+        ``YYYY-MM-DD``.
     """
     if isinstance(value, str):
-        value = datetime.fromisoformat(value)
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError as err:
+            raise ValueError(f"{value!r} is not a real date; use YYYY-MM-DD.") from err
     if isinstance(value, datetime):
         if value.tzinfo is not None:
             value = value.astimezone(UTC)

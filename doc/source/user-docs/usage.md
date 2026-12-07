@@ -88,7 +88,7 @@ usage: libera-utils ecr-upload [-h] [--image-tag IMAGE_TAG] [--ecr-tags ECR_TAGS
                                algorithm_name image_name
 
 positional arguments:
-  algorithm_name        Processing step identifier used to determine the ECR repository name
+  algorithm_name        Processing step ID (a ProcessingStepIdentifier value) whose ECR repository the image is in.
   image_name            Local image to upload, as `image-name:image-tag` (e.g. `my-image:1.2.3`). The
                         tag is required; latest is not assumed, so pass it explicitly if that is the
                         image you mean.
@@ -179,7 +179,7 @@ usage: libera-utils register-algorithm-image [-h] [--image-digest IMAGE_DIGEST] 
                                              algorithm_name algorithm_version
 
 positional arguments:
-  algorithm_name        Processing step identifier used to determine the ECR repository name
+  algorithm_name        Processing step ID (a ProcessingStepIdentifier value) whose ECR repository the image is in.
   algorithm_version     The concrete ECR image tag to register (e.g. 1.2.3). The image must already be in ECR.
 
 options:
@@ -264,13 +264,18 @@ that wait behind routine processing. Input products must already be ingested.
 Your SSO login decides how the request is sent. An SDC developer or CI login sends it as `processing-request.admin`
 with that login, for any start steps. An L2 developer login sends it as the team that owns the start steps: every
 start step must belong to one L2 team, the CLI assumes that team's L2 role (which works only for the team's members),
-and the event's source is `processing-request.<team>`. Any other login is not supported yet. With more than 3 dates,
-the CLI asks before sending; the request is sent only when you answer `y` or `yes`, and `-y` sends it without asking.
+and the event's source is `processing-request.<team>`. Any other login is not supported yet.
+
+Before sending, the CLI shows the whole request (the source it is sent as, requester, request id, campaign, dates,
+start steps, whether downstream steps run, and the run config) and sends it only when you answer `y` or `yes`. `-y`
+sends without asking; a script or CI job must pass it, since with no input to read an answer from the command fails.
 
 The CLI prints the request id. Keep it: use it to look up the status of the request and its runs later, with
-`manual-processing --status <request id>`. `--verify` waits for the SDC's answer (accepted with its run ids, or rejected and why),
-then for the products its runs archive, and reports what is archived and what is not yet, all within `--wait-time`.
-It stops waiting for a run that fails, and ends in an error naming each failed run and its reason.
+`manual-processing --status <request id>`. `--verify` waits for the SDC's answer (accepted with its run ids, or
+rejected and why), then for the products its runs archive, and reports what is archived and what is not yet, all
+within `--wait-time`. It logs the Dagster UI link of each run and of all the request's runs, which open from the LASP
+network or VPN. A run that fails and that Dagster will not retry stops the wait for its products, and the command ends
+in an error naming each such run and its reason; a run Dagster retries is still waited for.
 Runs can take hours, so pass a long `--wait-time`, or look the request up later; an L2 developer's role is assumed
 again as it expires, so a wait longer than an hour keeps working. The SDC
 checks the request against its processing DAG (your team owns every step in the run, each pinned step is in the run,
@@ -294,13 +299,14 @@ options:
   --status REQUEST_ID   Look up a request sent earlier instead of sending one. Takes only --wait-time and --profile.
   --end-date END_DATE   Last applicable date (included) of a range to process, with --start-date.
   --start-steps STEP [STEP ...]
-                        Processing step IDs to run; required to send a request.
+                        Processing step IDs (ProcessingStepIdentifier values) to run; required to send a request.
   --process-downstream  Also run every step downstream of the start steps.
   --run-config RUN_CONFIG
                         Version pins, as a JSON object or the path to a JSON file holding one.
   --campaign CAMPAIGN   Campaign id the runs are tagged with. Default: manual-requests-<current UTC time>.
-  -y, --yes             Send a request for more than 3 dates without asking first.
-  --verify              Wait for the SDC's answer, then for the products the runs archive.
+  -y, --yes             Send the request without showing it and asking first. A script or CI job must pass it.
+  --verify              Wait for the SDC's answer and log the runs' Dagster UI links, then wait for the products the
+                        runs archive.
   --wait-time WAIT_TIME
                         Maximum time in seconds to wait. Default is 120 with --verify, 0 (look once) with --status.
   --profile PROFILE     AWS profile name of your own (SSO) login.
@@ -325,8 +331,8 @@ libera-utils manual-processing --applicable-dates 2026-11-22 --start-steps l2-to
 
 `--status <request id>` looks up a request sent earlier with `manual-processing` or `step-function-trigger`, by the
 request id the command printed (`step-function-trigger --status` makes the same lookup): whether the SDC accepted it
-(and its runs) or rejected it (and why), any run that failed, and the products its runs have archived so far. It looks once, or waits up to `--wait-time` for what is
-still missing. It reads with an SDC developer's own login, or through the `LiberaUtils` role for an L2 developer.
+(and its runs, with their Dagster UI links) or rejected it (and why), any run that failed, and the products its runs
+have archived so far. It looks once, or waits up to `--wait-time` for what is still missing. It reads with an SDC developer's own login, or through the `LiberaUtils` role for an L2 developer.
 
 ```shell
 # Look once:
@@ -337,23 +343,28 @@ libera-utils manual-processing --status 01KB8Z5W7Q2R3S4T5V6W7X8Y9Z --wait-time 3
 
 ### Sub-Command `step-function-trigger`
 
-Sends the same request as `manual-processing` with fewer options: one step owned by your L2 team, one date, without
-its downstream steps, from an L2 developer login only. SDC developers use `manual-processing`. With
+`step-function-trigger` is `manual-processing` restricted to one step your L2 team owns, one date, never its
+downstream steps, and no `--run-config` or `--campaign`. It runs the same code (`step_function_trigger` calls
+`start_manual_processing`), sends the same request and shows it for confirmation the same way. It refuses an SDC
+developer or CI login when sending, though not with `--status`, so SDC developers use `manual-processing`. With
 `--status <request id>`, it looks up a request sent earlier instead, the same lookup as `manual-processing --status`.
 
 ```text
-usage: libera-utils step-function-trigger [-h] [--status REQUEST_ID] [--verify] [--wait-time WAIT_TIME]
+usage: libera-utils step-function-trigger [-h] [--status REQUEST_ID] [-y] [--verify] [--wait-time WAIT_TIME]
                                           [--profile PROFILE]
                                           [algorithm_name] [applicable_day]
 
 positional arguments:
-  algorithm_name        ID of the L2 team algorithm (processing step) you want to run; required to send a request.
+  algorithm_name        Processing step ID (a ProcessingStepIdentifier value) of a step your L2 team owns; required
+                        to send a request.
   applicable_day        Day of data you want to run; required to send a request. Format: YYYY-MM-DD
 
 options:
   -h, --help            show this help message and exit
   --status REQUEST_ID   Look up a request sent earlier instead of sending one. Takes only --wait-time and --profile.
-  --verify              Wait for the SDC's answer, then for the products the run archives.
+  -y, --yes             Send the request without showing it and asking first. A script or CI job must pass it.
+  --verify              Wait for the SDC's answer and log the run's Dagster UI link, then wait for the products
+                        the run archives.
   --wait-time WAIT_TIME
                         Maximum time in seconds to wait. Default is 120 with --verify, 0 (look once) with --status.
   --profile PROFILE     AWS profile name of your own (SSO) login.
@@ -474,7 +485,7 @@ Lists the files currently in the archive bucket for a given data product.
 usage: libera-utils s3-utils ls [-h] product_name
 
 positional arguments:
-  product_name  The data product name string. Used to determine the S3 archive bucket name.
+  product_name  Data product ID (a DataProductIdentifier value), which determines the S3 archive bucket.
 
 options:
   -h, --help    show this help message and exit

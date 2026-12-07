@@ -86,7 +86,7 @@ class TestRequestL1AProcessing:
 
     def test_malformed_date_rejected(self, make_sdc_event_bus, make_event_capturing_session):
         session, captured = make_event_capturing_session()
-        with pytest.raises(ValueError, match="Invalid isoformat string"):
+        with pytest.raises(ValueError, match="is not a real date; use YYYY-MM-DD"):
             l1a_join.request_l1a_processing(1057, "not-a-date", boto_session=session)
         assert "entries" not in captured
 

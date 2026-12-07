@@ -129,7 +129,6 @@ def parse_cli_args(cli_args: list):
     # ==============
     # AWS CLI TOOLS
     # ==============
-    steps_with_ecrs = [f"{name}" for name in ProcessingStepIdentifier if name.ecr_name]
     processing_steps = [f"{name}" for name in ProcessingStepIdentifier]
     dpis = [f"{name}" for name in DataProductIdentifier]
 
@@ -145,7 +144,8 @@ def parse_cli_args(cli_args: list):
         "algorithm_name",
         type=str,
         choices=processing_steps,
-        help=f"Algorithm name used to determine the ECR repo name, Options are:\n {steps_with_ecrs}",
+        metavar="algorithm_name",
+        help="Processing step ID (a ProcessingStepIdentifier value) whose ECR repository the image is in.",
     )
     ecr_upload_parser.add_argument(
         "image_name",
@@ -207,10 +207,11 @@ def parse_cli_args(cli_args: list):
     sfn_trigger_parser = subparsers.add_parser(
         "step-function-trigger",
         help="Request one L2 team processing step for one applicable date",
-        description="Request one processing step, owned by your L2 team, for one applicable date, without its "
-        "downstream steps. Sends the same manual processing request as manual-processing, as your team, from an L2 "
-        "developer login only; SDC developers use manual-processing. Input products must already be ingested into the "
-        "SDC. With --status, looks up a request sent earlier instead.",
+        description="manual-processing restricted to one processing step, owned by your L2 team, for one applicable "
+        "date, without its downstream steps and with no --run-config or --campaign. It runs the same code and sends "
+        "the same manual processing request, as your team, from an L2 developer login only: it refuses an SDC "
+        "developer or CI login when sending, so SDC developers use manual-processing. Input products must already be "
+        "ingested into the SDC. With --status, looks up a request sent earlier instead.",
     )
     sfn_trigger_parser.set_defaults(func=mp.step_function_trigger_cli_handler)
     # Optional for argparse so that --status can stand alone; the handler requires both to send a request.
@@ -219,7 +220,9 @@ def parse_cli_args(cli_args: list):
         type=str,
         nargs="?",
         choices=[str(step) for step in ProcessingStepIdentifier if step.l2_team_iam_role is not None],
-        help="ID of the L2 team algorithm (processing step) you want to run; required to send a request.",
+        metavar="algorithm_name",
+        help="Processing step ID (a ProcessingStepIdentifier value) of a step your L2 team owns; required to send a "
+        "request.",
     )
     sfn_trigger_parser.add_argument(
         "applicable_day",
@@ -232,14 +235,20 @@ def parse_cli_args(cli_args: list):
         type=str,
         metavar="REQUEST_ID",
         help="Look up a request sent earlier, by the request id the command printed, instead of sending one: whether "
-        "the SDC accepted or rejected it, its run, whether it failed, and the products it has archived so far. Takes "
-        "only --wait-time and --profile.",
+        "the SDC accepted or rejected it, its run and the run's Dagster UI link, whether it failed, and the products "
+        "it has archived so far. Takes only --wait-time and --profile.",
+    )
+    sfn_trigger_parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="Send the request without showing it and asking first. A script or CI job must pass it.",
     )
     sfn_trigger_parser.add_argument(
         "--verify",
         action="store_true",
-        help="After sending the request, wait for the SDC's answer (rejected and why, or accepted and the id of "
-        "the run it started), then for the products the run archives, up to --wait-time.",
+        help="After sending the request, wait for the SDC's answer (rejected and why, or accepted and the id and "
+        "Dagster UI link of the run it started), then for the products the run archives, up to --wait-time.",
     )
     sfn_trigger_parser.add_argument(
         "--wait-time",
@@ -287,8 +296,8 @@ def parse_cli_args(cli_args: list):
         type=str,
         metavar="REQUEST_ID",
         help="Look up a request sent earlier, by the request id the command printed, instead of sending one: whether "
-        "the SDC accepted or rejected it, its runs, any that failed, and the products its runs have archived so far. "
-        "Takes only --wait-time and --profile.",
+        "the SDC accepted or rejected it, its runs and their Dagster UI links, any that failed, and the products its "
+        "runs have archived so far. Takes only --wait-time and --profile.",
     )
     manual_processing_parser.add_argument(
         "--end-date",
@@ -300,8 +309,9 @@ def parse_cli_args(cli_args: list):
         type=str,
         nargs="+",
         choices=processing_steps,
-        help="Processing step IDs to run; required to send a request. From an L2 developer login, all owned by your "
-        "team.",
+        metavar="STEP",
+        help="Processing step IDs (ProcessingStepIdentifier values) to run; required to send a request. From an L2 "
+        "developer login, all owned by your team.",
     )
     manual_processing_parser.add_argument(
         "--process-downstream",
@@ -325,13 +335,13 @@ def parse_cli_args(cli_args: list):
         "-y",
         "--yes",
         action="store_true",
-        help="Send a request for more than 3 dates without asking first.",
+        help="Send the request without showing it and asking first. A script or CI job must pass it.",
     )
     manual_processing_parser.add_argument(
         "--verify",
         action="store_true",
-        help="After sending the request, wait for the SDC's answer (rejected and why, or accepted and the ids of "
-        "the runs it started), then for the products the runs archive, up to --wait-time.",
+        help="After sending the request, wait for the SDC's answer (rejected and why, or accepted and the ids and "
+        "Dagster UI links of the runs it started), then for the products the runs archive, up to --wait-time.",
     )
     manual_processing_parser.add_argument(
         "--wait-time",
@@ -406,7 +416,8 @@ def parse_cli_args(cli_args: list):
         "algorithm_name",
         type=str,
         choices=processing_steps,
-        help=f"Algorithm name used to determine the ECR repo name. Options are:\n {steps_with_ecrs}",
+        metavar="algorithm_name",
+        help="Processing step ID (a ProcessingStepIdentifier value) whose ECR repository the image is in.",
     )
     register_algorithm_parser.add_argument(
         "algorithm_version",
@@ -494,7 +505,8 @@ def parse_cli_args(cli_args: list):
         "product_name",
         type=str,
         choices=dpis,
-        help=f"The data product name string. Used to determine the S3 archive bucket name. Options are: {dpis}",
+        metavar="product_name",
+        help="Data product ID (a DataProductIdentifier value), which determines the S3 archive bucket.",
     )
 
     # ============================
