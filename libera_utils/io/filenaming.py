@@ -185,10 +185,16 @@ MODIS_VIIRS_REGEX = re.compile(
     r"\.(?P<extension>nc|h5|hdf)$"
 )
 
+# The product of each VIIRS SDR file kind, the leading field of its name: radiances (IVCDB) and geolocation (ICDBG).
+_VIIRS_SDR_PRODUCT_BY_KIND = {
+    "IVCDB": DataProductIdentifier.anc_viirs_noaa20_m4_sdr,
+    "ICDBG": DataProductIdentifier.anc_viirs_noaa20_m4_geo,
+}
+
 # NOAA-20 (j01) unaggregated VIIRS M-band SDR files from NOAA CLASS, in JPSS IDPS HDF5 naming (as described in the
-# JPSS VIIRS SDR Data Dictionary): radiances (IVCDB) and geolocation (ICDBG), operational (ops) domain only.
+# JPSS VIIRS SDR Data Dictionary), operational (ops) domain only.
 VIIRS_SDR_REGEX = re.compile(
-    r"^(?P<kind>IVCDB|ICDBG)_j01"
+    rf"^(?P<kind>{'|'.join(_VIIRS_SDR_PRODUCT_BY_KIND)})_j01"
     r"_d(?P<start_date>[0-9]{8})"
     r"_t(?P<start_time>[0-9]{7})"
     r"_e(?P<end_time>[0-9]{7})"
@@ -2189,13 +2195,16 @@ class ViirsSdrFilename(DailyAncillaryDataProductFilename):
     ``b`` is the orbit number; ``c`` is the creation time (UTC, to the microsecond); and the origin, e.g. ``oebc``, is
     the IDPS Operational Environment B plus a compression flag (``c`` for compressed).
 
-    - ``kind`` is ``IVCDB`` (radiances, VIIRS-DualGain-Cal-IP) or ``ICDBG`` (geolocation, VIIRS-MOD-UNAGG-GEO).
-      Both are the one product ``VIIRS-NOAA20-M4-SDR``, as single granules or aggregates.
+    - ``kind`` is ``IVCDB`` (radiances, VIIRS-DualGain-Cal-IP) or ``ICDBG`` (geolocation, VIIRS-MOD-UNAGG-GEO), as
+      single granules or aggregates.
+    - ``data_product_id`` follows the kind: ``VIIRS-NOAA20-M4-SDR`` for radiances and ``VIIRS-NOAA20-M4-GEO`` for
+      geolocation.
     - ``utc_start`` and ``utc_end`` are the ``t`` and ``e`` times on the ``d`` date; an end earlier than the start is
       on the next day.
     - ``applicable_date`` is the ``d`` (start) date.
     - ``revision`` is the ``c`` creation time, UTC to the microsecond. ``version`` is ``None``: the name carries no
-      provider version.
+      provider version. The file holds one, which
+      :func:`~libera_utils.io.ancillary_metadata.read_ancillary_file_metadata` reads.
 
     Each granule is decompressed and ingested on its own under the name NOAA CLASS gives it; VIIRS M4 granules are
     not zipped.
@@ -2229,7 +2238,7 @@ class ViirsSdrFilename(DailyAncillaryDataProductFilename):
             utc_end += timedelta(days=1)
         return SimpleNamespace(
             kind=d["kind"],
-            data_product_id=DataProductIdentifier.anc_viirs_noaa20_m4_sdr,
+            data_product_id=_VIIRS_SDR_PRODUCT_BY_KIND[d["kind"]],
             version=None,
             revision=datetime.strptime(d["creation_time"], "%Y%m%d%H%M%S%f").replace(tzinfo=UTC),
             utc_start=utc_start,

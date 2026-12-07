@@ -329,6 +329,7 @@ class TestDataProductIdentifier:
             "anc_viirs_noaa20_brdf",
             "anc_viirs_noaa20_cloud_properties",
             "anc_viirs_noaa20_m4_sdr",
+            "anc_viirs_noaa20_m4_geo",
         ]
         actual_names = [member.name for member in DataProductIdentifier]
         assert actual_names == expected_names
@@ -434,6 +435,7 @@ class TestDataProductIdentifier:
             DataProductIdentifier.anc_viirs_noaa20_brdf: "VIIRS-NOAA20-BRDF",
             DataProductIdentifier.anc_viirs_noaa20_cloud_properties: "VIIRS-NOAA20-CLOUD-PROPERTIES",
             DataProductIdentifier.anc_viirs_noaa20_m4_sdr: "VIIRS-NOAA20-M4-SDR",
+            DataProductIdentifier.anc_viirs_noaa20_m4_geo: "VIIRS-NOAA20-M4-GEO",
         }
 
         assert set(expected_products) == {p for p in DataProductIdentifier if p.data_level is DataLevel.ANC}
