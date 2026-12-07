@@ -156,9 +156,10 @@ neighbouring day's observation when it is the nearer:
 - VIIRS AOD's daily grid records only its UTC day. Each cell is timed at NOAA-20's daytime overpass of its longitude,
   13:30 local solar time, within that day, and the nearest pass in time is served. A cell with no retrieval that day
   (fill in every field) is not loaded, and nothing more than 36 hours from the footprint is served.
-- NISE records each pixel's `Age`, the days since it was last observed. A pixel is dated on the file's date minus its
-  `Age` (the file's date for a surface class with no age, such as ocean) and timed at both GCOM-W crossings of its
-  longitude that day, 13:30 and 01:30 local solar time. At each location the one observation nearest the footprint is
+- NISE records each pixel's `Age`, the days since its input data were acquired. A pixel is dated on the file's date
+  minus its `Age` and timed at the GCOM-W crossings of its longitude that day its value can come from: 01:30 local
+  solar time for snow-free land and snow, which NISE grids from the morning passes, and both 01:30 and 13:30 for sea
+  ice, permanent ice and ocean. A pixel whose `Age` is fill is not loaded. At each location the one observation nearest the footprint is
   served, however old, and an observation repeated in several files is served once.
 
 Before a product is written, the runner checks each granule's date against the Libera input's footprint times: a

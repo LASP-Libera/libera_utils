@@ -258,6 +258,20 @@ class TestNISEReadExtentSds:
         with pytest.raises(ValueError, match=r"Extent SDS has shape \(4, 4\).*721 x 721"):
             NISEReader([path])._load_granule(path)
 
+    @pytest.mark.usefixtures("north_test_grid")
+    def test_age_not_matching_the_grid_raises(self, nise_granule_factory):
+        """``NISEReader._load_granule`` raises ``ValueError`` when an ``Age`` SDS is not its grid's declared shape.
+
+        Each pixel is dated from the ``Age`` at its own row and column, so an ``Age`` of another shape would date pixels
+        from the wrong cells, or fail obscurely.
+
+        A 4 x 4 granule on the 4 x 4 test grid is written with a 3 x 3 Northern ``Age``, and the error must name its
+        shape.
+        """
+        path = nise_granule_factory(north=_filled(50), north_age=np.zeros((3, 3), dtype=np.uint8))
+        with pytest.raises(ValueError, match=r"Age SDS has shape \(3, 3\)"):
+            NISEReader([path])._load_granule(path)
+
 
 @pytest.mark.usefixtures("north_test_grid")
 class TestNISEGridGeometry:
@@ -416,7 +430,7 @@ class TestNISEObservationTime:
         return np.sort(points.times[at_pixel])
 
     def test_a_pixel_is_dated_by_its_age_at_both_crossings(self, granule, pixel_lat, pixel_lon):
-        """A pixel with Age 2 in the granule of 2026-01-03 is timed on 2026-01-01, at its 13:30 and 01:30 crossings.
+        """A sea ice pixel with Age 2 in the granule of 2026-01-03 is timed on 2026-01-01, at its 13:30 and 01:30 crossings.
 
         NISE carries a pixel's last observation forward, so the file's date is not when the pixel was seen; serving it
         at the file's date would pair a footprint with an observation days older than it looks. NISE does not say which
@@ -429,19 +443,6 @@ class TestNISEObservationTime:
         times = self._pixel_times(NISEReader([path])._load_granule(path), pixel_lat, pixel_lon)
         expected = sorted([_crossing("2026-01-01", pixel_lon, 13.5), _crossing("2026-01-01", pixel_lon, 1.5)])
         np.testing.assert_array_equal(times, expected)
-
-    def test_age_fill_on_a_surface_class_is_the_file_date(self, granule, pixel_lat, pixel_lon):
-        """An ocean pixel (Extent 255) whose Age is fill (255) is timed on the file's own date.
-
-        Ocean and snow-free land have no ice or snow to age; dropping them as fill would remove open water from every
-        footprint and bias the sea ice and snow-free land fractions.
-
-        Loads an all-ocean granule of 2026-01-03 with Age 255 and asserts the pixel is served, timed on 2026-01-03.
-        """
-        path = granule("2026-01-03", code=255, age=255)
-        times = self._pixel_times(NISEReader([path])._load_granule(path), pixel_lat, pixel_lon)
-        assert times.size == 2
-        assert (times.astype("datetime64[D]") == np.datetime64("2026-01-03")).all()
 
     @pytest.mark.parametrize(
         ("day", "hours", "expected"),
@@ -494,6 +495,40 @@ class TestNISEObservationTime:
         samples = reader.samples_in(_whole_grid_box(reader), np.datetime64("2026-01-01T12:00", "ns"))
         assert samples.n_samples == _TEST_ROWS * _TEST_COLS
 
+    def test_a_pixel_with_no_surface_class_does_not_displace_another_days(self, granule, pixel_lon, pixel_box):
+        """A no-class pixel (here 253, suspect ice) in D+1's file does not displace D's valid concentration.
+
+        A pixel that belongs to no surface class is not an observation of the surface: kept, it could be the sample
+        nearest a footprint near midnight and leave the footprint with no value though D has one.
+
+        Stages D at 30 % sea ice and D+1 at code 253, queries 20 minutes before D+1's descending crossing, and asserts
+        D's 0.30 is served.
+        """
+        paths = [granule("2026-01-02", code=30), granule("2026-01-03", code=253)]
+        time = _crossing("2026-01-03", pixel_lon, 1.5) - np.timedelta64(20, "m")
+        samples = NISEReader(paths).samples_in(pixel_box, time)
+        np.testing.assert_allclose(samples.values[_layer_index("Sea_Ice_Concentration")], [0.30], atol=1e-6)
+
+    @pytest.mark.parametrize("code", [0, 50, 255], ids=["snow-free-land", "sea-ice", "ocean"])
+    def test_a_pixel_with_age_fill_is_not_served(self, granule, pixel_lat, pixel_lon, code):
+        """A pixel whose Age is fill (255) is not loaded, whatever its class.
+
+        NSIDC gives Age 255 as the fill value for off-Earth and undetermined data pixels, so its observation day is
+        unknown; dated on the file's date it would be served as a new observation.
+        """
+        path = granule("2026-01-03", code=code, age=255)
+        assert self._pixel_times(NISEReader([path])._load_granule(path), pixel_lat, pixel_lon).size == 0
+
+    def test_a_snow_extent_pixel_is_timed_at_the_descending_crossing_only(self, granule, pixel_lat, pixel_lon):
+        """A snow-free land pixel carries only its 01:30 descending crossing.
+
+        NISE grids snow extent from the morning (descending) passes alone, so the afternoon crossing never fed the
+        value; offered as a candidate, it could pair a footprint with a pass that did not observe the pixel.
+        """
+        path = granule("2026-01-03", code=0)
+        times = self._pixel_times(NISEReader([path])._load_granule(path), pixel_lat, pixel_lon)
+        np.testing.assert_array_equal(times, [_crossing("2026-01-03", pixel_lon, 1.5)])
+
     def test_a_granule_without_age_raises(self, fmatch_real_data_path):
         """A granule with no ``Age`` SDS cannot be dated, so loading it raises ``KeyError`` naming the field.
 
@@ -502,7 +537,7 @@ class TestNISEObservationTime:
         """
         path = fmatch_real_data_path / "NISE_AMSR2_20260611_subset.HDFEOS"
         with pytest.raises(KeyError, match="'Age' SDS"):
-            NISEReader._read_sds(path, "Age", _HEMISPHERE_LABEL_NORTH)
+            NISEReader([path])._load_granule(path)
 
 
 class TestNISEReaderRealSubset:
@@ -537,18 +572,21 @@ class TestNISEReaderRealSubset:
         assert not np.array_equal(north, south)
 
     def test_point_cloud_spans_both_hemispheres_without_corner_fill(self, reader):
-        """On the real granule, ``NISEReader._load_granule`` yields both hemispheres less the off-Earth corners.
+        """On the real granule, ``NISEReader._load_granule`` yields both hemispheres less the off-Earth and no-class pixels.
 
-        The point count pins the number of code 254 corner pixels dropped from the two full grids, and the latitude
-        extent shows that both polar regions are covered.
+        The point count pins the number of pixels dropped from the two full grids: the code 254 corners and the 41,823
+        pixels that belong to no surface class. The latitude extent shows the Antarctic reaches the South Pole and the
+        Arctic stops at the AMSR-2 pole hole (code 253, suspect ice), whose pixels are not loaded.
 
-        The real granule is loaded; the cloud must hold 811,786 pixels, each at two crossings, with a maximum latitude
-        above 89.9 and a minimum below -89.9.
+        The real granule is loaded; the cloud must hold its 769,963 pixels at the descending crossing and the 579,762
+        sea ice, permanent ice and ocean pixels among them again at the ascending crossing, with a minimum latitude
+        below -89.9 and a maximum between 88.5 and 89.
         """
         points = reader._load_granule(reader.file_paths[0])
-        # 2 x 721 x 721 pixels less the off-Earth corners (code 254), each at the ascending and descending crossing.
-        assert points.lats.size == 2 * 811786
-        assert points.lats.max() > 89.9
+        # 2 x 721 x 721 pixels less the off-Earth corners (code 254) and the no-class pixels, at the descending
+        # crossing, plus all but the 190,201 snow-free land and snow pixels at the ascending one.
+        assert points.lats.size == 769963 + (769963 - 190201)
+        assert 88.5 < points.lats.max() < 89.0
         assert points.lats.min() < -89.9
 
     @pytest.mark.parametrize("hemi", NISEReader._HEMISPHERES, ids=lambda h: h.hemisphere_label)
@@ -584,18 +622,17 @@ class TestNISEReaderRealSubset:
         kansas = reader.samples_in(BoundingBox(38.4, 38.6, -98.8, -98.2), self._TIME).values
         assert np.all(kansas[layer["Snow_Free_Land"]] == 1.0)
 
-    def test_suspect_ice_at_the_north_pole_is_missing_in_every_layer(self, reader):
-        """On the real granule, the North Pole pixels are served, but as NaN in every layer.
+    def test_suspect_ice_at_the_north_pole_is_not_served(self, reader):
+        """On the real granule, the North Pole pixels are not served at all.
 
-        The AMSR-2 pole hole is coded 253 (suspect ice value), which belongs to no class; serving it as zeros would
-        report open conditions at the pole instead of missing data.
+        The AMSR-2 pole hole is coded 253 (suspect ice value), which belongs to no class: served as zeros it would report
+        open conditions at the pole, and served as NaN it could be the sample nearest a footprint and displace another
+        day's observation of the same location. Unserved, it scores as no coverage, as a NaN sample did.
 
-        A box from 89.5 degrees north to the pole is queried; it must return values, and all of them must be NaN.
+        A box from 89.5 degrees north to the pole is queried, and it must return no samples.
         """
-        # The AMSR-2 pole hole is coded 253 (suspect ice value), which belongs to no class.
-        north_pole = reader.samples_in(BoundingBox(89.5, 90.0, -180.0, 180.0), self._TIME).values
-        assert north_pole.size > 0
-        assert np.isnan(north_pole).all()
+        north_pole = reader.samples_in(BoundingBox(89.5, 90.0, -180.0, 180.0), self._TIME)
+        assert north_pole.n_samples == 0
 
     def test_granule_span_is_the_granule_date(self, fmatch_real_ancillary_granules):
         """``NISEReader.granule_span`` dates the real granule from the ``RANGEDATETIME`` group of its ``coremetadata.0``: the day ``20260611`` in its name.

@@ -16,15 +16,21 @@ Data source: NSIDC Near-real-time Ice and Snow Extent (NISE) Product
 
 Observation time of a pixel
 ---------------------------
-NISE records no observation time, but its ``Age`` SDS gives each pixel's "age (in
-days) before the date of the data file", 0 to 254, with 255 as fill (NSIDC, NISE_A2
-user guide, Table 1). A pixel was observed on the file's date minus its ``Age``; a pixel
-whose ``Extent`` holds a surface class but whose ``Age`` is 255 (no ice or snow to age,
-such as ocean) is taken as observed on the file's date. NISE does not record which
-AMSR2 pass a pixel came from, so each pixel is served twice, at the two times GCOM-W
-crosses its longitude that day: the ascending crossing at 13:30 local solar time
-(JAXA, GCOM-W mission specification, ±15 minutes) and the descending crossing at 01:30
-(UCAR MetEd, AMSR2 lesson). Every staged day is read, and each location in a footprint's
+NISE records no observation time, but its ``Age`` SDS gives each pixel "the age of the
+input data relative to the data file", "age (in days) before the date of the data file",
+0 to 254, with 255 the "fill value for off-Earth grid points and undetermined data
+pixels" (NSIDC, NISE_A2 user guide, Table 1). A pixel was observed on the file's date
+minus its ``Age``. A pixel whose ``Age`` is fill, or that belongs to no surface class,
+is not loaded, so it never displaces another day's observation of the same location.
+
+A pixel is timed at GCOM-W's crossing of its longitude on that day: the descending
+crossing at 01:30 local solar time (UCAR MetEd, AMSR2 lesson) and the ascending crossing
+at 13:30 (JAXA, GCOM-W mission specification, ±15 minutes). Snow extent (snow-free land
+and snow) is gridded from the morning, descending passes alone (NSIDC, NISE_A2 user
+guide, section 2.2), so those pixels are served at 01:30. Sea ice comes from a daily
+gridded product of both passes, and NISE does not record which one a sea ice, permanent
+ice or ocean pixel came from, so those are served twice, at both crossings. Every staged
+day is read, and each location in a footprint's
 box serves its own sample nearest the footprint in time
 (``TimeMatch.NEAREST_AT_LOCATION``), so every pixel keeps its latest observation however
 old, and a pixel repeated in several files with the same observation is served once.
@@ -176,6 +182,9 @@ _CODE_NOT_USED: int = 102  # not used; belongs to no class
 _NO_CLASS_CODE_MIN: int = 105  # 105-251 not used, 252 coastline mixed pixels, 253 suspect ice
 _NO_CLASS_CODE_MAX: int = 253
 _CODE_OFF_EARTH: int = 254  # off-Earth corner fill (square-grid corners outside the projection disk)
+# The land classes whose value is NISE's snow extent, which is gridded from the morning (descending) AMSR2 passes
+# alone (NSIDC, NISE_A2 user guide, section 2.2); sea ice comes from a daily gridded product of both passes.
+_SNOW_EXTENT_CODES: tuple[int, ...] = (_CODE_SNOW_FREE_LAND, 103, 104)
 
 # Age SDS encoding (NSIDC, NISE_A2 user guide, Table 1): days before the date of the data
 # file, 0..254, with 255 as fill.
@@ -249,8 +258,8 @@ class NISEReader(PassReader):
     reprojects each hemisphere's EASE-Grid pixel centers to WGS84 lat/lon with its own
     CRS (North EPSG:3408, South EPSG:3409), and merges both hemispheres into one
     point cloud of ``(2, n_pixels)`` values in ``VARIABLES`` order (see the module
-    docstring's geolocation note). Each pixel is timed from its ``Age`` at the two
-    GCOM-W crossings of its longitude, and every staged day is read; at each location the
+    docstring's geolocation note). Each pixel is dated from its ``Age`` and timed at
+    the GCOM-W crossings of its longitude its value can come from, and every staged day is read; at each location the
     sample nearest the footprint time is served (``TIME_MATCH = NEAREST_AT_LOCATION``; see
     the module docstring).
 
@@ -371,10 +380,12 @@ class NISEReader(PassReader):
 
         Reads each configured hemisphere (Northern EPSG:3408, Southern EPSG:3409),
         reprojects its pixel centers to WGS84 with that hemisphere's CRS, drops the
-        off-Earth corner pixels, and concatenates the per-hemisphere points into a single
-        cloud. Each pixel is timed on its observation day, the granule's day (the start of
-        :meth:`granule_span`) minus its ``Age``, at both GCOM-W crossings of its longitude,
-        so it appears twice (see the module docstring).
+        off-Earth, no-class and ``Age``-fill pixels, and concatenates the per-hemisphere
+        points into a single cloud. Each pixel is timed on its observation day, the
+        granule's day (the start of :meth:`granule_span`) minus its ``Age``, at the GCOM-W
+        crossings its value can come from: the descending one for a snow-extent pixel, and
+        both for a sea ice, permanent ice or ocean pixel, which then appears twice (see the
+        module docstring).
 
         Parameters
         ----------
@@ -386,8 +397,9 @@ class NISEReader(PassReader):
         PointSamples
             ``lats``/``lons`` are float64 pixel-center coordinates (WGS84), ``values`` is
             float32 shape ``(2, n)`` holding the two coverage layers in
-            ``_VARIABLE_ORDER``, and ``times`` is ``datetime64[ns]``: every kept pixel
-            once at its ascending and once at its descending crossing. Pixels outside the
+            ``_VARIABLE_ORDER``, and ``times`` is ``datetime64[ns]``: every kept pixel at
+            its descending crossing, then each sea ice, permanent ice and ocean pixel again
+            at its ascending crossing. Pixels outside the
             EASE-Grid domain reproject to non-finite coordinates (pyproj yields ``inf``)
             and are dropped by the reader base class's point index.
 
@@ -408,6 +420,7 @@ class NISEReader(PassReader):
         hemi_lons: list[np.ndarray] = []
         hemi_values: list[np.ndarray] = []
         hemi_ages: list[np.ndarray] = []
+        hemi_codes: list[np.ndarray] = []
         for hemi in self._HEMISPHERES:
             raw = self._read_sds(path, "Extent", hemi.hemisphere_label)
             age = self._read_sds(path, "Age", hemi.hemisphere_label)
@@ -427,9 +440,6 @@ class NISEReader(PassReader):
             lons = np.asarray(lons_2d, dtype=np.float64).ravel()
             # Flatten the lat/lon axes while keeping the variable axis: (2, n_pixels).
             values = masks.reshape(masks.shape[0], -1).astype(np.float32)
-            # A pixel with a surface class but Age fill (no ice or snow to age, such as ocean)
-            # was observed on the file's date.
-            age_days = np.where(age.ravel() == _AGE_FILL, 0, age.ravel()).astype("timedelta64[D]")
             # Drop off-Earth corner pixels (Extent code 254). Each square 721x721 grid
             # has ~114k corner pixels that fall outside the projection's Earth disk and
             # reproject into the OPPOSITE hemisphere; every one of them carries code 254.
@@ -437,7 +447,13 @@ class NISEReader(PassReader):
             # weighted_mean toward zero (254 maps to 0.0 in both layers) -- a silent
             # corruption. Distinct from code 255 (ocean), which is retained as a valid
             # 0.0 sample in both layers.
-            keep = raw.ravel() != _CODE_OFF_EARTH
+            # Also drop pixels that belong to no surface class (NaN in every layer) or whose Age is fill
+            # (undetermined, so the day they were observed is unknown): kept, one could be the sample nearest a
+            # footprint and displace another day's valid observation of the same location.
+            codes, ages_raw = raw.ravel(), age.ravel()
+            keep = (codes != _CODE_OFF_EARTH) & ~np.isnan(values).all(axis=0) & (ages_raw != _AGE_FILL)
+            age_days = ages_raw.astype("timedelta64[D]")
+            hemi_codes.append(codes[keep])
             hemi_lats.append(lats[keep])
             hemi_lons.append(lons[keep])
             hemi_values.append(values[:, keep])
@@ -446,18 +462,17 @@ class NISEReader(PassReader):
         lons = np.concatenate(hemi_lons)
         values = np.concatenate(hemi_values, axis=1)
         ages = np.concatenate(hemi_ages)
-        # NISE does not say which pass observed a pixel, so each pixel is served at both crossings of its
-        # longitude on its observation day, and the time selection keeps the one nearer the footprint. The copy
-        # doubles the granule's points; it is what lets each footprint take the nearer pass.
-        crossings = [
-            utc_of_local_solar_time(lons, granule_day, hours) - ages
-            for hours in (_GCOM_W_ASCENDING_LOCAL_SOLAR_HOURS, _GCOM_W_DESCENDING_LOCAL_SOLAR_HOURS)
-        ]
+        # A snow-extent pixel was observed on the descending crossing. A sea ice, permanent ice or ocean pixel comes
+        # from a daily product of both passes and NISE does not say which, so it is served at both crossings and the
+        # time selection keeps the one nearer the footprint; the copy is what lets a footprint take the nearer pass.
+        both = ~np.isin(np.concatenate(hemi_codes), _SNOW_EXTENT_CODES)
+        descending = utc_of_local_solar_time(lons, granule_day, _GCOM_W_DESCENDING_LOCAL_SOLAR_HOURS) - ages
+        ascending = utc_of_local_solar_time(lons[both], granule_day, _GCOM_W_ASCENDING_LOCAL_SOLAR_HOURS) - ages[both]
         return PointSamples(
-            lats=np.concatenate([lats, lats]),
-            lons=np.concatenate([lons, lons]),
-            values=np.concatenate([values, values], axis=1),
-            times=np.concatenate(crossings),
+            lats=np.concatenate([lats, lats[both]]),
+            lons=np.concatenate([lons, lons[both]]),
+            values=np.concatenate([values, values[:, both]], axis=1),
+            times=np.concatenate([descending, ascending]),
         )
 
     def _check_grid(self, path: Path, struct_meta: str, hemi: _HemisphereGrid) -> None:

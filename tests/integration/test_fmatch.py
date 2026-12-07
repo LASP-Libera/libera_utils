@@ -25,7 +25,7 @@ import xarray as xr
 from cloudpathlib import S3Path
 
 from libera_utils import cli
-from libera_utils.constants import ProcessingStepIdentifier
+from libera_utils.constants import DataProductIdentifier, ProcessingStepIdentifier
 from libera_utils.footprint_matching.footprint_match_algorithm import (
     L1B_TIME_VARIABLE,
     RUNNER_CONFIGS,
@@ -243,5 +243,9 @@ def test_imager_run_reads_the_neighbouring_days_of_every_daily_product(
     with xr.open_dataset(local_product) as product:
         input_granules = set(product.attrs["InputGranules"].split(","))
         coverage = product["PSF_Coverage_Fraction"].values
-    assert {path.name for path in neighbours} <= input_granules
+    staged_d = {
+        FMATCH_STAGED_GRANULE_NAMES[DataProductIdentifier.anc_viirs_noaa20_aod],
+        FMATCH_STAGED_GRANULE_NAMES[DataProductIdentifier.anc_nsidc_ice_snow],
+    }
+    assert {path.name for path in neighbours} | staged_d <= input_granules
     assert np.isfinite(coverage).all()

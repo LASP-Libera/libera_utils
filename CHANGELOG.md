@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - FMATCH readers match each footprint to the co-located observation nearest it in time across every staged day, so a manifest lists each daily and hourly ancillary product for the day before, the day and the day after the footprints' day. The VIIRS AOD and NISE readers read all three days, and their `GRANULE_DATE_WINDOW` is now one day, like the other readers'. FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME values near the day boundary can come from a neighbouring day.
 - **BREAKING:** `VIIRSAODReader` is a `PassReader` with `TIME_MATCH` `nearest_pass`: each 1° cell is timed at NOAA-20's 13:30 local-solar-time overpass of its longitude within the granule's UTC day, `PASS_WINDOW` is 6 h and `MAX_TIME_OFFSET` 36 h. A cell where every field is fill is not loaded.
-- **BREAKING:** `NISEReader` is a `PassReader` with `TIME_MATCH` `nearest_at_location`. It reads each pixel's `Age` and dates the pixel on the file's date minus its `Age` (the file's date where `Age` is fill on a surface class, such as ocean), at both GCOM-W crossings of its longitude, 13:30 and 01:30 local solar time. A granule with no `Age` SDS raises `KeyError`.
+- **BREAKING:** `NISEReader` is a `PassReader` with `TIME_MATCH` `nearest_at_location`. It reads each pixel's `Age` and dates the pixel on the file's date minus its `Age`, and times it at GCOM-W's 01:30 local-solar-time descending crossing of its longitude, plus the 13:30 ascending crossing for sea ice, permanent ice and ocean, whose daily product uses both passes (snow extent uses the morning passes alone). A pixel whose `Age` is fill or that belongs to no surface class is not loaded. A granule with no `Age` SDS raises `KeyError`.
 
 ### Removed
 

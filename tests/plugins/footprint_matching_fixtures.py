@@ -537,9 +537,13 @@ def nise_file_factory(tmp_path: Path) -> Callable[..., Path]:
             ages = (north_age, south_age)
             for label, extent, age in zip(NISE_HEMISPHERE_LABELS, (north, south), ages, strict=True):
                 for name, values in (("Extent", extent), ("Age", np.zeros_like(extent) if age is None else age)):
-                    sds = hdf.create(name, sd.SDC.UINT8, extent.shape)
-                    sds.dim(0).setname(f"YDim:{label}")
-                    sds.dim(1).setname(f"XDim:{label}")
+                    values = np.asarray(values, dtype=np.uint8)
+                    sds = hdf.create(name, sd.SDC.UINT8, values.shape)
+                    # HDF4 shares a dimension name across SDS, so a field of another shape gets its own names; they
+                    # still carry the hemisphere label the reader selects by.
+                    prefix = "" if values.shape == extent.shape else name
+                    sds.dim(0).setname(f"YDim{prefix}:{label}")
+                    sds.dim(1).setname(f"XDim{prefix}:{label}")
                     sds[:] = np.asarray(values, dtype=np.uint8)
                     sds.endaccess()
             if struct_metadata:
