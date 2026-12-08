@@ -211,17 +211,19 @@ def _nise_on_day(source: Path, directory: Path, day: str) -> Path:
     return copy
 
 
-def test_imager_run_reads_the_neighbouring_days_of_every_daily_product(
+def test_imager_run_accepts_the_neighbouring_days_of_every_daily_product(
     tmp_path, processing_area, fmatch_environment, l1b_radiometer_file_factory, fmatch_real_ancillary_granules
 ):
-    """An FMATCH-IMAGER manifest listing D-1, D and D+1 of VIIRS AOD and NISE runs, and every listed granule is read.
+    """An FMATCH-IMAGER manifest listing D-1, D and D+1 of VIIRS AOD and NISE runs and lists every granule as an input.
 
     Every daily and hourly product is listed for the day before and after the footprints' day, so a footprint near
-    midnight can take the neighbouring day's observation; a reader that took only one granule a day, or a date check
-    that rejected the neighbouring days, would fail the run.
+    midnight can take the neighbouring day's observation; a date check that rejected the neighbouring days would fail
+    the run. Which granule a reader selects is covered by ``TestVIIRSAODReaderNearestDay`` and
+    ``TestNISEObservationTime``.
 
     Lists day-shifted copies of the real AOD and NISE granules for 2026-06-10 and 2026-06-12 beside the staged
-    2026-06-11 granules, runs the entrypoint, and asserts the product names all six granules among its inputs.
+    2026-06-11 granules, runs the entrypoint, and asserts the run completes, the product's ``InputGranules`` names all
+    six granules, and every coverage fraction is finite.
     """
     _, dropbox = processing_area
     generated = tmp_path / "generated"

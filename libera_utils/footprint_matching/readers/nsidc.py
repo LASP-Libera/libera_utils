@@ -80,9 +80,9 @@ Design notes
   each polar grid; ``Snow_Free_Land`` (code 0) does not include it.
 - Codes that belong to no surface class are missing (NaN) in *both* layers: 102
   and 105–251 ("not used"), plus the quality flags 252 (coastline mixed pixels) and
-  253 (suspect ice value). The weigher counts such a pixel as missing, so it lowers a
-  footprint's coverage rather than pulling every class fraction toward zero. Code 254
-  (off-Earth corners) is dropped from the point cloud entirely (see below).
+  253 (suspect ice value). They are not loaded (see ``_load_granule``), so a footprint
+  over them scores no coverage there rather than pulling every class fraction toward
+  zero. Code 254 (off-Earth corners) is dropped from the point cloud too (see below).
 - ``Sea_Ice_Concentration`` holds a fractional concentration, while
   ``Snow_Free_Land`` is a 0/1 indicator, so its footprint mean is a surface-class
   fraction.
@@ -119,7 +119,7 @@ outside the projection domain reproject to non-finite coordinates (pyproj yields
 References
 ----------
 Product page:    https://nsidc.org/data/nise
-User guide:      https://nsidc.org/sites/default/files/nise5-v001-userguide.pdf
+User guide:      https://nsidc.org/sites/default/files/documents/user-guide/nise_a2-v001-userguide_1.pdf
 Data access:     https://n5eil01u.ecs.nsidc.org/NISE/  (Earthdata login required)
 File naming:     NISE_AMSR2_{YYYYMMDD}.HDFEOS  (NISE_A2 v1)
 EPSG:3408 desc:  https://epsg.io/3408  (North)  /  https://epsg.io/3409  (South)
