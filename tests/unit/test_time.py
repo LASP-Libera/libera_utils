@@ -165,5 +165,5 @@ def test_to_date(value, expected):
 
 
 def test_to_date_rejects_non_iso_string():
-    with pytest.raises(ValueError, match="Invalid isoformat"):
+    with pytest.raises(ValueError, match="'07/12/2026' is not a real date; use YYYY-MM-DD"):
         time.to_date("07/12/2026")

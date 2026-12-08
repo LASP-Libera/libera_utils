@@ -79,20 +79,22 @@ def test_scene_id_parse_cli_args(cli_args, parsed):
     ("cli_args", "parsed"),
     [
         (
-            ["step-function-trigger", "l1b-rad", "2030-01-01"],
+            ["step-function-trigger", "l2-cf-cam", "2030-01-01"],
             argparse.Namespace(
                 func=mp.step_function_trigger_cli_handler,
-                algorithm_name="l1b-rad",
+                algorithm_name="l2-cf-cam",
                 applicable_day="2030-01-01",
+                status=None,
+                yes=False,
                 verify=False,
-                wait_time=60,
+                wait_time=None,
                 profile=None,
             ),
         ),
         (
             [
                 "step-function-trigger",
-                "l1b-cam",
+                "l2-unf-rad-cam",
                 "2030-01-01",
                 "--verify",
                 "--wait-time=5",
@@ -100,11 +102,39 @@ def test_scene_id_parse_cli_args(cli_args, parsed):
             ],
             argparse.Namespace(
                 func=mp.step_function_trigger_cli_handler,
-                algorithm_name="l1b-cam",
+                algorithm_name="l2-unf-rad-cam",
                 applicable_day="2030-01-01",
+                status=None,
+                yes=False,
                 verify=True,
                 wait_time=5,
                 profile="test-profile",
+            ),
+        ),
+        (
+            ["step-function-trigger", "l2-cf-cam", "2030-01-01", "-y"],
+            argparse.Namespace(
+                func=mp.step_function_trigger_cli_handler,
+                algorithm_name="l2-cf-cam",
+                applicable_day="2030-01-01",
+                status=None,
+                yes=True,
+                verify=False,
+                wait_time=None,
+                profile=None,
+            ),
+        ),
+        (
+            ["step-function-trigger", "--status", "01KB8Z5W7Q2R3S4T5V6W7X8Y9Z", "--wait-time=600"],
+            argparse.Namespace(
+                func=mp.step_function_trigger_cli_handler,
+                algorithm_name=None,
+                applicable_day=None,
+                status="01KB8Z5W7Q2R3S4T5V6W7X8Y9Z",
+                yes=False,
+                verify=False,
+                wait_time=600,
+                profile=None,
             ),
         ),
     ],
@@ -122,38 +152,50 @@ def test_step_function_trigger_parse_cli_args(cli_args, parsed):
     ("cli_args", "parsed"),
     [
         (
-            ["manual-processing", "2026-06-01"],
+            ["manual-processing", "--applicable-dates", "2026-11-23", "--start-steps", "l1b-cam"],
             argparse.Namespace(
                 func=mp.manual_processing_cli_handler,
-                applicable_dates=["2026-06-01"],
-                dag_config=None,
-                start_steps=None,
-                process_downstream=True,
+                applicable_dates=["2026-11-23"],
+                start_date=None,
+                status=None,
+                end_date=None,
+                start_steps=["l1b-cam"],
+                process_downstream=False,
+                run_config=None,
+                campaign=None,
+                yes=False,
                 verify=False,
-                wait_time=60,
+                wait_time=None,
                 profile=None,
             ),
         ),
         (
             [
                 "manual-processing",
-                "2026-06-01",
-                "2026-06-02",
-                "--dag-config=my_dag.json",
+                "--start-date=2026-11-22",
+                "--end-date=2026-11-23",
                 "--start-steps",
                 "l1b-rad",
                 "l1b-cam",
-                "--no-process-downstream",
+                "--process-downstream",
+                "--run-config=pins.json",
+                "--campaign=l1b-november",
+                "-y",
                 "--verify",
                 "--wait-time=10",
                 "--profile=test-profile",
             ],
             argparse.Namespace(
                 func=mp.manual_processing_cli_handler,
-                applicable_dates=["2026-06-01", "2026-06-02"],
-                dag_config="my_dag.json",
+                applicable_dates=None,
+                start_date="2026-11-22",
+                status=None,
+                end_date="2026-11-23",
                 start_steps=["l1b-rad", "l1b-cam"],
-                process_downstream=False,
+                process_downstream=True,
+                run_config="pins.json",
+                campaign="l1b-november",
+                yes=True,
                 verify=True,
                 wait_time=10,
                 profile="test-profile",
@@ -167,6 +209,57 @@ def test_manual_processing_parse_cli_args(cli_args, parsed):
     """
     print(f"CLI ARGS \n{cli_args}\n")
     print(f"Parsed args: {parsed} \n")
+    assert cli.parse_cli_args(cli_args) == parsed
+
+
+@pytest.mark.parametrize(
+    ("cli_args", "parsed"),
+    [
+        (
+            ["manual-processing", "--status", "01KB8Z5W7Q2R3S4T5V6W7X8Y9Z"],
+            argparse.Namespace(
+                func=mp.manual_processing_cli_handler,
+                applicable_dates=None,
+                start_date=None,
+                status="01KB8Z5W7Q2R3S4T5V6W7X8Y9Z",
+                end_date=None,
+                start_steps=None,
+                process_downstream=False,
+                run_config=None,
+                campaign=None,
+                yes=False,
+                verify=False,
+                wait_time=None,
+                profile=None,
+            ),
+        ),
+        (
+            [
+                "manual-processing",
+                "--status",
+                "01KB8Z5W7Q2R3S4T5V6W7X8Y9Z",
+                "--wait-time=600",
+                "--profile=test-profile",
+            ],
+            argparse.Namespace(
+                func=mp.manual_processing_cli_handler,
+                applicable_dates=None,
+                start_date=None,
+                status="01KB8Z5W7Q2R3S4T5V6W7X8Y9Z",
+                end_date=None,
+                start_steps=None,
+                process_downstream=False,
+                run_config=None,
+                campaign=None,
+                yes=False,
+                verify=False,
+                wait_time=600,
+                profile="test-profile",
+            ),
+        ),
+    ],
+)
+def test_manual_processing_status_parse_cli_args(cli_args, parsed):
     assert cli.parse_cli_args(cli_args) == parsed
 
 
@@ -454,7 +547,22 @@ def test_l1a_processing_parse_cli_args(cli_args, parsed):
         ["s3-utils", "ls", "NOT-A-PRODUCT"],
         ["ecr-upload", "not-an-alg", "test-image"],
         ["step-function-trigger", "not-an-alg", "2030-01-01"],
-        ["manual-processing", "2026-06-01", "--start-steps", "not-a-step"],
+        ["step-function-trigger", "l1b-rad", "2030-01-01"],
+        ["manual-processing", "--applicable-dates", "2026-06-01", "--start-steps", "not-a-step"],
+        ["manual-processing", "--status", "01KB8Z5W7Q2R3S4T5V6W7X8Y9Z", "--applicable-dates", "2026-06-01"],
+        ["manual-processing-status", "01KB8Z5W7Q2R3S4T5V6W7X8Y9Z"],
+        ["manual-processing", "--applicable-dates", "2026-06-01", "--start-steps"],
+        ["manual-processing", "--start-steps", "l1b-cam"],
+        [
+            "manual-processing",
+            "--applicable-dates",
+            "2026-06-01",
+            "--start-date",
+            "2026-06-01",
+            "--start-steps",
+            "l1b-cam",
+        ],
+        ["manual-processing", "2026-06-01", "--start-steps", "l1b-cam"],
         ["l1a-processing", "2026-07-12", "--apid", "4321"],
         ["l1a-processing", "2026-07-12", "--apid", "1013"],
         ["l1a-processing", "2026-07-12"],
@@ -465,6 +573,24 @@ def test_l1a_processing_parse_cli_args(cli_args, parsed):
 def test_wrong_libera_ids(cli_args):
     with pytest.raises(SystemExit):
         cli.parse_cli_args(cli_args)
+
+
+@pytest.mark.parametrize(
+    ("command", "not_listed"),
+    [
+        (["ecr-upload", "-h"], "spice-jpss"),
+        (["register-algorithm-image", "-h"], "spice-jpss"),
+        (["manual-processing", "-h"], "spice-jpss"),
+        (["step-function-trigger", "-h"], "l2-unf-rad-cam"),
+        (["s3-utils", "ls", "-h"], "JPSS-SPK"),
+    ],
+)
+def test_help_does_not_list_every_identifier(command, not_listed, capsys):
+    """A step or product argument's help names its identifier type instead of listing every value."""
+    with pytest.raises(SystemExit):
+        cli.parse_cli_args(command)
+
+    assert not_listed not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("flag", [None, *[str(step) for step in scene_id_algorithm.RUNNER_CONFIGS]])
