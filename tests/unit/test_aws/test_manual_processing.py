@@ -287,7 +287,7 @@ class TestLogin:
                 "arn:aws:sts::123456789012:assumed-role/L2-CloudFraction/libera-utils-cli",
                 "Your sign-in role L2-CloudFraction is not supported yet",
             ),
-            ("arn:aws:iam::123456789012:user/someone", "is not supported yet; please sign in with AWS SSO"),
+            ("arn:aws:iam::123456789012:user/someone", "which is not a role sign-in .*--profile"),
         ],
     )
     def test_other_logins_are_not_supported(self, identity_arn, match):

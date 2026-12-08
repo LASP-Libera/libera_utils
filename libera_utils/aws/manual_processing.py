@@ -249,7 +249,10 @@ def get_login_role(identity_arn: str) -> str:
     """
     resource = identity_arn.split(":", 5)[-1]
     if not resource.startswith("assumed-role/"):
-        raise ValueError(f"Signing in as {identity_arn} is not supported yet; please sign in with AWS SSO.")
+        raise ValueError(
+            f"Tried to sign in as {identity_arn}, which is not a role sign-in (e.g. an IAM user). Sign in with your AWS "
+            "SSO login and pass its profile with --profile."
+        )
     return resource.split("/")[1]
 
 
