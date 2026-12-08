@@ -294,28 +294,28 @@ class TestLogin:
         with pytest.raises(ValueError, match=match):
             mp.is_admin_login(identity_arn)
 
-    def test_login_role_is_the_role_before_the_session_name(self):
-        assert mp.login_role(ADMIN_LOGIN) == "AWSReservedSSO_AWSAdministratorAccess_b26fd0fad449c29d"
+    def test_get_login_role_is_the_role_before_the_session_name(self):
+        assert mp.get_login_role(ADMIN_LOGIN) == "AWSReservedSSO_AWSAdministratorAccess_b26fd0fad449c29d"
 
 
-class TestTeamForSteps:
+class TestGetTeamForSteps:
     """For an L2 developer, the start steps decide the team."""
 
     def test_one_team(self):
         steps = [ProcessingStepIdentifier.l2_cf_cam, ProcessingStepIdentifier.l2_cf_cam_camtime]
-        assert mp.team_for_steps(steps) == "L2-CloudFraction"
+        assert mp.get_team_for_steps(steps) == "L2-CloudFraction"
 
     def test_sdc_owned_steps_raise(self):
         with pytest.raises(ValueError, match="not allowed to run l1b-cam, l1b-rad: your team does not own them"):
-            mp.team_for_steps([ProcessingStepIdentifier.l1b_rad, ProcessingStepIdentifier.l1b_cam])
+            mp.get_team_for_steps([ProcessingStepIdentifier.l1b_rad, ProcessingStepIdentifier.l1b_cam])
 
     def test_a_team_step_and_an_sdc_owned_step_raise(self):
         with pytest.raises(ValueError, match="not allowed to run l1b-cam: your team does not own them"):
-            mp.team_for_steps([ProcessingStepIdentifier.l2_cf_cam, ProcessingStepIdentifier.l1b_cam])
+            mp.get_team_for_steps([ProcessingStepIdentifier.l2_cf_cam, ProcessingStepIdentifier.l1b_cam])
 
     def test_steps_of_two_teams_raise(self):
         with pytest.raises(ValueError, match="can run only one team's steps"):
-            mp.team_for_steps([ProcessingStepIdentifier.l2_cf_cam, ProcessingStepIdentifier.l2_unf_rad_cam])
+            mp.get_team_for_steps([ProcessingStepIdentifier.l2_cf_cam, ProcessingStepIdentifier.l2_unf_rad_cam])
 
 
 class TestSendRequest:

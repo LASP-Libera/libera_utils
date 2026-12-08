@@ -228,7 +228,7 @@ def expand_date_range(start_date: str | date | datetime, end_date: str | date | 
     return [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
 
 
-def login_role(identity_arn: str) -> str:
+def get_login_role(identity_arn: str) -> str:
     """Return the role a user signed in with, from their caller identity ARN.
 
     Parameters
@@ -271,7 +271,7 @@ def is_admin_login(identity_arn: str) -> bool:
     ValueError
         If the login's role is neither, which is not supported yet.
     """
-    role = login_role(identity_arn)
+    role = get_login_role(identity_arn)
     if any(pattern.fullmatch(role) for pattern in ADMIN_LOGIN_ROLES):
         return True
     if any(pattern.fullmatch(role) for pattern in L2_DEVELOPER_LOGIN_ROLES):
@@ -282,7 +282,7 @@ def is_admin_login(identity_arn: str) -> bool:
     )
 
 
-def team_for_steps(start_processing_step_ids: list[ProcessingStepIdentifier]) -> str:
+def get_team_for_steps(start_processing_step_ids: list[ProcessingStepIdentifier]) -> str:
     """Return the L2 team that owns these start steps, for an L2 developer's request.
 
     Parameters
@@ -766,7 +766,7 @@ def start_manual_processing(
             )
         team = ADMIN_TEAM
     else:
-        team = team_for_steps(steps)
+        team = get_team_for_steps(steps)
 
     if team == ADMIN_TEAM:
         session = base_session
