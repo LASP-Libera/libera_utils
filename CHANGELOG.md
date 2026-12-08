@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [5.32.0] - 2026-12-07
+## [5.33.0] - 2026-12-08
 
 _Note:_ The breaking changes below to `manual-processing`, `step-function-trigger` and
 `libera_utils.aws.manual_processing` ship in a minor release. The release goes out with or after the LIBSDC-924
@@ -1318,7 +1318,8 @@ _Note:_ NOM-HK L1A changes the shape and dtype of five variables (replacing per-
 - Stub out project structure
 - Switch to Poetry for project dependency configuration and build management
 
-[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.32.0...HEAD
+[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.33.0...HEAD
+[5.33.0]: https://github.com/LASP-Libera/libera_utils/compare/5.32.0...5.33.0
 [5.32.0]: https://github.com/LASP-Libera/libera_utils/compare/5.31.1...5.32.0
 [5.31.1]: https://github.com/LASP-Libera/libera_utils/compare/5.31.0...5.31.1
 [5.31.0]: https://github.com/LASP-Libera/libera_utils/compare/5.30.0...5.31.0
