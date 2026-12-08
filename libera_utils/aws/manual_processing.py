@@ -344,7 +344,8 @@ def build_request_detail(
         Version pins and ``force``, one entry per node that sets any. None (default) uses the DAG's own versions for
         every node.
     campaign_id : str, optional
-        The campaign the runs are tagged with. Defaults to ``manual-requests-<current UTC time>``.
+        A label put on every run the request starts (one per date), tying the request's runs together. Defaults to
+        ``manual-requests-<current UTC time>``.
     request_id : ULID, optional
         The request's id. A new one is made when not given.
 
@@ -712,7 +713,8 @@ def start_manual_processing(
     run_config : dict[ProcessingStepIdentifier, NodeVersionPins], optional
         Version pins and ``force``, one entry per node that sets any.
     campaign_id : str, optional
-        The campaign the runs are tagged with. Defaults to ``manual-requests-<current UTC time>``.
+        A label put on every run the request starts (one per date), tying the request's runs together. Defaults to
+        ``manual-requests-<current UTC time>``.
     allow_admin : bool, optional
         Whether an admin login may send the request. Defaults to True.
     verify : bool, optional

@@ -258,8 +258,8 @@ options:
 ### Sub-Command `manual-processing`
 
 Sends one manual processing request to the SDC event bus. The SDC runs the start steps (and, with
-`--process-downstream`, every step downstream of them) from its processing DAG, one run per date, as campaign runs
-that wait behind routine processing. Input products must already be ingested.
+`--process-downstream`, every step downstream of them) from its processing DAG, one run per date; these runs wait
+behind routine processing. Input products must already be ingested.
 
 Your SSO login decides how the request is sent. An SDC developer or CI login sends it as `processing-request.admin`
 with that login, for any start steps. An L2 developer login sends it as the team that owns the start steps: every
@@ -303,7 +303,8 @@ options:
   --process-downstream  Also run every step downstream of the start steps.
   --run-config RUN_CONFIG
                         Version pins, as a JSON object or the path to a JSON file holding one.
-  --campaign CAMPAIGN   Campaign id the runs are tagged with. Default: manual-requests-<current UTC time>.
+  --campaign CAMPAIGN   Label put on every run the request starts (one per date), tying a multi-day request's runs
+                        together. Default: manual-requests-<current UTC time>.
   -y, --yes             Send the request without showing it and asking first. A script or CI job must pass it.
   --verify              Wait for the SDC's answer and log the runs' Dagster UI links, then wait for the products the
                         runs archive.
@@ -317,6 +318,11 @@ step's algorithm image version spec, and `input_version_specs` the version specs
 product id. A spec is a PEP 440 specifier (`"==1.2.0"`, `">=1.0,<2.0"`) or a list of exact versions. Steps left out
 use the versions the processing DAG gives them. An L1A step may also set `"force": true` (a JSON boolean), to write
 its product from the L0 present, skipping its day coverage check; on any other step it is an error.
+
+`--campaign` sets the campaign id, a label the SDC puts on every run the request starts, one per date. It is what ties
+the runs of a multi-day request, such as a reprocessing campaign, together, so give one that names the work
+(`l1b-cam-november`). Without it the runs get `manual-requests-<UTC time the request was built>`, which still marks
+them as manually requested.
 
 ```shell
 # One step, one date:

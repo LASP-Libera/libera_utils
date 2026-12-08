@@ -329,7 +329,8 @@ def parse_cli_args(cli_args: list):
     manual_processing_parser.add_argument(
         "--campaign",
         type=str,
-        help="Campaign id the runs are tagged with. Default: manual-requests-<current UTC time>.",
+        help="Label put on every run the request starts (one per date), tying a multi-day request's runs together. "
+        "Default: manual-requests-<current UTC time>.",
     )
     manual_processing_parser.add_argument(
         "-y",
