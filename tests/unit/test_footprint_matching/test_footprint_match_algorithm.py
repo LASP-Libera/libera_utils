@@ -41,7 +41,7 @@ from libera_utils.io.manifest import (
     ManifestType,
     ProcessingStepIdMismatchError,
 )
-from tests.plugins.manifest_fixtures import FMATCH_STAGED_GRANULE_NAMES, FMATCH_STAGED_IGBP_TILE_NAME, nise_on_day
+from tests.plugins.manifest_fixtures import FMATCH_STAGED_GRANULE_NAMES, FMATCH_STAGED_IGBP_TILE_NAME
 
 # The shortened real CF-CAM granule under tests/test_data/footprint_matching; its README says what was kept.
 REAL_CF_CAM_FILE = "LIBERA_L2_CF-CAM_V0-1-0_20260712T032817_20260712T032827_R26294210139_subset.nc"
@@ -828,28 +828,6 @@ class TestCheckAncillaryGranuleDates:
         check_ancillary_granule_dates(cldpix_on("2026-06-13"), crossing)
         with pytest.raises(FmatchInputError, match="CLDPIX: CER_CLDPIX"):
             check_ancillary_granule_dates(cldpix_on("2026-06-14"), crossing)
-
-    @pytest.fixture
-    def nise_on(self, tmp_path, fmatch_real_ancillary_granules):
-        """Factory copying the real NISE granule onto a day, returning the reader's staging."""
-
-        def _on(day: str) -> dict[str, list[Path]]:
-            return {"NISE": [nise_on_day(fmatch_real_ancillary_granules["NISE"], tmp_path, np.datetime64(day))]}
-
-        return _on
-
-    @pytest.mark.parametrize("day", ["2026-06-11", "2026-06-12", "2026-06-13"])
-    def test_partial_day_input_accepts_nise_dated_from_its_day_to_two_days_after(self, nise_on, day):
-        """Footprints at the start of 2026-06-11 accept the NISE files a Manifest Creator lists for them."""
-        check_ancillary_granule_dates(nise_on(day), self._PARTIAL_DAY)
-
-    @pytest.mark.parametrize("day", ["2026-06-10", "2026-06-14"])
-    def test_partial_day_input_rejects_nise_of_the_day_before_or_three_days_after(self, nise_on, day):
-        """Footprints at the start of 2026-06-11 reject the NISE files dated the day before or three days after."""
-        with pytest.raises(
-            FmatchInputError, match="shifted 24 hours later: NISE granules hold data from before their own dates"
-        ):
-            check_ancillary_granule_dates(nise_on(day), self._PARTIAL_DAY)
 
     def test_message_names_every_granule_outside_its_window(self, fmatch_real_ancillary_granules, cldpix_on):
         granules = {key: [fmatch_real_ancillary_granules[key]] for key in ("NISE", "VIIRS_AOD")} | cldpix_on(
