@@ -332,7 +332,8 @@ class AncillaryReader(abc.ABC):
     GRANULE_DATE_SHIFT : np.timedelta64
         How far after the data it holds a granule's span lies; the FMATCH runner moves the
         reader's ``GRANULE_DATE_WINDOW`` later by this much. 0 days by default; NISE, whose
-        file of a date holds data from before that date, sets 1 day.
+        file of a date holds data from before that date, sets 1 day. A reader whose
+        ``GRANULE_DATE_WINDOW`` is ``None`` cannot set it.
 
     Parameters
     ----------
@@ -443,6 +444,12 @@ class AncillaryReader(abc.ABC):
                 "granule_span, so the runner cannot check its granules' dates. Implement granule_span to read a "
                 "granule's (start, end) from its own metadata, or set GRANULE_DATE_WINDOW = None for a source "
                 "applied to dates outside its own span."
+            )
+        if cls.GRANULE_DATE_WINDOW is None and cls.GRANULE_DATE_SHIFT != np.timedelta64(0, "D"):
+            raise TypeError(
+                f"Reader {cls.__name__!r} sets GRANULE_DATE_SHIFT={cls.GRANULE_DATE_SHIFT!r} but its "
+                "GRANULE_DATE_WINDOW is None, so its granules' dates are not checked and the shift has no effect. "
+                "Set a GRANULE_DATE_WINDOW, or remove GRANULE_DATE_SHIFT."
             )
 
         cls._check_product_stacks()

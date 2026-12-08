@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `PassReader.PRELOAD_GRANULES`: a pass reader that sets it loads and indexes every staged granule in `preload`, so an FMATCH process pool's workers share them. The VIIRS AOD and NISE readers set it.
 - `TimeMatch.NEAREST_AT_LOCATION`: at each location in a footprint's box, the one sample nearest the footprint time is served, whichever staged granule holds it. The NISE reader uses it.
-- `AncillaryReader.GRANULE_DATE_SHIFT`: how far after the data it holds a reader's granule is dated; the FMATCH granule date check moves the reader's `GRANULE_DATE_WINDOW` later by it. 0 days by default; the NISE reader sets 1 day.
+- `AncillaryReader.GRANULE_DATE_SHIFT`: how far after the data it holds a reader's granule is dated; the FMATCH granule date check moves the reader's `GRANULE_DATE_WINDOW` later by it. 0 days by default; the NISE reader sets 1 day. A reader whose `GRANULE_DATE_WINDOW` is `None` and that sets one raises `TypeError` at class definition.
 
 ### Changed
 

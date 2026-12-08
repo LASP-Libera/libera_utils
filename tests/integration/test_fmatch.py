@@ -11,7 +11,8 @@ dropbox are on local disk or in mocked S3; the runner copies S3 ancillary granul
 
 The day-window tests give the run the manifest libera_cdk's FMATCH Manifest Creator writes instead: every external
 product the DAG declares for the step, each daily and hourly one for the day before, the day of and the day after the
-L1B's day, at the archive's prefixed paths in mocked S3, from the granules moved onto each day.
+L1B's day (NISE for the day and the two days after), at the archive's prefixed paths in mocked S3, from the granules
+moved onto each day.
 
 The shortened granules cover small regions away from the synthetic footprints, so most of a product's external
 columns are fill. These tests check that a run gets from manifest to product, not the aggregated values, which the
@@ -267,11 +268,10 @@ def test_day_window_manifest_run_writes_product_and_output_manifest(
     """A manifest as libera_cdk's FMATCH Manifest Creator writes it runs through the entrypoint to the step's product.
 
     The manifest lists every external product the DAG declares for the step, each daily and hourly one for the day
-    before, the day of and the day after the synthetic L1B input's day, from the S3 archive's prefixed paths, beside
-    the L1B's single partial-day timestamps. The run must accept every listed granule of the products its readers read
-    and ignore the rest: the surplus products the DAG lists for the camera modes and the BRDF and cloud-properties
-    files, which are empty. ``InputGranules`` shows which granules the run handed its readers; the run completing
-    shows the readers took them.
+    before, the day of and the day after the synthetic L1B input's day (NISE for the day and the two days after), from
+    the S3 archive's prefixed paths, beside the L1B's single partial-day timestamps. The run must accept every listed
+    granule. ``InputGranules`` shows which granules the run handed its readers; the run completing shows the readers
+    took them.
     """
     config = RUNNER_CONFIGS[step]
     bucket = create_mock_bucket()
@@ -317,10 +317,7 @@ def test_day_window_manifest_run_writes_product_and_output_manifest(
 def test_day_window_manifest_without_igbp_fails_naming_it(
     tmp_path, monkeypatch, fmatch_day_window_manifest, l1b_radiometer_file_factory, cf_cam_file_factory
 ):
-    """An FMATCH-CAM manifest that lists every DAG product but MODIS-IGBP fails the run, naming MODIS-IGBP.
-
-    The other products the DAG lists for FMATCH-CAM do not stand in for the one it reads.
-    """
+    """An FMATCH-CAM manifest without MODIS-IGBP, the one external product the DAG declares for it, fails naming it."""
     step = ProcessingStepIdentifier.aux_fmatch_cam
     archive_root, dropbox = tmp_path / "archive", tmp_path / "dropbox"
     dropbox.mkdir()

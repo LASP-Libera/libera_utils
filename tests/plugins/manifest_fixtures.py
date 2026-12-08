@@ -177,27 +177,23 @@ def fmatch_input_manifest(stage_fmatch_ancillary_granules):
 
 
 # The external input products each FMATCH processing step declares in libera_cdk's processing_system_dag.json, the
-# DAG its FMATCH Manifest Creator selects a step's inputs from. A copy for the tests: libera_utils cannot read the DAG.
-# FMATCH-CAM and FMATCH-CAM-CAMTIME read only MODIS-IGBP; the DAG lists the others for them as well, and no FMATCH
-# reader reads VIIRS-NOAA20-BRDF or VIIRS-NOAA20-CLOUD-PROPERTIES.
-_FMATCH_CAM_EXTERNAL_INPUTS = (
-    DataProductIdentifier.anc_nsidc_ice_snow,
-    DataProductIdentifier.anc_modis_igbp,
-    DataProductIdentifier.anc_era5_single_level,
-    DataProductIdentifier.anc_viirs_noaa20_brdf,
-    DataProductIdentifier.anc_viirs_noaa20_cloud_properties,
-)
+# DAG its FMATCH Manifest Creator selects a step's inputs from, and how many days later than the day before, the day
+# and the day after it lists a product (its FMATCH_INPUT_DAY_SHIFTS). A copy for the tests: libera_utils cannot read
+# them.
 FMATCH_DAG_EXTERNAL_INPUTS: dict[ProcessingStepIdentifier, tuple[DataProductIdentifier, ...]] = {
-    ProcessingStepIdentifier.aux_fmatch_cam: _FMATCH_CAM_EXTERNAL_INPUTS,
-    ProcessingStepIdentifier.aux_fmatch_cam_camtime: _FMATCH_CAM_EXTERNAL_INPUTS,
+    ProcessingStepIdentifier.aux_fmatch_cam: (DataProductIdentifier.anc_modis_igbp,),
+    ProcessingStepIdentifier.aux_fmatch_cam_camtime: (DataProductIdentifier.anc_modis_igbp,),
     ProcessingStepIdentifier.aux_fmatch_imager: (
-        *_FMATCH_CAM_EXTERNAL_INPUTS,
+        DataProductIdentifier.anc_nsidc_ice_snow,
+        DataProductIdentifier.anc_modis_igbp,
+        DataProductIdentifier.anc_era5_single_level,
         DataProductIdentifier.anc_era5_pressure_level,
         DataProductIdentifier.anc_viirs_noaa20_aod,
         DataProductIdentifier.anc_ceres_noaa20_ssf,
         DataProductIdentifier.anc_ceres_noaa20_cldpix,
     ),
 }
+FMATCH_INPUT_DAY_SHIFTS: dict[DataProductIdentifier, int] = {DataProductIdentifier.anc_nsidc_ice_snow: 1}
 
 
 def aod_on_day(source: Path, directory: Path, day: np.datetime64) -> Path:
@@ -281,9 +277,9 @@ def fmatch_day_window_manifest(tmp_path_factory, fmatch_real_ancillary_granules,
 
     - the Libera inputs;
     - each daily and hourly external product the step declares in ``FMATCH_DAG_EXTERNAL_INPUTS``, for the day before
-      ``L1B_DAY``, the day and the day after: the real granules of VIIRS AOD, NISE, CERES SSF (00 h), CLDPIX (15 h)
-      and ERA5 moved onto each day, ERA5 as stream ERA5 the day before and ERA5T the day and the day after, and an
-      empty file for VIIRS BRDF and cloud properties, which no reader opens;
+      ``L1B_DAY``, the day and the day after, moved later by its ``FMATCH_INPUT_DAY_SHIFTS`` entry (NISE: the day and
+      the two days after): the real granules of VIIRS AOD, NISE, CERES SSF (00 h), CLDPIX (15 h) and ERA5 moved onto
+      each day, ERA5 as stream ERA5 the day before and ERA5T the day and the day after;
     - the MODIS-IGBP version archive, once.
 
     A product in the keyword-only ``omit`` is left out, as for a manifest missing it. The manifest names the step in
@@ -299,7 +295,6 @@ def fmatch_day_window_manifest(tmp_path_factory, fmatch_real_ancillary_granules,
     ) -> tuple[Path | S3Path, dict[DataProductIdentifier, list[str]]]:
         build_dir = tmp_path_factory.mktemp("day_window_granules")
         real = fmatch_real_ancillary_granules
-        days = [L1B_DAY + np.timedelta64(offset, "D") for offset in (-1, 0, 1)]
         built: dict[DataProductIdentifier, list[Path]] = {}
         for product_id in FMATCH_DAG_EXTERNAL_INPUTS[processing_step_id]:
             if product_id in omit:
@@ -310,9 +305,10 @@ def fmatch_day_window_manifest(tmp_path_factory, fmatch_real_ancillary_granules,
                     zipped.writestr(FMATCH_STAGED_IGBP_TILE_NAME, real["IGBP"].read_bytes())
                 built[product_id] = [archive]
                 continue
+            shift = FMATCH_INPUT_DAY_SHIFTS.get(product_id, 0)
             files = []
-            for day in days:
-                year_day = f"A{day.astype(object).year}{(day - day.astype('datetime64[Y]')).astype(int) + 1:03d}"
+            for offset in (-1, 0, 1):
+                day = L1B_DAY + np.timedelta64(offset + shift, "D")
                 if product_id is DataProductIdentifier.anc_viirs_noaa20_aod:
                     files.append(aod_on_day(real["VIIRS_AOD"], build_dir, day))
                 elif product_id is DataProductIdentifier.anc_nsidc_ice_snow:
@@ -331,17 +327,6 @@ def fmatch_day_window_manifest(tmp_path_factory, fmatch_real_ancillary_granules,
                         "ERA5_Surface" if product_id is DataProductIdentifier.anc_era5_single_level else "ERA5_Pressure"
                     ]
                     files.append(_era5_on_day(source, build_dir, day, stream="ERA5" if day < L1B_DAY else "ERA5T"))
-                elif product_id in (
-                    DataProductIdentifier.anc_viirs_noaa20_brdf,
-                    DataProductIdentifier.anc_viirs_noaa20_cloud_properties,
-                ):
-                    empty = build_dir / (
-                        f"VJ143C1.{year_day}.002.2026161161054.h5"
-                        if product_id is DataProductIdentifier.anc_viirs_noaa20_brdf
-                        else f"CLDPROP_D3_VIIRS_NOAA20.{year_day}.011.2026151000710.nc"
-                    )
-                    empty.touch()
-                    files.append(empty)
                 else:
                     raise ValueError(f"No day-window granule is built for {product_id}")
             built[product_id] = files

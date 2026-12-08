@@ -1000,6 +1000,16 @@ class TestRegistrationValidation:
                 "granule_span",
                 id="pass-reader-default-window-no-span",
             ),
+            pytest.param(
+                StaticReader,
+                {
+                    "TIME_MATCH": TimeMatch.DAILY,
+                    "GRANULE_DATE_WINDOW": None,
+                    "GRANULE_DATE_SHIFT": np.timedelta64(1, "D"),
+                },
+                "GRANULE_DATE_SHIFT",
+                id="date-shift-no-window",
+            ),
         ],
     )
     def test_inconsistent_class_attributes_are_rejected(self, request, base, attrs, match):
@@ -1013,7 +1023,7 @@ class TestRegistrationValidation:
         would be silently ignored; and a daily reader applies no time selection, so a declared window would be
         silently ignored. A reader with a
         ``GRANULE_DATE_WINDOW`` (every reader by default) must implement ``granule_span``, or the runner could not
-        check its granules' dates.
+        check its granules' dates, and one with no window cannot shift it with ``GRANULE_DATE_SHIFT``.
 
         Each case builds a reader class from its base with every other required attribute and method and must fail
         with a message naming the attribute at fault (or mentioning daily).
