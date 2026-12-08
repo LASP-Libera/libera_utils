@@ -488,7 +488,8 @@ def nise_file_factory(tmp_path: Path) -> Callable[..., Path]:
     struct_metadata : bool, optional
         Whether to write ``StructMetadata.0`` at all.
     north_age, south_age : np.ndarray, optional
-        Keyword-only. uint8 Age days per hemisphere, the Extent arrays' shape; ``None`` writes zeros.
+        Keyword-only. uint8 Age days per hemisphere, the Extent arrays' shape; ``None`` writes ones, the smallest Age a
+        distributed granule gives any surface class.
     day : str or None, optional
         Keyword-only. The UTC day the granule covers, written as the ``RANGEDATETIME`` group of
         ``coremetadata.0`` (00:00 to the next day's 00:00, as the real product writes it); ``None``
@@ -536,7 +537,7 @@ def nise_file_factory(tmp_path: Path) -> Callable[..., Path]:
         try:
             ages = (north_age, south_age)
             for label, extent, age in zip(NISE_HEMISPHERE_LABELS, (north, south), ages, strict=True):
-                for name, values in (("Extent", extent), ("Age", np.zeros_like(extent) if age is None else age)):
+                for name, values in (("Extent", extent), ("Age", np.ones_like(extent) if age is None else age)):
                     values = np.asarray(values, dtype=np.uint8)
                     sds = hdf.create(name, sd.SDC.UINT8, values.shape)
                     # HDF4 shares a dimension name across SDS, so a field of another shape gets its own names; they

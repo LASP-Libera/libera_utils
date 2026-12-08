@@ -325,12 +325,14 @@ def fmatch_real_data_path(test_data_path):
     return test_data_path / "footprint_matching"
 
 
-def add_zero_nise_age(path: Path) -> Path:
-    """Write an all-zero ``Age`` SDS beside each hemisphere's ``Extent`` SDS of a NISE granule, in place.
+def add_one_day_nise_age(path: Path) -> Path:
+    """Write an ``Age`` SDS of 1 beside each hemisphere's ``Extent`` SDS of a NISE granule, in place.
 
-    The checked-in NISE_A2 subset dropped the ``Age`` fields, which the reader needs to date each pixel; zero days
-    dates every pixel on the file's own date. Each ``Age`` takes its ``Extent``'s shape and dimension names, so the
-    reader finds it by hemisphere as in a distributed granule.
+    The checked-in NISE_A2 subset dropped the ``Age`` fields, which the reader needs to date each pixel; one day dates
+    every pixel a day before the file's date, the newest data a NISE file holds (NSIDC, NISE_A2 user guide, Table 1,
+    "age (in days) before the date of the data file"; no surface class of a distributed granule has an ``Age`` of 0).
+    Each ``Age`` takes its ``Extent``'s shape and dimension names, so the reader finds it by hemisphere as in a
+    distributed granule.
 
     Parameters
     ----------
@@ -358,7 +360,7 @@ def add_zero_nise_age(path: Path) -> Path:
             age = hdf.create("Age", sd.SDC.UINT8, shape)
             for axis, dim_name in enumerate(dim_names):
                 age.dim(axis).setname(dim_name)
-            age[:] = np.zeros(shape, dtype=np.uint8)
+            age[:] = np.ones(shape, dtype=np.uint8)
             age.endaccess()
     finally:
         hdf.end()
@@ -371,7 +373,7 @@ def fmatch_real_ancillary_granules(fmatch_real_data_path, tmp_path_factory) -> d
 
     Every granule covers 2026-06-11, the day of the synthetic L1B input, except CLDPIX (2020-04-10) and IGBP's annual
     map (2025). ``README.md`` in ``fmatch_real_data_path`` says what each was cut from. The NISE granule is a session
-    copy with an all-zero ``Age`` SDS added (see :func:`add_zero_nise_age`), since the subset dropped it.
+    copy with an ``Age`` SDS of 1 added (see :func:`add_one_day_nise_age`), since the subset dropped it.
     """
     names = {
         "CLDPIX": "CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2020041015_subset.nc",
@@ -385,7 +387,7 @@ def fmatch_real_ancillary_granules(fmatch_real_data_path, tmp_path_factory) -> d
     granules = {reader_key: fmatch_real_data_path / name for reader_key, name in names.items()}
     nise_copy = tmp_path_factory.mktemp("nise-with-age") / names["NISE"]
     shutil.copy(granules["NISE"], nise_copy)
-    granules["NISE"] = add_zero_nise_age(nise_copy)
+    granules["NISE"] = add_one_day_nise_age(nise_copy)
     return granules
 
 

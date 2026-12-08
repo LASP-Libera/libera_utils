@@ -414,7 +414,7 @@ class TestNISEObservationTime:
     def granule(self, nise_granule_factory):
         """Factory writing one 4 x 4 Northern granule for ``day`` with every pixel at ``code`` and ``age``."""
 
-        def _write(day, code, age=0):
+        def _write(day, code, age=1):
             return nise_granule_factory(
                 north=_filled(code),
                 north_age=_filled(age),
@@ -460,10 +460,11 @@ class TestNISEObservationTime:
         A footprint near midnight can be hours from the next day's pass over its location and most of a day from its
         own day's; serving its own day's would pair it with the farther observation.
 
-        Stages D-1, D and D+1 granules with 10, 20 and 30 % sea ice, queries the pixel 20 minutes before one of its
-        crossings, and asserts only that crossing's day's concentration is served.
+        Stages the files dated D, D+1 and D+2 with 10, 20 and 30 % sea ice, whose Age-1 pixels were observed on D-1, D
+        and D+1, queries the pixel 20 minutes before one of its crossings, and asserts only that crossing's day's
+        concentration is served.
         """
-        paths = [granule(d, code=c) for d, c in (("2026-01-01", 10), ("2026-01-02", 20), ("2026-01-03", 30))]
+        paths = [granule(d, code=c) for d, c in (("2026-01-02", 10), ("2026-01-03", 20), ("2026-01-04", 30))]
         time = _crossing(day, pixel_lon, hours) - np.timedelta64(20, "m")
         samples = NISEReader(paths).samples_in(pixel_box, time)
         np.testing.assert_allclose(samples.values[_layer_index("Sea_Ice_Concentration")], [expected], atol=1e-6)
@@ -471,13 +472,13 @@ class TestNISEObservationTime:
     def test_a_box_with_mixed_ages_keeps_every_pixel(self, nise_granule_factory, monkeypatch):
         """Pixels last observed on different days are all served, each at its own nearest time.
 
-        A footprint keeps every location's latest observation however old: dropping a neighbour observed on another day
-        would lower the footprint's coverage though NISE has a value there.
+        A footprint keeps every location's latest observation within ``MAX_TIME_OFFSET``: dropping a neighbour observed
+        on another day would lower the footprint's coverage though NISE has a value there.
 
-        Writes one granule whose pixels alternate Age 0 and Age 5, queries the whole grid, and asserts all 16 pixels are
+        Writes one granule whose pixels alternate Age 1 and Age 5, queries the whole grid, and asserts all 16 pixels are
         served once each.
         """
-        ages = np.tile(np.array([0, 5], dtype=np.uint8), (_TEST_ROWS, _TEST_COLS // 2))
+        ages = np.tile(np.array([1, 5], dtype=np.uint8), (_TEST_ROWS, _TEST_COLS // 2))
         reader = NISEReader([nise_granule_factory(north=_filled(50), north_age=ages)])
         samples = reader.samples_in(_whole_grid_box(reader), _T)
         assert samples.n_samples == _TEST_ROWS * _TEST_COLS
@@ -485,26 +486,26 @@ class TestNISEObservationTime:
     def test_an_observation_repeated_in_two_files_is_served_once(self, granule):
         """A pixel carried from one file to the next with the same observation is served once, not once per file.
 
-        An aged pixel is the same observation in every later file (Age 0 on D-1, Age 1 on D); the footprint mean weights
+        An aged pixel is the same observation in every later file (Age 1 on D, Age 2 on D+1); the footprint mean weights
         each sample, so serving both copies would give that pixel double weight against a pixel seen in one file.
 
-        Stages D-1 with Age 0 and D with Age 1, both at 40 % sea ice, queries the whole grid and asserts 16 samples.
+        Stages D with Age 1 and D+1 with Age 2, both at 40 % sea ice, queries the whole grid and asserts 16 samples.
         """
-        paths = [granule("2026-01-01", code=40, age=0), granule("2026-01-02", code=40, age=1)]
+        paths = [granule("2026-01-02", code=40, age=1), granule("2026-01-03", code=40, age=2)]
         reader = NISEReader(paths)
         samples = reader.samples_in(_whole_grid_box(reader), np.datetime64("2026-01-01T12:00", "ns"))
         assert samples.n_samples == _TEST_ROWS * _TEST_COLS
 
     def test_a_pixel_with_no_surface_class_does_not_displace_another_days(self, granule, pixel_lon, pixel_box):
-        """A no-class pixel (here 253, suspect ice) in D+1's file does not displace D's valid concentration.
+        """A no-class pixel (here 253, suspect ice) observed on D+1 does not displace D's valid concentration.
 
         A pixel that belongs to no surface class is not an observation of the surface: kept, it could be the sample
         nearest a footprint near midnight and leave the footprint with no value though D has one.
 
-        Stages D at 30 % sea ice and D+1 at code 253, queries 20 minutes before D+1's descending crossing, and asserts
-        D's 0.30 is served.
+        Stages the file dated D+1 at 30 % sea ice, whose Age-1 pixels were observed on D, and the file dated D+2 at code
+        253, queries 20 minutes before D+1's descending crossing, and asserts D's 0.30 is served.
         """
-        paths = [granule("2026-01-02", code=30), granule("2026-01-03", code=253)]
+        paths = [granule("2026-01-03", code=30), granule("2026-01-04", code=253)]
         time = _crossing("2026-01-03", pixel_lon, 1.5) - np.timedelta64(20, "m")
         samples = NISEReader(paths).samples_in(pixel_box, time)
         np.testing.assert_allclose(samples.values[_layer_index("Sea_Ice_Concentration")], [0.30], atol=1e-6)
@@ -527,7 +528,7 @@ class TestNISEObservationTime:
         """
         path = granule("2026-01-03", code=0)
         times = self._pixel_times(NISEReader([path])._load_granule(path), pixel_lat, pixel_lon)
-        np.testing.assert_array_equal(times, [_crossing("2026-01-03", pixel_lon, 1.5)])
+        np.testing.assert_array_equal(times, [_crossing("2026-01-02", pixel_lon, 1.5)])
 
     def test_a_granule_without_age_raises(self, fmatch_real_data_path):
         """A granule with no ``Age`` SDS cannot be dated, so loading it raises ``KeyError`` naming the field.
@@ -544,7 +545,7 @@ class TestNISEReaderRealSubset:
     """A real NISE_A2 (AMSR-2) granule for 2026-06-11, with both full hemisphere grids.
 
     The reader fixes the 721 x 721 EASE-Grid geometry, so the grids are not cut; the
-    ``Age`` fields were dropped, and the session copy read here has all-zero ones added
+    ``Age`` fields were dropped, and the session copy read here has an ``Age`` of 1 added
     (``fmatch_real_ancillary_granules``). Northern ``Extent`` stays the first SDS and
     Southern the second, so the selection by dimension label runs as on the distributed
     file. Pinned values are the source granule's own.
