@@ -54,8 +54,8 @@ the orchestrator scores as zero coverage and flags.
 Granule date window
 -------------------
 Every reader but IGBP (an annual map) reports the time span a granule covers, read from the granule's own
-metadata (:meth:`AncillaryReader.granule_span`), and declares how far outside a Libera
-input's footprint time range that span may lie (``GRANULE_DATE_WINDOW``). The FMATCH
+metadata (:meth:`AncillaryReader.granule_span`), and declares how far outside the UTC days
+of a Libera input's footprint times that span may lie (``GRANULE_DATE_WINDOW``). The FMATCH
 runner rejects a staged granule outside that window before aggregating, so a granule
 from the wrong day is reported rather than applied. A reader whose granules hold data from
 before their own dates moves the window later by ``GRANULE_DATE_SHIFT`` (NISE: one day). The
@@ -97,9 +97,9 @@ POINT_INDEX_BIN_DEG: float = 1.0
 _KM_PER_DEG: float = 111.0
 _N_LAT_BINS: int = int(round(180.0 / POINT_INDEX_BIN_DEG))
 _N_LON_BINS: int = int(round(360.0 / POINT_INDEX_BIN_DEG))
-# How far either side of a Libera input's footprint time range an ancillary granule's span may lie, unless a reader
-# sets its own ``AncillaryReader.GRANULE_DATE_WINDOW``. One day either side accepts a granule from the input's
-# previous or next day and rejects one dated farther away.
+# How far either side of the UTC days of a Libera input's footprint times an ancillary granule's span may lie, unless a
+# reader sets its own ``AncillaryReader.GRANULE_DATE_WINDOW``. One day either side accepts every granule of the input's
+# previous or next day, whatever part of its day the input covers, and rejects one dated farther away.
 DEFAULT_GRANULE_DATE_WINDOW: np.timedelta64 = np.timedelta64(1, "D")
 
 
@@ -322,11 +322,13 @@ class AncillaryReader(abc.ABC):
         dimension (e.g. ERA5's pressure levels). A stack whose members all have
         standard-deviation companions gains a companion stack (see ``product_stacks``).
     GRANULE_DATE_WINDOW : np.timedelta64 or None
-        How far outside a Libera input's footprint time range a staged granule's span
-        (:meth:`granule_span`) may lie before the FMATCH runner rejects the granule.
-        Defaults to ``DEFAULT_GRANULE_DATE_WINDOW`` (1 day either side). ``None`` exempts the
-        reader from the check, for a source applied to dates outside its own span (IGBP's
-        annual land-cover map); a reader with a window must implement :meth:`granule_span`.
+        How far outside the UTC days of a Libera input's footprint times a staged granule's
+        span (:meth:`granule_span`) may lie before the FMATCH runner rejects the granule.
+        Defaults to ``DEFAULT_GRANULE_DATE_WINDOW`` (1 day); a reader that reads the one
+        granule of the input's day sets 0 days, so only that day's granule is accepted.
+        ``None`` exempts the reader from the check, for a source applied to dates outside its
+        own span (IGBP's annual land-cover map); a reader with a window must implement
+        :meth:`granule_span`.
     GRANULE_DATE_SHIFT : np.timedelta64
         How far after the data it holds a granule's span lies; the FMATCH runner moves the
         reader's ``GRANULE_DATE_WINDOW`` later by this much. 0 days by default; NISE, whose

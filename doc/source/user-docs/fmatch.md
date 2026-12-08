@@ -170,11 +170,12 @@ nearer:
 
 Before a product is written, the runner checks each granule's date against the Libera input's footprint times: a
 granule whose own time span, read from its metadata (`AncillaryReader.granule_span`), does not overlap the footprint
-times widened by its reader's `GRANULE_DATE_WINDOW` raises `FmatchInputError`, naming the granule, its reader and
-the range it had to overlap. Every reader except IGBP has a window of one day either side, so the granules of the
-input's previous and next day are accepted and one two days away is rejected. NISE's window is moved a day later
-(`GRANULE_DATE_SHIFT`), so its files dated D, D+1 and D+2 are accepted and the file dated D-1 is rejected. IGBP has
-none, since MCD12Q1 is an annual map whose newest year is applied to later dates.
+times' UTC days widened by its reader's `GRANULE_DATE_WINDOW` raises `FmatchInputError`, naming the granule, its
+reader and the range it had to overlap. Every reader except IGBP has a window of one day either side, so every granule
+of the input's previous and next day is accepted, whatever part of its day the input covers, and one two days away is
+rejected. An input whose footprints cross midnight touches two days, and the window extends one day beyond each.
+NISE's window is moved a day later (`GRANULE_DATE_SHIFT`), so its files dated D, D+1 and D+2 are accepted and the file
+dated D-1 is rejected. IGBP has none, since MCD12Q1 is an annual map whose newest year is applied to later dates.
 
 ### Version archives
 

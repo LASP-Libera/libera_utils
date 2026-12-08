@@ -1,11 +1,16 @@
 """Plugin module for mocking S3 buckets"""
 
 import os
+import shutil
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
+import netCDF4
+import numpy as np
+import pyhdf.SD as sd
 import pytest
+import xarray as xr
 from cloudpathlib import S3Path
 
 from libera_utils.constants import DataProductIdentifier, ManifestType, ProcessingStepIdentifier
@@ -14,7 +19,7 @@ from libera_utils.footprint_matching.footprint_match_algorithm import (
 )
 from libera_utils.footprint_matching.readers.registry import ReaderRegistry
 from libera_utils.footprint_matching.types import OperationalMode
-from libera_utils.io.filenaming import LiberaDataProductFilename
+from libera_utils.io.filenaming import AbstractValidFilename, LiberaDataProductFilename
 from libera_utils.io.manifest import PROCESSING_STEP_ID_CONFIGURATION_KEY, Manifest
 from libera_utils.io.smart_open import smart_copy_file
 from tests.plugins.footprint_matching_fixtures import L1B_DAY
@@ -167,5 +172,199 @@ def fmatch_input_manifest(stage_fmatch_ancillary_granules):
         manifest.add_files(*(smart_copy_file(path, input_dir / path.name) for path in input_products))
         manifest.add_files(*granules.values())
         return manifest.write(input_dir)
+
+    return _write
+
+
+# The external input products each FMATCH processing step declares in libera_cdk's processing_system_dag.json, the
+# DAG its FMATCH Manifest Creator selects a step's inputs from. A copy for the tests: libera_utils cannot read the DAG.
+# FMATCH-CAM and FMATCH-CAM-CAMTIME read only MODIS-IGBP; the DAG lists the others for them as well, and no FMATCH
+# reader reads VIIRS-NOAA20-BRDF or VIIRS-NOAA20-CLOUD-PROPERTIES.
+_FMATCH_CAM_EXTERNAL_INPUTS = (
+    DataProductIdentifier.anc_nsidc_ice_snow,
+    DataProductIdentifier.anc_modis_igbp,
+    DataProductIdentifier.anc_era5_single_level,
+    DataProductIdentifier.anc_viirs_noaa20_brdf,
+    DataProductIdentifier.anc_viirs_noaa20_cloud_properties,
+)
+FMATCH_DAG_EXTERNAL_INPUTS: dict[ProcessingStepIdentifier, tuple[DataProductIdentifier, ...]] = {
+    ProcessingStepIdentifier.aux_fmatch_cam: _FMATCH_CAM_EXTERNAL_INPUTS,
+    ProcessingStepIdentifier.aux_fmatch_cam_camtime: _FMATCH_CAM_EXTERNAL_INPUTS,
+    ProcessingStepIdentifier.aux_fmatch_imager: (
+        *_FMATCH_CAM_EXTERNAL_INPUTS,
+        DataProductIdentifier.anc_era5_pressure_level,
+        DataProductIdentifier.anc_viirs_noaa20_aod,
+        DataProductIdentifier.anc_ceres_noaa20_ssf,
+        DataProductIdentifier.anc_ceres_noaa20_cldpix,
+    ),
+}
+
+
+def aod_on_day(source: Path, directory: Path, day: np.datetime64) -> Path:
+    """Copy the real AERDB_D3 granule as the granule of ``day``: its name and ``time_coverage_*`` name that day."""
+    day = np.datetime64(day, "D")
+    day_of_year = (day - day.astype("datetime64[Y]")).astype(int) + 1
+    copy = directory / f"AERDB_D3_VIIRS_NOAA20.A{day.astype(object).year}{day_of_year:03d}.021.2026166001045.nc"
+    shutil.copy(source, copy)
+    with netCDF4.Dataset(copy, "a") as dataset:
+        dataset.time_coverage_start = f"{day}T00:00:00.000000"
+        dataset.time_coverage_end = f"{day}T23:59:59.000000"
+    return copy
+
+
+def nise_on_day(source: Path, directory: Path, day: np.datetime64) -> Path:
+    """Copy the real NISE granule (2026-06-11 to 2026-06-12) as the granule of ``day``, in name and ``coremetadata.0``."""
+    day = np.datetime64(day, "D")
+    copy = directory / f"NISE_AMSR2_{str(day).replace('-', '')}.HDFEOS"
+    shutil.copy(source, copy)
+    hdf = sd.SD(str(copy), sd.SDC.WRITE)
+    try:
+        core = hdf.attributes()["coremetadata.0"]
+        core = core.replace("2026-06-12", "@NEXT@").replace("2026-06-11", str(day))
+        core = core.replace("@NEXT@", str(day + np.timedelta64(1, "D")))
+        hdf.attr("coremetadata.0").set(sd.SDC.CHAR8, core)
+    finally:
+        hdf.end()
+    return copy
+
+
+def _ceres_ssf_on_day(source: Path, directory: Path, day: np.datetime64) -> Path:
+    """Copy the real CERES SSF granule (2026-06-11 00 h) as the 00 h granule of ``day``.
+
+    Both the ``time_coverage_*`` attributes, which date the granule, and every footprint's
+    ``Time_and_Position/time``, in days since 1970-01-01, move by whole days, so the samples keep their time of day.
+    """
+    day = np.datetime64(day, "D")
+    shift_days = int((day - L1B_DAY).astype(int))
+    copy = directory / f"CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.{str(day).replace('-', '')}00.nc"
+    shutil.copy(source, copy)
+    with netCDF4.Dataset(copy, "a") as dataset:
+        for name in ("time_coverage_start", "time_coverage_end"):
+            _, time_of_day = dataset.getncattr(name).split("T", 1)
+            dataset.setncattr(name, f"{day}T{time_of_day}")
+        time = dataset["Time_and_Position/time"]
+        time[:] = time[:] + shift_days
+    return copy
+
+
+def _era5_on_day(source: Path, directory: Path, day: np.datetime64, *, stream: str) -> Path:
+    """Copy the real one-step ERA5 granule as a granule of ``day`` with its 00:00 and 23:00 steps.
+
+    The source's one plane is written at both steps, encoded as the CDS encodes ``valid_time``, and the file is named
+    in the SDC's ERA5 form for the ``stream`` (``ERA5`` or ``ERA5T``). The two steps give the granule a span within its
+    day, as a full day's file has.
+    """
+    day = np.datetime64(day, "D")
+    steps = np.array([day, day + np.timedelta64(23, "h")], dtype="datetime64[ns]")
+    with xr.open_dataset(source) as dataset:
+        level = "PRESSURE-LEVEL" if "pressure_level" in dataset.dims else "SINGLE-LEVEL"
+        encoding = dataset["valid_time"].encoding
+        two_steps = xr.concat([dataset.isel(valid_time=[0])] * 2, dim="valid_time", data_vars="minimal").assign_coords(
+            valid_time=steps
+        )
+        compact = str(day).replace("-", "")
+        copy = directory / f"ECMWF_ERA5-{level}_{stream}_{compact}T000000_{compact}T230000_R20260812T161100000000.nc"
+        two_steps.to_netcdf(
+            copy,
+            encoding={"valid_time": {"units": encoding["units"], "calendar": encoding["calendar"], "dtype": "int64"}},
+        )
+    return copy
+
+
+@pytest.fixture
+def fmatch_day_window_manifest(tmp_path_factory, fmatch_real_ancillary_granules, cldpix_on_day_file_factory):
+    """Factory writing an FMATCH input manifest as libera_cdk's FMATCH Manifest Creator writes it for ``L1B_DAY``.
+
+    The returned function takes the processing step, the step's Libera input files and, keyword-only, the archive root
+    (local or S3). It archives each file at its ``generate_prefixed_path`` under the root, as the SDC archives it, and
+    lists them all:
+
+    - the Libera inputs;
+    - each daily and hourly external product the step declares in ``FMATCH_DAG_EXTERNAL_INPUTS``, for the day before
+      ``L1B_DAY``, the day and the day after: the real granules of VIIRS AOD, NISE, CERES SSF (00 h), CLDPIX (15 h)
+      and ERA5 moved onto each day, ERA5 as stream ERA5 the day before and ERA5T the day and the day after, and an
+      empty file for VIIRS BRDF and cloud properties, which no reader opens;
+    - the MODIS-IGBP version archive, once.
+
+    A product in the keyword-only ``omit`` is left out, as for a manifest missing it. The manifest names the step in
+    its configuration and has the desired time range of ``L1B_DAY``, and is written under the root. It returns the
+    manifest's path and the archived names listed for each external product.
+    """
+
+    def _write(
+        processing_step_id: ProcessingStepIdentifier,
+        *libera_inputs: Path,
+        archive_root: Path | S3Path,
+        omit: tuple[DataProductIdentifier, ...] = (),
+    ) -> tuple[Path | S3Path, dict[DataProductIdentifier, list[str]]]:
+        build_dir = tmp_path_factory.mktemp("day_window_granules")
+        real = fmatch_real_ancillary_granules
+        days = [L1B_DAY + np.timedelta64(offset, "D") for offset in (-1, 0, 1)]
+        built: dict[DataProductIdentifier, list[Path]] = {}
+        for product_id in FMATCH_DAG_EXTERNAL_INPUTS[processing_step_id]:
+            if product_id in omit:
+                continue
+            if product_id is DataProductIdentifier.anc_modis_igbp:
+                archive = build_dir / FMATCH_STAGED_GRANULE_NAMES[product_id]
+                with zipfile.ZipFile(archive, "w") as zipped:
+                    zipped.writestr(FMATCH_STAGED_IGBP_TILE_NAME, real["IGBP"].read_bytes())
+                built[product_id] = [archive]
+                continue
+            files = []
+            for day in days:
+                year_day = f"A{day.astype(object).year}{(day - day.astype('datetime64[Y]')).astype(int) + 1:03d}"
+                if product_id is DataProductIdentifier.anc_viirs_noaa20_aod:
+                    files.append(aod_on_day(real["VIIRS_AOD"], build_dir, day))
+                elif product_id is DataProductIdentifier.anc_nsidc_ice_snow:
+                    files.append(nise_on_day(real["NISE"], build_dir, day))
+                elif product_id is DataProductIdentifier.anc_ceres_noaa20_ssf:
+                    files.append(_ceres_ssf_on_day(real["CERES_SSF"], build_dir, day))
+                elif product_id is DataProductIdentifier.anc_ceres_noaa20_cldpix:
+                    compact = str(day).replace("-", "")
+                    destination = build_dir / f"CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.{compact}15.nc"
+                    files.append(cldpix_on_day_file_factory(real["CLDPIX"], destination, day))
+                elif product_id in (
+                    DataProductIdentifier.anc_era5_single_level,
+                    DataProductIdentifier.anc_era5_pressure_level,
+                ):
+                    source = real[
+                        "ERA5_Surface" if product_id is DataProductIdentifier.anc_era5_single_level else "ERA5_Pressure"
+                    ]
+                    files.append(_era5_on_day(source, build_dir, day, stream="ERA5" if day < L1B_DAY else "ERA5T"))
+                elif product_id in (
+                    DataProductIdentifier.anc_viirs_noaa20_brdf,
+                    DataProductIdentifier.anc_viirs_noaa20_cloud_properties,
+                ):
+                    empty = build_dir / (
+                        f"VJ143C1.{year_day}.002.2026161161054.h5"
+                        if product_id is DataProductIdentifier.anc_viirs_noaa20_brdf
+                        else f"CLDPROP_D3_VIIRS_NOAA20.{year_day}.011.2026151000710.nc"
+                    )
+                    empty.touch()
+                    files.append(empty)
+                else:
+                    raise ValueError(f"No day-window granule is built for {product_id}")
+            built[product_id] = files
+
+        def _archive(path: Path) -> Path | S3Path:
+            destination = AbstractValidFilename.from_file_path(path).generate_prefixed_path(archive_root)
+            if isinstance(destination, Path):
+                destination.parent.mkdir(parents=True, exist_ok=True)
+            return smart_copy_file(path, destination)
+
+        manifest = Manifest(
+            manifest_type=ManifestType.INPUT,
+            configuration={PROCESSING_STEP_ID_CONFIGURATION_KEY: str(processing_step_id)},
+        )
+        day = L1B_DAY.astype(datetime)
+        manifest.add_desired_time_range(
+            datetime(day.year, day.month, day.day, tzinfo=UTC),
+            datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=UTC),
+        )
+        manifest.add_files(*(_archive(path) for path in libera_inputs))
+        for files in built.values():
+            manifest.add_files(*(_archive(path) for path in files))
+        listed = {product_id: [path.name for path in files] for product_id, files in built.items()}
+        return manifest.write(archive_root), listed
 
     return _write
