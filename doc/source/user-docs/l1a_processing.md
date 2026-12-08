@@ -239,6 +239,49 @@ if completeness.is_complete:
 All datetimes in this API are timezone-aware UTC. The day window is `[D − B, D + 1 + B]`, where
 `B` is `DAY_BUFFER` (10 minutes); `day_bounds(day)` returns its ends and the day's.
 
+## The L1A algorithm (`l1a`)
+
+`libera_utils.l1a.l1a_algorithm.run_algorithm` runs the parse, trim, check and measure of the daily
+assembly above for one APID and one day from an input manifest, as the algorithm of the SDC's L1A
+processing steps. It applies no completeness check: whatever writes the manifest decides whether
+the day's L0 is complete, and the run writes the product from the files the manifest lists. There
+is one processing step per APID, `ProcessingStepIdentifier.l1a_*`
+(`l1a_algorithm.L1A_PROCESSING_STEPS`): SC-POS, RAD-SAMPLE, WFOV-SCI, AXIS-SAMPLE, NOM-HK,
+PEV-SW-STAT, PEC-SW-STAT, RAD-FULL, CAL-FULL and CAL-SAMPLE. All ten run from one image, the
+`libera-utils-l1a` Docker target (`libera-utils l1a <manifest>`), with one ECR repository
+(`L1A_SHARED_ECR_NAME`, `l1a-docker-repo`) and one state machine (`L1A_SHARED_STATE_MACHINE`, whose
+Step Function is `l1a-processing-step-function`).
+
+The input manifest lists the APID's L0 files that reach the day or its buffers, all flight L0 PDS
+files or all ground-test captures. Its configuration carries:
+
+| Key                  | Value                                                                                                                                         |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `processing_step_id` | The `l1a-*` processing step, which names the APID. Required, or `--processing_step_id`.                                                       |
+| `start_time`         | The start of the applicable day, as `Manifest.add_desired_time_range` writes it (`MANIFEST_TIME_FORMAT`, `%Y-%m-%d:%H:%M:%S`, UTC). Required. |
+
+The algorithm:
+
+1. Parses, trims, checks and measures the day as in [Daily L1A assembly](#daily-l1a-assembly),
+   logging each data-time axis's coverage.
+2. Names the product from its science time: `CAMERA_TIME` for WFOV-SCI, the first sample group's
+   time for an APID with sample groups (`ADGPS_JPSS_TIME` for SC-POS), and the packet time
+   otherwise. A day whose product time has no value on `D` itself, only in its buffers or none at
+   all, raises before anything is written, since its product would be named for another day. So
+   does a day whose first and last product times have their midpoint on another day, such as a
+   day whose only data is in the minutes around one of its midnights: the filename's applicable
+   date would be that other day.
+3. Writes the product into `PROCESSING_PATH` and, on `l1a-nom-hk`, the day's
+   [ObsID-trimmed NOM-HK products](#obsid-trimmed-nom-hk-products).
+4. Writes the output manifest, listing every file written. When a calibration run is too long to
+   trim (`TrimmedRunTooLongError`), the output manifest lists the day's product and its other
+   TRIMMED products, then the error is raised.
+
+A manifest the algorithm cannot run (no processing step, one that is not an L1A processing step, a
+missing or malformed key, a file that is not an L0 file of the processing step's APID, ground-test
+captures mixed with flight files) raises `ValueError` naming what to fix, before any packet is
+parsed.
+
 ## Day completeness check
 
 `libera_utils.l1a.day_coverage.evaluate_day_coverage` scores L0 time spans against the buffered

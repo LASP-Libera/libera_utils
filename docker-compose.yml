@@ -34,6 +34,13 @@ services:
       context: .
       target: libera-utils-fmatch
 
+  l1a:
+    platform: linux/amd64
+    image: libera-utils-l1a:latest
+    build:
+      context: .
+      target: libera-utils-l1a
+
   # Tests against the default version of python in the Dockerfile
   tests:
     platform: linux/amd64
