@@ -148,9 +148,11 @@ ReaderRegistry.get_readers_for_mode(OperationalMode.CAM)
 ```
 
 A manifest lists each daily and hourly product's granules for the day before, the day and the day after the
-footprints' day, and each reader takes every one of them. For each footprint a reader serves the co-located
-observation nearest the footprint in time, whichever day's granule holds it, so a footprint near midnight takes the
-neighbouring day's observation when it is the nearer:
+footprints' day. NISE is listed for the day and the two days after instead: a NISE file holds data from before its
+date, its newest a day before, so the files dated D to D+2 reach the observations of D+1. Each reader takes every
+granule listed. For each footprint a reader serves the co-located observation nearest the footprint in time,
+whichever day's granule holds it, so a footprint near midnight takes the neighbouring day's observation when it is the
+nearer:
 
 - CERES SSF and CLDPIX carry a time per sample, and ERA5 one per hourly step; those times are used.
 - VIIRS AOD's daily grid records only its UTC day. Each cell is timed at NOAA-20's daytime overpass of its longitude,
@@ -168,8 +170,9 @@ Before a product is written, the runner checks each granule's date against the L
 granule whose own time span, read from its metadata (`AncillaryReader.granule_span`), does not overlap the footprint
 times widened by its reader's `GRANULE_DATE_WINDOW` raises `FmatchInputError`, naming the granule, its reader and
 the range it had to overlap. Every reader except IGBP has a window of one day either side, so the granules of the
-input's previous and next day are accepted and one two days away is rejected. IGBP has none, since MCD12Q1 is an
-annual map whose newest year is applied to later dates.
+input's previous and next day are accepted and one two days away is rejected. NISE's window is moved a day later
+(`GRANULE_DATE_SHIFT`), so its files dated D, D+1 and D+2 are accepted and the file dated D-1 is rejected. IGBP has
+none, since MCD12Q1 is an annual map whose newest year is applied to later dates.
 
 ### Version archives
 

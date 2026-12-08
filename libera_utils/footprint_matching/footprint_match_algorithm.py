@@ -888,11 +888,12 @@ def check_ancillary_granule_dates(source_file_paths: dict[str, list[Path]], foot
 
     Each reader reports the span a granule covers from the granule's own metadata
     (:meth:`~libera_utils.footprint_matching.readers.base.AncillaryReader.granule_span`) and declares a
-    ``GRANULE_DATE_WINDOW``. A granule is accepted when its span overlaps the open interval
-    ``(t_min - window, t_max + window)``, where ``t_min`` and ``t_max`` are the earliest and latest footprint time;
-    a granule that only touches an end of that interval is rejected, since a daily granule's span ends at the next
-    midnight. A reader whose window is ``None`` (IGBP's annual map) is not checked. The check does not choose which
-    granule a reader reads.
+    ``GRANULE_DATE_WINDOW`` and a ``GRANULE_DATE_SHIFT``. A granule is accepted when its span overlaps the open
+    interval ``(t_min - window + shift, t_max + window + shift)``, where ``t_min`` and ``t_max`` are the earliest and
+    latest footprint time; a granule that only touches an end of that interval is rejected, since a daily granule's
+    span ends at the next midnight. NISE's one-day shift accepts the files dated D, D+1 and D+2 for footprints on D.
+    A reader whose window is ``None`` (IGBP's annual map) is not checked. The check does not choose which granule a
+    reader reads.
 
     Parameters
     ----------
@@ -925,14 +926,20 @@ def check_ancillary_granule_dates(source_file_paths: dict[str, list[Path]], foot
         window = reader.GRANULE_DATE_WINDOW
         if window is None:
             continue
-        low, high = t_min - window, t_max + window
+        shift = reader.GRANULE_DATE_SHIFT
+        low, high = t_min - window + shift, t_max + window + shift
+        window_note = f"window {window.astype('timedelta64[h]')} either side"
+        if shift:
+            window_note += (
+                f", shifted {shift.astype('timedelta64[h]')} later: {reader_key} granules hold data from before their "
+                "own dates"
+            )
         for path in paths:
             start, end = (np.datetime64(t, "ns") for t in reader.granule_span(path))
             if end <= low or start >= high:
                 outside.append(
                     f"{reader_key}: {path.name} covers {_format_utc(start)} to {_format_utc(end)}, but "
-                    f"{reader_key} granules must overlap {_format_utc(low)} to {_format_utc(high)} (window "
-                    f"{window.astype('timedelta64[h]')} either side)"
+                    f"{reader_key} granules must overlap {_format_utc(low)} to {_format_utc(high)} ({window_note})"
                 )
     if outside:
         listing = "\n".join(f"  - {line}" for line in outside)

@@ -33,12 +33,12 @@ at 13:30 (JAXA, GCOM-W mission specification, ±15 minutes). Snow extent (snow-f
 and snow) is gridded from the morning, descending passes alone (NSIDC, NISE_A2 user
 guide, section 2.2), so those pixels are served at 01:30. Sea ice comes from a daily
 gridded product of both passes, and NISE does not record which one a sea ice, permanent
-ice or ocean pixel came from, so those are served twice, at both crossings. Every staged
-day is read, and each location in a footprint's
-box serves its own sample nearest the footprint in time
-(``TimeMatch.NEAREST_AT_LOCATION``), so every pixel keeps its latest observation up to
-``MAX_TIME_OFFSET`` (7 days) from the footprint, and a pixel repeated in several files
-with the same observation is served once.
+ice or ocean pixel came from, so those are served twice, at both crossings. A run for
+day D stages the files dated D, D+1 and D+2, whose newest data fall on D-1 to D+1; every
+staged day is read, and each location in a footprint's box serves its own sample nearest
+the footprint in time (``TimeMatch.NEAREST_AT_LOCATION``), so every pixel keeps its
+latest observation up to ``MAX_TIME_OFFSET`` (7 days) from the footprint, and a pixel
+repeated in several files with the same observation is served once.
 
 NISE Extent encoding
 --------------------
@@ -196,9 +196,10 @@ _SNOW_EXTENT_CODES: tuple[int, ...] = (_CODE_SNOW_FREE_LAND, 103, 104)
 # Age SDS encoding (NSIDC, NISE_A2 user guide, Table 1): days before the date of the data
 # file, 0..254, with 255 as fill.
 _AGE_FILL: int = 255
-# Permanent ice does not change from day to day, so a permanent ice pixel whose Age is fill is dated as the newest
-# data a file holds: a day before its date (the smallest Age a distributed granule gives any surface class).
-_PERMANENT_ICE_FILL_AGE_DAYS: int = 1
+# The newest data a NISE file holds is a day before its date: Age counts days before the file's date (NSIDC, NISE_A2
+# user guide, Table 1), and a distributed granule gives every surface class an Age of at least 1. Permanent ice whose
+# Age is fill is dated this many days before the file, and the granule date check shifts NISE's window by it.
+_NEWEST_DATA_AGE_DAYS: int = 1
 # NISE carries an observation forward for up to 254 days (NSIDC, NISE_A2 user guide, Table 1); one more than a week
 # old no longer describes the surface. As MAX_TIME_OFFSET it is also the granule window, so it must exceed two days.
 _STALEST_OBSERVATION_DAYS: int = 7
@@ -292,6 +293,9 @@ class NISEReader(PassReader):
         7 days: an observation farther than a week from the footprint time is not served.
         It exceeds the two days from the start of a footprint's day to the start of a
         granule dated two days later, so no staged granule leaves the granule window early.
+    GRANULE_DATE_SHIFT : np.timedelta64
+        1 day: a NISE file holds data from before its date, so for footprints on day D the
+        files dated D, D+1 and D+2 are accepted and the file dated D-1 is refused.
     PRELOAD_GRANULES : bool
         ``True``: the few daily granules of a run are loaded and reprojected once, before
         the process pool forks.
@@ -314,6 +318,7 @@ class NISEReader(PassReader):
     TIME_MATCH: TimeMatch = TimeMatch.NEAREST_AT_LOCATION
     PASS_WINDOW: np.timedelta64 | None = None
     MAX_TIME_OFFSET: np.timedelta64 | None = np.timedelta64(_STALEST_OBSERVATION_DAYS, "D")
+    GRANULE_DATE_SHIFT: np.timedelta64 = np.timedelta64(_NEWEST_DATA_AGE_DAYS, "D")
     PRELOAD_GRANULES: bool = True
     # One VariableSpec per Extent code group, in canonical ``_VARIABLE_ORDER``.
     # Both are continuous fractional layers (float32, weighted_mean): the PSF
@@ -460,7 +465,7 @@ class NISEReader(PassReader):
             # Also drop pixels that belong to no surface class (NaN in every layer) or whose Age is fill
             # (undetermined, so the day they were observed is unknown): kept, one could be the sample nearest a
             # footprint and displace another day's valid observation of the same location. Permanent ice whose Age is
-            # fill is kept (see _PERMANENT_ICE_FILL_AGE_DAYS).
+            # fill is kept and dated as the newest data the file holds: its class does not change from day to day.
             codes, ages_raw = raw.ravel(), age.ravel()
             fill_permanent_ice = (codes == _CODE_PERMANENT_ICE) & (ages_raw == _AGE_FILL)
             keep = (
@@ -468,7 +473,7 @@ class NISEReader(PassReader):
                 & ~np.isnan(values).all(axis=0)
                 & ((ages_raw != _AGE_FILL) | fill_permanent_ice)
             )
-            age_days = np.where(fill_permanent_ice, _PERMANENT_ICE_FILL_AGE_DAYS, ages_raw).astype("timedelta64[D]")
+            age_days = np.where(fill_permanent_ice, _NEWEST_DATA_AGE_DAYS, ages_raw).astype("timedelta64[D]")
             hemi_codes.append(codes[keep])
             hemi_lats.append(lats[keep])
             hemi_lons.append(lons[keep])

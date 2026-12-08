@@ -214,16 +214,16 @@ def _nise_on_day(source: Path, directory: Path, day: str) -> Path:
 def test_imager_run_accepts_the_neighbouring_days_of_every_daily_product(
     tmp_path, processing_area, fmatch_environment, l1b_radiometer_file_factory, fmatch_real_ancillary_granules
 ):
-    """An FMATCH-IMAGER manifest listing D-1, D and D+1 of VIIRS AOD and NISE runs and lists every granule as an input.
+    """An FMATCH-IMAGER manifest listing VIIRS AOD for D-1 to D+1 and NISE for D to D+2 runs and lists every granule.
 
-    Every daily and hourly product is listed for the day before and after the footprints' day, so a footprint near
-    midnight can take the neighbouring day's observation; a date check that rejected the neighbouring days would fail
-    the run. Which granule a reader selects is covered by ``TestVIIRSAODReaderNearestDay`` and
-    ``TestNISEObservationTime``.
+    Every daily and hourly product is listed for the day before and after the footprints' day, and NISE, whose file of
+    a date holds data from before that date, for the day and the two days after, so a footprint near midnight can take
+    the neighbouring day's observation; a date check that rejected those days would fail the run. Which granule a
+    reader selects is covered by ``TestVIIRSAODReaderNearestDay`` and ``TestNISEObservationTime``.
 
-    Lists day-shifted copies of the real AOD and NISE granules for 2026-06-10 and 2026-06-12 beside the staged
-    2026-06-11 granules, runs the entrypoint, and asserts the run completes, the product's ``InputGranules`` names all
-    six granules, and every coverage fraction is finite.
+    Lists day-shifted copies of the real AOD granule for 2026-06-10 and 2026-06-12 and of the real NISE granule for
+    2026-06-12 and 2026-06-13 beside the staged 2026-06-11 granules, runs the entrypoint, and asserts the run
+    completes, the product's ``InputGranules`` names all six granules, and every coverage fraction is finite.
     """
     _, dropbox = processing_area
     generated = tmp_path / "generated"
@@ -232,8 +232,8 @@ def test_imager_run_accepts_the_neighbouring_days_of_every_daily_product(
     neighbours = [
         _aod_on_day(fmatch_real_ancillary_granules["VIIRS_AOD"], generated, "2026-06-10", 161),
         _aod_on_day(fmatch_real_ancillary_granules["VIIRS_AOD"], generated, "2026-06-12", 163),
-        _nise_on_day(fmatch_real_ancillary_granules["NISE"], generated, "2026-06-10"),
         _nise_on_day(fmatch_real_ancillary_granules["NISE"], generated, "2026-06-12"),
+        _nise_on_day(fmatch_real_ancillary_granules["NISE"], generated, "2026-06-13"),
     ]
     manifest_path = fmatch_environment(ProcessingStepIdentifier.aux_fmatch_imager, l1b_file, *neighbours)
 

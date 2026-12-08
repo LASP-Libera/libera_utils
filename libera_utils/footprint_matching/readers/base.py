@@ -56,8 +56,9 @@ Every reader but IGBP (an annual map) reports the time span a granule covers, re
 metadata (:meth:`AncillaryReader.granule_span`), and declares how far outside a Libera
 input's footprint time range that span may lie (``GRANULE_DATE_WINDOW``). The FMATCH
 runner rejects a staged granule outside that window before aggregating, so a granule
-from the wrong day is reported rather than applied. The window does not choose which
-granule a reader reads.
+from the wrong day is reported rather than applied. A reader whose granules hold data from
+before their own dates moves the window later by ``GRANULE_DATE_SHIFT`` (NISE: one day). The
+window does not choose which granule a reader reads.
 
 Auto-registration via ``__init_subclass__``
 -------------------------------------------
@@ -322,11 +323,13 @@ class AncillaryReader(abc.ABC):
     GRANULE_DATE_WINDOW : np.timedelta64 or None
         How far outside a Libera input's footprint time range a staged granule's span
         (:meth:`granule_span`) may lie before the FMATCH runner rejects the granule.
-        Defaults to ``DEFAULT_GRANULE_DATE_WINDOW`` (1 day); a reader that reads the one
-        granule of the input's day sets 0 days, so only that day's granule is accepted.
-        ``None`` exempts the reader from the check, for a source applied to dates outside its
-        own span (IGBP's annual land-cover map); a reader with a window must implement
-        :meth:`granule_span`.
+        Defaults to ``DEFAULT_GRANULE_DATE_WINDOW`` (1 day either side). ``None`` exempts the
+        reader from the check, for a source applied to dates outside its own span (IGBP's
+        annual land-cover map); a reader with a window must implement :meth:`granule_span`.
+    GRANULE_DATE_SHIFT : np.timedelta64
+        How far after the data it holds a granule's span lies; the FMATCH runner moves the
+        reader's ``GRANULE_DATE_WINDOW`` later by this much. 0 days by default; NISE, whose
+        file of a date holds data from before that date, sets 1 day.
 
     Parameters
     ----------
@@ -357,6 +360,7 @@ class AncillaryReader(abc.ABC):
     ADDITIONAL_PRODUCT_VARIABLES: tuple[VariableSpec, ...] = ()
     PRODUCT_STACKS: tuple[ProductStack, ...] = ()
     GRANULE_DATE_WINDOW: np.timedelta64 | None = DEFAULT_GRANULE_DATE_WINDOW
+    GRANULE_DATE_SHIFT: np.timedelta64 = np.timedelta64(0, "D")
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         """Validate and register every concrete subclass in ReaderRegistry.

@@ -577,23 +577,41 @@ class TestNISEObservationTime:
         assert reader.samples_in(pixel_box, observed + week - np.timedelta64(1, "m")).n_samples == 1
         assert reader.samples_in(pixel_box, observed + week + np.timedelta64(1, "m")).n_samples == 0
 
-    @pytest.mark.parametrize(
-        "days",
-        [("2025-12-31", "2026-01-01", "2026-01-02"), ("2026-01-01", "2026-01-02", "2026-01-03")],
-        ids=["D-1..D+1", "D..D+2"],
-    )
     @pytest.mark.parametrize("time", ["2026-01-01T00:00:00", "2026-01-01T23:59:59"], ids=["start-of-D", "end-of-D"])
-    def test_every_staged_day_stays_in_the_granule_window(self, granule, days, time):
-        """Every file staged within two days of a footprint's day stays in the granule window for each footprint of it.
+    def test_every_staged_day_stays_in_the_granule_window(self, granule, time):
+        """The files dated D, D+1 and D+2 stay in the granule window for every footprint of day D.
 
         An aged pixel is timed before its file's span, so a file the window released early could hold the observation
-        nearest a footprint; the window must keep the files of either staging, D-1 to D+1 or D to D+2.
+        nearest a footprint.
 
-        Stages each set of three daily files and asserts ``granules_in_window`` returns all three at the start and the
-        end of day D.
+        Stages the three daily files and asserts ``granules_in_window`` returns all three at the start and the end of
+        day D.
         """
-        paths = [granule(day, code=50) for day in days]
+        paths = [granule(day, code=50) for day in ("2026-01-01", "2026-01-02", "2026-01-03")]
         assert NISEReader(paths).granules_in_window(np.datetime64(time, "ns")) == paths
+
+    def test_a_footprint_late_on_d_takes_the_next_days_observation_from_the_file_dated_d_plus_2(self, granule):
+        """A footprint at 23:30 UTC on D is served the observation of D+1, which only the file dated D+2 holds.
+
+        A NISE file holds data from before its date, so the next day's pass over a location near midnight reaches the
+        run only through the file dated two days after the footprints' day.
+
+        Uses the grid's row 0, column 1 pixel, whose D+1 descending crossing is under an hour after 23:30 on D. Stages
+        the files dated D, D+1 and D+2 at 10, 20 and 30 % sea ice with Age 1 (observed on D-1, D and D+1), checks that
+        the pixel's nearest crossing to 23:30 on D is on D+1, and asserts 0.30 is served.
+        """
+        lats_2d, lons_2d = NISEReader([UNREAD_GRANULE])._compute_latlon_grid(_TEST_HEMI_NORTH)
+        pixel_lat, pixel_lon = float(lats_2d[0, 1]), float(lons_2d[0, 1])
+        pixel_box = BoundingBox(pixel_lat - 0.01, pixel_lat + 0.01, pixel_lon - 0.01, pixel_lon + 0.01)
+        footprint = np.datetime64("2026-01-02T23:30", "ns")
+        crossings = {
+            day: [_crossing(day, pixel_lon, hours) for hours in (1.5, 13.5)] for day in ("2026-01-02", "2026-01-03")
+        }
+        nearest_day = min(crossings, key=lambda day: min(abs(t - footprint) for t in crossings[day]))
+        assert nearest_day == "2026-01-03", "the test pixel's D+1 crossing must be the nearer one at 23:30 on D"
+        paths = [granule(d, code=c) for d, c in (("2026-01-02", 10), ("2026-01-03", 20), ("2026-01-04", 30))]
+        samples = NISEReader(paths).samples_in(pixel_box, footprint)
+        np.testing.assert_allclose(samples.values[_layer_index("Sea_Ice_Concentration")], [0.30], atol=1e-6)
 
     def test_a_granule_without_age_raises(self, fmatch_real_data_path):
         """A granule with no ``Age`` SDS cannot be dated, so loading it raises ``KeyError`` naming the field.
