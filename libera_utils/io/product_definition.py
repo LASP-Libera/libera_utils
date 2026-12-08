@@ -61,6 +61,48 @@ def _set_date_created(attrs: dict[str, Any]) -> None:
         )
 
 
+def time_variable_range(dataset: Dataset, time_variable: str) -> tuple[datetime, datetime]:
+    """Return the minimum and maximum of a Dataset's datetime64 time variable as datetimes
+
+    These are the start and end times that ``LiberaDataProductDefinition.generate_data_product_filename`` names a
+    DAILY or EVENT product from. The variable need not be sorted.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The Dataset holding the time variable.
+    time_variable : str
+        Name of a datetime64 variable or coordinate of ``dataset``.
+
+    Returns
+    -------
+    tuple[datetime, datetime]
+        The variable's minimum and maximum, as timezone-naive datetimes on the variable's own time scale (UTC for a
+        Libera product), with anything finer than a microsecond discarded. Both are ``pandas.NaT`` when the variable
+        holds a NaT.
+
+    Raises
+    ------
+    KeyError
+        If ``dataset`` has no variable named ``time_variable``.
+    ValueError
+        If ``time_variable`` does not have a datetime64 dtype, or holds no value.
+    """
+    if "datetime64" not in str(dataset[time_variable].dtype):
+        raise ValueError(
+            f"time_variable {time_variable!r} has dtype {dataset[time_variable].dtype}, not datetime64. Pass the "
+            'name of a datetime64 variable, or convert this one with .astype("datetime64[ns]") before writing.'
+        )
+
+    # pandas warns when it drops the nanoseconds a Python datetime cannot hold
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=UserWarning, message=r"Discarding nonzero nanoseconds in conversion")
+        times = dataset[time_variable].values
+        utc_start = pd.Timestamp(times.min()).to_pydatetime()
+        utc_end = pd.Timestamp(times.max()).to_pydatetime()
+    return utc_start, utc_end
+
+
 class LiberaDimensionDefinition(BaseModel):
     """Pydantic model describing rules for a Libera dimension definition.
 
@@ -838,20 +880,7 @@ class LiberaDataProductDefinition(BaseModel):
                 "time_variable was given. Pass time_variable, the name of the datetime64 variable spanning the data."
             )
 
-        if "datetime64" not in str(dataset[time_variable].dtype):
-            raise ValueError(
-                f"time_variable {time_variable!r} has dtype {dataset[time_variable].dtype}, not datetime64. Pass the "
-                'name of a datetime64 variable, or convert this one with .astype("datetime64[ns]") before writing.'
-            )
-
-        # Convert numpy.datetime64 to Python datetime for filename generation
-        with warnings.catch_warnings():
-            warnings.filterwarnings(
-                "ignore", category=UserWarning, message=r"Discarding nonzero nanoseconds in conversion"
-            )
-            times = dataset[time_variable].values
-            utc_start = pd.Timestamp(times.min()).to_pydatetime()
-            utc_end = pd.Timestamp(times.max()).to_pydatetime()
+        utc_start, utc_end = time_variable_range(dataset, time_variable)
 
         return LiberaDataProductFilename.from_filename_parts(
             product_name=product_id,

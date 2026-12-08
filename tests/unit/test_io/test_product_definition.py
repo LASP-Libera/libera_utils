@@ -17,6 +17,7 @@ from libera_utils.io.product_definition import (
     LiberaDataProductDefinition,
     LiberaDimensionDefinition,
     LiberaVariableDefinition,
+    time_variable_range,
 )
 from tests.marks import strict_warnings
 
@@ -183,6 +184,25 @@ class TestLiberaDataProductDefinition:
         definition = LiberaDataProductDefinition.from_yaml(test_product_definition)
         with pytest.raises(ValueError, match=r"time_variable 'lat' has dtype \w+, not datetime64"):
             definition.generate_data_product_filename(test_dataset, time_variable="lat")
+
+
+@strict_warnings
+class TestTimeVariableRange:
+    """Tests for time_variable_range, the start and end times a product's filename is built from"""
+
+    def test_returns_the_extremes_as_naive_microsecond_datetimes_without_warning(self):
+        """An unsorted nanosecond axis gives its minimum and maximum, cut to microseconds, with no warning"""
+        times = np.array(
+            ["2028-02-15T12:00:00.000000999", "2028-02-14T23:55:00.123456789", "2028-02-16T00:05:00.999999999"],
+            dtype="datetime64[ns]",
+        )
+        dataset = xr.Dataset(coords={"packet_time": times})
+
+        first, last = time_variable_range(dataset, "packet_time")
+
+        assert (first, last) == (datetime(2028, 2, 14, 23, 55, 0, 123456), datetime(2028, 2, 16, 0, 5, 0, 999999))
+        assert first.tzinfo is None
+        assert last.tzinfo is None
 
 
 @strict_warnings

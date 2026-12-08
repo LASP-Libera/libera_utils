@@ -38,7 +38,7 @@ from libera_utils.io.filenaming import (
 )
 from libera_utils.io.manifest import MANIFEST_TIME_FORMAT, Manifest, resolve_processing_step_id
 from libera_utils.io.netcdf import write_libera_data_product
-from libera_utils.io.product_definition import ALGORITHM_VERSION_ATTRIBUTE
+from libera_utils.io.product_definition import ALGORITHM_VERSION_ATTRIBUTE, time_variable_range
 from libera_utils.l1a.day_coverage import measure_time_axis_coverage
 from libera_utils.l1a.day_window import check_data_times, day_bounds, trim_l1a_to_day_window
 from libera_utils.l1a.l1a_packet_configs import get_l1a_product_definition_path, get_packet_config
@@ -317,8 +317,7 @@ def _require_time_on_day(dataset: xr.Dataset, time_variable: str, product_id: Da
             f"APID {int(apid)} ({apid.name}) has no {time_variable} time on {day} ({found}), so no product is written. "
             "Check that the manifest lists the L0 files of this day."
         )
-    first = times.min().astype("datetime64[us]").item()
-    last = times.max().astype("datetime64[us]").item()
+    first, last = time_variable_range(dataset, time_variable)
     named_for = LiberaDataProductFilename.from_filename_parts(
         product_name=product_id,
         version=dataset.attrs[ALGORITHM_VERSION_ATTRIBUTE],
