@@ -131,7 +131,7 @@ _DECLARED = [
         25.0,  # the nominal NISE EASE-Grid cell
         TimeMatch.NEAREST_AT_LOCATION,
         None,
-        np.timedelta64(257, "D"),  # the largest Age (254 days) plus the three staged days
+        np.timedelta64(7, "D"),  # an observation more than a week from the footprint is not served
         (_mean("Sea_Ice_Concentration", _IMAGER_PAIR), _mean("Snow_Free_Land", _IMAGER_PAIR)),
         (),
     ),

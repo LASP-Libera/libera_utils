@@ -429,17 +429,19 @@ class TestNISEObservationTime:
         at_pixel = np.isclose(points.lats, pixel_lat) & np.isclose(points.lons, pixel_lon)
         return np.sort(points.times[at_pixel])
 
-    def test_a_pixel_is_dated_by_its_age_at_both_crossings(self, granule, pixel_lat, pixel_lon):
-        """A sea ice pixel with Age 2 in the granule of 2026-01-03 is timed on 2026-01-01, at its 13:30 and 01:30 crossings.
+    @pytest.mark.parametrize("code", [50, 101], ids=["sea-ice", "permanent-ice"])
+    def test_a_pixel_is_dated_by_its_age_at_both_crossings(self, granule, pixel_lat, pixel_lon, code):
+        """A pixel with Age 2 in the granule of 2026-01-03 is timed on 2026-01-01, at its 13:30 and 01:30 crossings.
 
         NISE carries a pixel's last observation forward, so the file's date is not when the pixel was seen; serving it
         at the file's date would pair a footprint with an observation days older than it looks. NISE does not say which
         AMSR2 pass saw the pixel, so both crossings of its longitude that day are candidates.
 
+        Runs a sea ice and a permanent ice pixel, so permanent ice keeps a valid Age (only a fill Age is replaced).
         Loads a granule of 2026-01-03 whose pixels have Age 2 and asserts the pixel's two times are its ascending and
         descending crossings on 2026-01-01.
         """
-        path = granule("2026-01-03", code=50, age=2)
+        path = granule("2026-01-03", code=code, age=2)
         times = self._pixel_times(NISEReader([path])._load_granule(path), pixel_lat, pixel_lon)
         expected = sorted([_crossing("2026-01-01", pixel_lon, 13.5), _crossing("2026-01-01", pixel_lon, 1.5)])
         np.testing.assert_array_equal(times, expected)
@@ -512,7 +514,7 @@ class TestNISEObservationTime:
 
     @pytest.mark.parametrize("code", [0, 50, 255], ids=["snow-free-land", "sea-ice", "ocean"])
     def test_a_pixel_with_age_fill_is_not_served(self, granule, pixel_lat, pixel_lon, code):
-        """A pixel whose Age is fill (255) is not loaded, whatever its class.
+        """A pixel whose Age is fill (255) is not loaded, of every class but permanent ice.
 
         NSIDC gives Age 255 as the fill value for off-Earth and undetermined data pixels, so its observation day is
         unknown; dated on the file's date it would be served as a new observation.
@@ -529,6 +531,69 @@ class TestNISEObservationTime:
         path = granule("2026-01-03", code=0)
         times = self._pixel_times(NISEReader([path])._load_granule(path), pixel_lat, pixel_lon)
         np.testing.assert_array_equal(times, [_crossing("2026-01-02", pixel_lon, 1.5)])
+
+    def test_permanent_ice_with_age_fill_is_dated_a_day_before_the_file(self, granule, pixel_lat, pixel_lon):
+        """A permanent ice pixel (101) whose Age is fill is served at both crossings a day before the file's date.
+
+        A distributed granule gives the permanent ice nearest the South Pole a fill Age; dropped, every footprint there
+        would score no NISE coverage though its surface class is known and does not change from day to day.
+
+        Loads a granule of 2026-01-03 of code 101 with Age 255 and asserts the pixel's times are its two crossings on
+        2026-01-02 and its value is 0.0 in both layers.
+        """
+        path = granule("2026-01-03", code=101, age=255)
+        points = NISEReader([path])._load_granule(path)
+        at_pixel = np.isclose(points.lats, pixel_lat) & np.isclose(points.lons, pixel_lon)
+        expected = sorted([_crossing("2026-01-02", pixel_lon, 13.5), _crossing("2026-01-02", pixel_lon, 1.5)])
+        np.testing.assert_array_equal(np.sort(points.times[at_pixel]), expected)
+        np.testing.assert_array_equal(points.values[:, at_pixel], 0.0)
+
+    def test_permanent_ice_with_age_fill_is_served_once_across_staged_days(self, granule, pixel_lon, pixel_box):
+        """Permanent ice with fill Age in every staged file is served at a location, not dropped.
+
+        Each file's copy is dated a day before its own date, so the copies are a day apart like observed pixels and the
+        nearest one is served.
+
+        Stages files dated 2026-01-02, 01-03 and 01-04 of code 101 with Age 255, queries at the pixel's 2026-01-02
+        ascending crossing, and asserts one sample of 0.0.
+        """
+        paths = [granule(d, code=101, age=255) for d in ("2026-01-02", "2026-01-03", "2026-01-04")]
+        samples = NISEReader(paths).samples_in(pixel_box, _crossing("2026-01-02", pixel_lon, 13.5))
+        assert samples.n_samples == 1
+        np.testing.assert_array_equal(samples.values, 0.0)
+
+    def test_a_pixel_older_than_a_week_is_not_served(self, granule, pixel_lon, pixel_box):
+        """A pixel observed more than 7 days from the footprint time is not served.
+
+        NISE carries an observation forward for up to 254 days; one more than a week old no longer describes the
+        surface under the footprint, so its location scores no coverage rather than a stale value.
+
+        Writes a snow-free land granule of 2026-01-10 with Age 8 (observed at the 2026-01-02 descending crossing) and
+        asserts the pixel is served 1 minute inside 7 days of that crossing and not 1 minute beyond.
+        """
+        reader = NISEReader([granule("2026-01-10", code=0, age=8)])
+        observed = _crossing("2026-01-02", pixel_lon, 1.5)
+        week = np.timedelta64(7, "D")
+        assert reader.samples_in(pixel_box, observed + week - np.timedelta64(1, "m")).n_samples == 1
+        assert reader.samples_in(pixel_box, observed + week + np.timedelta64(1, "m")).n_samples == 0
+
+    @pytest.mark.parametrize(
+        "days",
+        [("2025-12-31", "2026-01-01", "2026-01-02"), ("2026-01-01", "2026-01-02", "2026-01-03")],
+        ids=["D-1..D+1", "D..D+2"],
+    )
+    @pytest.mark.parametrize("time", ["2026-01-01T00:00:00", "2026-01-01T23:59:59"], ids=["start-of-D", "end-of-D"])
+    def test_every_staged_day_stays_in_the_granule_window(self, granule, days, time):
+        """Every file staged within two days of a footprint's day stays in the granule window for each footprint of it.
+
+        An aged pixel is timed before its file's span, so a file the window released early could hold the observation
+        nearest a footprint; the window must keep the files of either staging, D-1 to D+1 or D to D+2.
+
+        Stages each set of three daily files and asserts ``granules_in_window`` returns all three at the start and the
+        end of day D.
+        """
+        paths = [granule(day, code=50) for day in days]
+        assert NISEReader(paths).granules_in_window(np.datetime64(time, "ns")) == paths
 
     def test_a_granule_without_age_raises(self, fmatch_real_data_path):
         """A granule with no ``Age`` SDS cannot be dated, so loading it raises ``KeyError`` naming the field.

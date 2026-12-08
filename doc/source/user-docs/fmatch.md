@@ -159,8 +159,10 @@ neighbouring day's observation when it is the nearer:
 - NISE records each pixel's `Age`, the days since its input data were acquired. A pixel is dated on the file's date
   minus its `Age` and timed at the GCOM-W crossings of its longitude that day its value can come from: 01:30 local
   solar time for snow-free land and snow, which NISE grids from the morning passes, and both 01:30 and 13:30 for sea
-  ice, permanent ice and ocean. A pixel whose `Age` is fill is not loaded. At each location the one observation nearest the footprint is
-  served, however old, and an observation repeated in several files is served once.
+  ice, permanent ice and ocean. A pixel whose `Age` is fill is not loaded, except permanent ice, which a distributed
+  granule gives a fill `Age` nearest the South Pole: it does not change from day to day, so it is dated a day before
+  the file's date. At each location the one observation nearest the footprint is served, and nothing more than 7 days
+  from the footprint, and an observation repeated in several files is served once.
 
 Before a product is written, the runner checks each granule's date against the Libera input's footprint times: a
 granule whose own time span, read from its metadata (`AncillaryReader.granule_span`), does not overlap the footprint

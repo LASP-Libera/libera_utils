@@ -22,6 +22,10 @@ input data relative to the data file", "age (in days) before the date of the dat
 pixels" (NSIDC, NISE_A2 user guide, Table 1). A pixel was observed on the file's date
 minus its ``Age``. A pixel whose ``Age`` is fill, or that belongs to no surface class,
 is not loaded, so it never displaces another day's observation of the same location.
+The exception is permanent ice (101) whose ``Age`` is fill, as on the pixels nearest the
+South Pole in a distributed granule: permanent ice does not change from day to day, so
+such a pixel is dated a day before the file's date, the newest data a file holds, and is
+served like any other permanent ice pixel.
 
 A pixel is timed at GCOM-W's crossing of its longitude on that day: the descending
 crossing at 01:30 local solar time (UCAR MetEd, AMSR2 lesson) and the ascending crossing
@@ -32,8 +36,9 @@ gridded product of both passes, and NISE does not record which one a sea ice, pe
 ice or ocean pixel came from, so those are served twice, at both crossings. Every staged
 day is read, and each location in a footprint's
 box serves its own sample nearest the footprint in time
-(``TimeMatch.NEAREST_AT_LOCATION``), so every pixel keeps its latest observation however
-old, and a pixel repeated in several files with the same observation is served once.
+(``TimeMatch.NEAREST_AT_LOCATION``), so every pixel keeps its latest observation up to
+``MAX_TIME_OFFSET`` (7 days) from the footprint, and a pixel repeated in several files
+with the same observation is served once.
 
 NISE Extent encoding
 --------------------
@@ -76,7 +81,8 @@ Design notes
 ~~~~~~~~~~~~
 - Every other surface class -- permanent ice (101), snow on land (103–104) and ocean
   (255) -- is a valid sample of 0.0 in both layers, so it counts toward a footprint's
-  coverage and lowers both fractions. Code 255 is ocean, the single largest class in
+  coverage and lowers both fractions. That includes permanent ice whose ``Age`` is fill
+  (see "Observation time of a pixel"). Code 255 is ocean, the single largest class in
   each polar grid; ``Snow_Free_Land`` (code 0) does not include it.
 - Codes that belong to no surface class are missing (NaN) in *both* layers: 102
   and 105–251 ("not used"), plus the quality flags 252 (coastline mixed pixels) and
@@ -178,6 +184,7 @@ _HEMISPHERE_LABEL_SOUTH: str = "Southern Hemisphere"
 _CODE_SNOW_FREE_LAND: int = 0  # snow-free land (distinct from ocean, code 255)
 _SEA_ICE_CODE_MIN: int = 1  # 1 % sea ice concentration
 _SEA_ICE_CODE_MAX: int = 100  # 100 % sea ice concentration
+_CODE_PERMANENT_ICE: int = 101  # permanent ice (Greenland Ice Sheet, Antarctic ice shelves)
 _CODE_NOT_USED: int = 102  # not used; belongs to no class
 _NO_CLASS_CODE_MIN: int = 105  # 105-251 not used, 252 coastline mixed pixels, 253 suspect ice
 _NO_CLASS_CODE_MAX: int = 253
@@ -188,8 +195,13 @@ _SNOW_EXTENT_CODES: tuple[int, ...] = (_CODE_SNOW_FREE_LAND, 103, 104)
 
 # Age SDS encoding (NSIDC, NISE_A2 user guide, Table 1): days before the date of the data
 # file, 0..254, with 255 as fill.
-_AGE_MAX_DAYS: int = 254
 _AGE_FILL: int = 255
+# Permanent ice does not change from day to day, so a permanent ice pixel whose Age is fill is dated as the newest
+# data a file holds: a day before its date (the smallest Age a distributed granule gives any surface class).
+_PERMANENT_ICE_FILL_AGE_DAYS: int = 1
+# NISE carries an observation forward for up to 254 days (NSIDC, NISE_A2 user guide, Table 1); one more than a week
+# old no longer describes the surface. As MAX_TIME_OFFSET it is also the granule window, so it must exceed two days.
+_STALEST_OBSERVATION_DAYS: int = 7
 
 # GCOM-W's crossings of every longitude, local solar time: ascending at 13:30 (JAXA, GCOM-W
 # mission specification, "Local sun time at ascending node 13:30 ±15 minutes") and
@@ -277,9 +289,9 @@ class NISEReader(PassReader):
         ``NEAREST_AT_LOCATION`` keeps no pass together: each location serves its own
         nearest sample, so a footprint keeps every pixel's latest observation.
     MAX_TIME_OFFSET : np.timedelta64
-        257 days, the largest ``Age`` plus the three staged days: no observation a pixel
-        still carries is too old to serve, so a footprint always gets each location's
-        latest observation.
+        7 days: an observation farther than a week from the footprint time is not served.
+        It exceeds the two days from the start of a footprint's day to the start of a
+        granule dated two days later, so no staged granule leaves the granule window early.
     PRELOAD_GRANULES : bool
         ``True``: the few daily granules of a run are loaded and reprojected once, before
         the process pool forks.
@@ -301,10 +313,7 @@ class NISEReader(PassReader):
     RESOLUTION_KM: float = 25.0
     TIME_MATCH: TimeMatch = TimeMatch.NEAREST_AT_LOCATION
     PASS_WINDOW: np.timedelta64 | None = None
-    # Aged samples are timed before their granule's span, which the granule window in
-    # PassReader compares against footprint times; an offset beyond the largest Age keeps every
-    # staged granule in the window, so none is released early.
-    MAX_TIME_OFFSET: np.timedelta64 | None = np.timedelta64(_AGE_MAX_DAYS + 3, "D")
+    MAX_TIME_OFFSET: np.timedelta64 | None = np.timedelta64(_STALEST_OBSERVATION_DAYS, "D")
     PRELOAD_GRANULES: bool = True
     # One VariableSpec per Extent code group, in canonical ``_VARIABLE_ORDER``.
     # Both are continuous fractional layers (float32, weighted_mean): the PSF
@@ -380,7 +389,8 @@ class NISEReader(PassReader):
 
         Reads each configured hemisphere (Northern EPSG:3408, Southern EPSG:3409),
         reprojects its pixel centers to WGS84 with that hemisphere's CRS, drops the
-        off-Earth, no-class and ``Age``-fill pixels, and concatenates the per-hemisphere
+        off-Earth and no-class pixels and the ``Age``-fill pixels other than permanent ice,
+        which is dated a day before the granule's day, and concatenates the per-hemisphere
         points into a single cloud. Each pixel is timed on its observation day, the
         granule's day (the start of :meth:`granule_span`) minus its ``Age``, at the GCOM-W
         crossings its value can come from: the descending one for a snow-extent pixel, and
@@ -449,10 +459,16 @@ class NISEReader(PassReader):
             # 0.0 sample in both layers.
             # Also drop pixels that belong to no surface class (NaN in every layer) or whose Age is fill
             # (undetermined, so the day they were observed is unknown): kept, one could be the sample nearest a
-            # footprint and displace another day's valid observation of the same location.
+            # footprint and displace another day's valid observation of the same location. Permanent ice whose Age is
+            # fill is kept (see _PERMANENT_ICE_FILL_AGE_DAYS).
             codes, ages_raw = raw.ravel(), age.ravel()
-            keep = (codes != _CODE_OFF_EARTH) & ~np.isnan(values).all(axis=0) & (ages_raw != _AGE_FILL)
-            age_days = ages_raw.astype("timedelta64[D]")
+            fill_permanent_ice = (codes == _CODE_PERMANENT_ICE) & (ages_raw == _AGE_FILL)
+            keep = (
+                (codes != _CODE_OFF_EARTH)
+                & ~np.isnan(values).all(axis=0)
+                & ((ages_raw != _AGE_FILL) | fill_permanent_ice)
+            )
+            age_days = np.where(fill_permanent_ice, _PERMANENT_ICE_FILL_AGE_DAYS, ages_raw).astype("timedelta64[D]")
             hemi_codes.append(codes[keep])
             hemi_lats.append(lats[keep])
             hemi_lons.append(lons[keep])
