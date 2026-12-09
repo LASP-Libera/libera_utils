@@ -63,13 +63,14 @@ their classes parse those names and do not build them. ERA5 is the exception: th
 | `ViirsSdrFilename`                | `VIIRS-NOAA20-M4-SDR` (`IVCDB_`), `VIIRS-NOAA20-MOD-GEO` (`ICDBG_`)      | `IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5` (or `ICDBG_`) | None: the name carries no version; the file gives one       | The creation time (`c` field)                 | The `d` (start) date       | The start and stop times (`t`, `e`)                           |
 | `NsidcNiseFilename`               | `NSIDC-ICE-SNOW`                                                         | `NISE_AMSR2_20260610.HDFEOS`                                                                   | None: `VERSIONID` is in the file                            | None: `PRODUCTIONDATETIME` is in the file     | The date in the name       | The applicable day                                            |
 | `AncillaryVersionArchiveFilename` | `MODIS-IGBP`, `NSIDC-LAND-OCEAN-MASK`                                    | `MODIS-IGBP_061_20250724_R20261020T120000000000.zip`                                           | IGBP: production date (`20250724`); mask: its version (`1`) | The `R` field, when the SDC built the archive | The version                | IGBP: production date to two calendar years later; mask: None |
-| `Era5Filename`                    | `ERA5-PRESSURE-LEVEL`, `ERA5-SINGLE-LEVEL`                               | `ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250101T230000_R20251028T120000000000.nc`      | Stream: `ERA5` (final) or `ERA5T` (preliminary)             | The `R` field, when the SDC named the file    | Date of `utc_start`        | The first and last hourly steps                               |
+| `Era5Filename`                    | `ERA5-PRESSURE-LEVEL`, `ERA5-SINGLE-LEVEL`                               | `ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250102T000000_R20251028T120000000000.nc`      | Stream: `ERA5` (final) or `ERA5T` (preliminary)             | The `R` field, when the SDC named the file    | Date of `utc_start`        | The first hourly step to one hour after the last              |
 
 The CERES and VIIRS forms fix the NOAA-20 platform their products name: other platforms' files are rejected.
 
 A file's coverage, `filename_parts.utc_start` and `utc_end`, is the UTC period the file can be used for, not the
 span of the data that went into it, so the BRDF composite covers one day, its `A` date, although it is computed from
-several days of data. The classes end that period as the name gives it, which is not the same way for every product:
+several days of data. Every class ends that period exclusively, at the first instant after it, as a Libera product's
+name does:
 
 | Product                     | Coverage                                                                        | End                |
 | --------------------------- | ------------------------------------------------------------------------------- | ------------------ |
@@ -77,8 +78,8 @@ several days of data. The classes end that period as the name gives it, which is
 | VIIRS AOD, cloud properties | The `A` (acquisition) date, 00:00 UTC, to the next day                          | Exclusive          |
 | VJ143C1 BRDF                | Its `A` (acquisition) date, 00:00 UTC, to the next day                          | Exclusive          |
 | NISE                        | The date in the name, to the next day                                           | Exclusive          |
-| VIIRS SDR granule           | Its start and stop times (`t`, `e`); a stop before the start is on the next day | The granule's stop |
-| ERA5                        | The first hourly step to the last, such as 00:00 to 23:00                       | Inclusive          |
+| VIIRS SDR granule           | Its start and stop times (`t`, `e`); a stop before the start is on the next day | Exclusive          |
+| ERA5                        | The first hourly step to one hour after the last, such as 00:00 to the next day | Exclusive          |
 | IGBP version archive        | The production date, 00:00 UTC, to two calendar years later (Feb 29 to Mar 1)   | Exclusive          |
 | Land/ocean mask archive     | None: valid for all time                                                        | None               |
 
@@ -134,8 +135,9 @@ value raises `ValueError`, and so does a VIIRS SDR aggregate whose granules give
 class never opens its file; the Data Ingester records NISE's `VERSIONID` and a VIIRS SDR file's
 `N_Algorithm_Version` as their versions.
 
-The ERA5 name follows the Libera data product form: `utc_start` and `utc_end` are the first and last hourly steps in
-the file (`YYYYMMDDTHHMMSS`), and `revision` is the time the SDC named it, `R` followed by `YYYYMMDDTHHMMSSffffff`.
+The ERA5 name follows the Libera data product form: `utc_start` is the first hourly step in the file and `utc_end`
+one hour after the last, end exclusive (`YYYYMMDDTHHMMSS`), so a file of a day's 24 steps ends at the next day's
+00:00. `revision` is the time the SDC named it, `R` followed by `YYYYMMDDTHHMMSSffffff`.
 `Era5Filename.from_filename_parts` builds one.
 
 ## Hashing and Equality
