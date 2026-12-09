@@ -1473,14 +1473,15 @@ def test_era5_name_built_from_sample_round_trips(fmatch_real_data_path, sample, 
         valid_times = ds["valid_time"].values
         assert str(ds["expver"].values) == "0001"  # expver 0001 is the final ERA5 stream
     utc_start = dt.datetime.fromisoformat(str(valid_times.min())[:19])
-    utc_end = dt.datetime.fromisoformat(str(valid_times.max())[:19])
+    # The end is exclusive: one hour after the last hourly step
+    utc_end = dt.datetime.fromisoformat(str(valid_times.max())[:19]) + dt.timedelta(hours=1)
     revision = dt.datetime(2026, 8, 12, 16, 11, tzinfo=dt.UTC)
 
     fn = filenaming.Era5Filename.from_filename_parts(
         product_name=product, version="ERA5", utc_start=utc_start, utc_end=utc_end, revision=revision
     )
 
-    assert fn.path.name == f"ECMWF_{product}_ERA5_20260611T000000_20260611T000000_R20260812T161100000000.nc"
+    assert fn.path.name == f"ECMWF_{product}_ERA5_20260611T000000_20260611T010000_R20260812T161100000000.nc"
     assert _accepting_classes(fn.path.name) == [filenaming.Era5Filename]
     parsed = filenaming.AbstractValidFilename.from_file_path(fn.path.name)
     assert parsed.data_product_id is product
@@ -1534,9 +1535,9 @@ def test_era5_name_built_from_sample_round_trips(fmatch_real_data_path, sample, 
             "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip", None, None, id="version-archive-mask"
         ),
         pytest.param(
-            "ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250101T230000_R20251028T120000000000.nc",
+            "ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250102T000000_R20251028T120000000000.nc",
             dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
-            dt.datetime(2025, 1, 1, 23, tzinfo=dt.UTC),
+            dt.datetime(2025, 1, 2, tzinfo=dt.UTC),
             id="era5-steps",
         ),
     ],
@@ -1587,13 +1588,13 @@ def test_ancillary_names_give_their_coverage(name, utc_start, utc_end):
             id="sdr-crossing-midnight",
         ),
         pytest.param(
-            "ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250101T230000_R20251028T120000000000.nc",
+            "ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250102T000000_R20251028T120000000000.nc",
             filenaming.Era5Filename,
             {"version": "ERA5T", "applicable_date": dt.date(2025, 1, 1)},
             id="era5-day",
         ),
         pytest.param(
-            "ECMWF_ERA5-PRESSURE-LEVEL_ERA5_20250101T120000_20250102T110000_R20251028T120000000000.nc",
+            "ECMWF_ERA5-PRESSURE-LEVEL_ERA5_20250101T120000_20250102T120000_R20251028T120000000000.nc",
             filenaming.Era5Filename,
             {"applicable_date": dt.date(2025, 1, 1)},
             id="era5-crossing-midnight",
@@ -1692,12 +1693,12 @@ def test_ancillary_names_beyond_the_samples(name, filename_class, expected):
             id="mask-browse-image",
         ),
         pytest.param(
-            "ECMWF_ERA5-SINGLE-LEVEL_ERA5X_20250101T000000_20250101T230000_R20251028T120000000000.nc",
+            "ECMWF_ERA5-SINGLE-LEVEL_ERA5X_20250101T000000_20250102T000000_R20251028T120000000000.nc",
             filenaming.Era5Filename,
             id="era5-stream",
         ),
         pytest.param(
-            "ECMWF_CERES-NOAA20-SSF_ERA5_20250101T000000_20250101T230000_R20251028T120000000000.nc",
+            "ECMWF_CERES-NOAA20-SSF_ERA5_20250101T000000_20250102T000000_R20251028T120000000000.nc",
             filenaming.Era5Filename,
             id="era5-product",
         ),
@@ -1705,6 +1706,12 @@ def test_ancillary_names_beyond_the_samples(name, filename_class, expected):
             "ECMWF_ERA5-SINGLE-LEVEL_ERA5_20250102T000000_20250101T000000_R20251028T120000000000.nc",
             filenaming.Era5Filename,
             id="era5-end-before-start",
+        ),
+        pytest.param(
+            # The end is exclusive, so a file's end must be after its start: a one-step file ends an hour later
+            "ECMWF_ERA5-SINGLE-LEVEL_ERA5_20250101T000000_20250101T000000_R20251028T120000000000.nc",
+            filenaming.Era5Filename,
+            id="era5-end-at-start",
         ),
         pytest.param(
             "CERES-NOAA20-SSF_061_20250724_R20261020T120000000000.zip",
@@ -1965,7 +1972,7 @@ def test_era5_name_revision_defaults_to_now():
         product_name=DataProductIdentifier.anc_era5_single_level,
         version="ERA5T",
         utc_start=dt.datetime(2025, 1, 1),
-        utc_end=dt.datetime(2025, 1, 1, 23),
+        utc_end=dt.datetime(2025, 1, 2),
     )
     after = dt.datetime.now(tz=dt.UTC)
 
@@ -2099,7 +2106,7 @@ def test_L0Filename_has_no_partition_key_or_version(name):
         ),
         (
             filenaming.Era5Filename,
-            "ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250101T230000_R20251028T120000000000.nc",
+            "ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250102T000000_R20251028T120000000000.nc",
             "2025-01-01",
             dt.datetime(2025, 10, 28, 12, tzinfo=dt.UTC),
         ),

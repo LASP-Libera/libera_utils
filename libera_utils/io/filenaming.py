@@ -1786,8 +1786,9 @@ class AncillaryDataProductFilename(AbstractDataProductFilename):
     whose fields do not form a real date or time is rejected when the object is created.
 
     Every subclass's parsed parts include ``data_product_id``, ``version``, ``revision`` and ``utc_start`` /
-    ``utc_end``, the UTC period the file is used for. Each subclass documents its own values; the File Naming page
-    compares them.
+    ``utc_end``, the UTC period the file is used for. Every class ends that period exclusively: ``utc_end`` is the
+    first instant after it, as in a Libera product's name. Each subclass documents its own values; the File Naming
+    page compares them.
 
     :func:`~libera_utils.io.ancillary_metadata.read_ancillary_file_metadata` reads a revision or version that is in
     the file rather than its name.
@@ -2200,7 +2201,7 @@ class ViirsSdrFilename(DailyAncillaryDataProductFilename):
     - ``data_product_id`` follows the kind: ``VIIRS-NOAA20-M4-SDR`` for radiances and ``VIIRS-NOAA20-MOD-GEO`` for
       geolocation.
     - ``utc_start`` and ``utc_end`` are the ``t`` and ``e`` times on the ``d`` date; an end earlier than the start is
-      on the next day.
+      on the next day. The ``e`` stop time ends the granule, so the end is exclusive.
     - ``applicable_date`` is the ``d`` (start) date.
     - ``revision`` is the ``c`` creation time, UTC to the microsecond. ``version`` is ``None``: the name carries no
       provider version. The file holds one, which
@@ -2456,12 +2457,13 @@ class Era5Filename(DailyAncillaryDataProductFilename):
 
     The CDS gives downloads no consistent name, so the SDC names them, following the Libera data product form:
     ``ECMWF_<product_name>_<version>_<utc_start>_<utc_end>_<revision>.nc``, e.g.
-    ``ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250101T230000_R20251028T120000000000.nc``.
+    ``ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250102T000000_R20251028T120000000000.nc``.
 
     - ``product_name`` is ``ERA5-PRESSURE-LEVEL`` or ``ERA5-SINGLE-LEVEL``.
     - ``version`` is the stream: ``ERA5`` (final) or ``ERA5T`` (preliminary).
-    - ``utc_start`` / ``utc_end`` are the first and last hourly steps in the file (end inclusive), formatted
-      ``YYYYMMDDTHHMMSS``.
+    - ``utc_start`` is the first hourly step in the file and ``utc_end`` one hour after the last, end exclusive as
+      in a Libera product's name, formatted ``YYYYMMDDTHHMMSS``: a file of the steps 00:00 to 23:00 of a day ends at
+      the next day's 00:00.
     - ``revision`` is the UTC time the SDC named the file, ``R`` followed by ``YYYYMMDDTHHMMSSffffff``.
     - ``applicable_date`` is the UTC date of ``utc_start``, also for a file whose steps run into the next day.
     """
@@ -2491,7 +2493,7 @@ class Era5Filename(DailyAncillaryDataProductFilename):
         utc_start : datetime.datetime
             Time of the first hourly step in the file. A naive datetime is taken as UTC.
         utc_end : datetime.datetime
-            Time of the last hourly step in the file. A naive datetime is taken as UTC.
+            One hour after the last hourly step in the file, the exclusive end. A naive datetime is taken as UTC.
         revision : datetime.datetime | None
             Time the file was named. Default None uses the current UTC time.
         basepath : Optional[Union[str, Path, S3Path]]
@@ -2505,7 +2507,7 @@ class Era5Filename(DailyAncillaryDataProductFilename):
         ------
         ValueError
             If ``product_name`` is not an ERA5 product, ``version`` is not ``ERA5`` or ``ERA5T``, or ``utc_end`` is
-            before ``utc_start``.
+            not after ``utc_start``.
         """
         if revision is None:
             revision = datetime.now(tz=UTC)
@@ -2560,12 +2562,13 @@ class Era5Filename(DailyAncillaryDataProductFilename):
         Raises
         ------
         ValueError
-            If a time field is not a real UTC time, or ``utc_end`` is before ``utc_start``.
+            If a time field is not a real UTC time, or ``utc_end`` is not after ``utc_start``.
         """
         parts = LiberaDataProductFilename._parse_match(d)
-        if parts.utc_end < parts.utc_start:
+        if parts.utc_end <= parts.utc_start:
             raise ValueError(
-                f"utc_end {parts.utc_end:%Y-%m-%dT%H:%M:%S} is before utc_start {parts.utc_start:%Y-%m-%dT%H:%M:%S}"
+                f"utc_end {parts.utc_end:%Y-%m-%dT%H:%M:%S} is not after utc_start {parts.utc_start:%Y-%m-%dT%H:%M:%S}:"
+                " the end is exclusive, one hour after the last step"
             )
         parts.data_product_id = DataProductIdentifier(parts.product_name)
         parts.applicable_date = parts.utc_start.date()

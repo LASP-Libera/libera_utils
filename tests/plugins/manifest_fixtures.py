@@ -41,10 +41,10 @@ def libera_product_filename(product_id: DataProductIdentifier) -> str:
 FMATCH_STAGED_GRANULE_NAMES: dict[DataProductIdentifier, str] = {
     DataProductIdentifier.anc_ceres_noaa20_cldpix: "CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2026061115.nc",
     DataProductIdentifier.anc_era5_pressure_level: (
-        "ECMWF_ERA5-PRESSURE-LEVEL_ERA5_20260611T000000_20260611T000000_R20260812T161100000000.nc"
+        "ECMWF_ERA5-PRESSURE-LEVEL_ERA5_20260611T000000_20260611T010000_R20260812T161100000000.nc"
     ),
     DataProductIdentifier.anc_era5_single_level: (
-        "ECMWF_ERA5-SINGLE-LEVEL_ERA5_20260611T000000_20260611T000000_R20260812T161100000000.nc"
+        "ECMWF_ERA5-SINGLE-LEVEL_ERA5_20260611T000000_20260611T010000_R20260812T161100000000.nc"
     ),
     DataProductIdentifier.anc_ceres_noaa20_ssf: "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.2026061100.nc",
     DataProductIdentifier.anc_modis_igbp: "MODIS-IGBP_061_20261020_R20261020T120000000000.zip",
