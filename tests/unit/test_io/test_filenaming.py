@@ -1356,10 +1356,10 @@ ANCILLARY_SAMPLES = [
     pytest.param(
         "ICDBG_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops_subset.h5",
         filenaming.ViirsSdrFilename,
-        DataProductIdentifier.anc_viirs_noaa20_m4_geo,
+        DataProductIdentifier.anc_viirs_noaa20_mod_geo,
         None,
         dt.date(2024, 10, 2),
-        "VIIRS-NOAA20-M4-GEO/2024/10/02",
+        "VIIRS-NOAA20-MOD-GEO/2024/10/02",
         id="sdr-geolocation",
     ),
     pytest.param(

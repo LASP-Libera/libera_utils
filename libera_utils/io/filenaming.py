@@ -188,7 +188,7 @@ MODIS_VIIRS_REGEX = re.compile(
 # The product of each VIIRS SDR file kind, the leading field of its name: radiances (IVCDB) and geolocation (ICDBG).
 _VIIRS_SDR_PRODUCT_BY_KIND = {
     "IVCDB": DataProductIdentifier.anc_viirs_noaa20_m4_sdr,
-    "ICDBG": DataProductIdentifier.anc_viirs_noaa20_m4_geo,
+    "ICDBG": DataProductIdentifier.anc_viirs_noaa20_mod_geo,
 }
 
 # NOAA-20 (j01) unaggregated VIIRS M-band SDR files from NOAA CLASS, in JPSS IDPS HDF5 naming (as described in the
@@ -2197,7 +2197,7 @@ class ViirsSdrFilename(DailyAncillaryDataProductFilename):
 
     - ``kind`` is ``IVCDB`` (radiances, VIIRS-DualGain-Cal-IP) or ``ICDBG`` (geolocation, VIIRS-MOD-UNAGG-GEO), as
       single granules or aggregates.
-    - ``data_product_id`` follows the kind: ``VIIRS-NOAA20-M4-SDR`` for radiances and ``VIIRS-NOAA20-M4-GEO`` for
+    - ``data_product_id`` follows the kind: ``VIIRS-NOAA20-M4-SDR`` for radiances and ``VIIRS-NOAA20-MOD-GEO`` for
       geolocation.
     - ``utc_start`` and ``utc_end`` are the ``t`` and ``e`` times on the ``d`` date; an end earlier than the start is
       on the next day.
