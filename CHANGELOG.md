@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- L1A day coverage for `pev_sw_stat`, `pec_sw_stat`, `icie_crit_hk` and `icie_temp_hk` is `fraction` with `window_coverage_frac: 0.95` instead of `presence`: these packets are produced continuously, so a day whose L0 does not reach both edges of the buffered day window or covers under 95 % of it no longer passes.
+
 ## [5.33.0] - 2026-12-08
 
 _Note:_ The breaking changes below to `manual-processing`, `step-function-trigger` and
