@@ -11,12 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `DataProductIdentifier.anc_viirs_noaa20_m4_geo` (`VIIRS-NOAA20-M4-GEO`), the unaggregated VIIRS M-band geolocation files (`ICDBG`) from NOAA CLASS. (#121)
+- `DataProductIdentifier.anc_viirs_noaa20_mod_geo` (`VIIRS-NOAA20-MOD-GEO`), the unaggregated VIIRS M-band geolocation files (`ICDBG`) from NOAA CLASS. (#121)
 - `read_ancillary_file_metadata` reads a VIIRS SDR file (`ViirsSdrFilename`, radiance or geolocation): its version is the `N_Algorithm_Version` attribute of its granule datasets, and its revision the creation time its name carries. A file with no such attribute, or an aggregate whose granules give different versions, raises `ValueError`. (#121)
 
 ### Changed
 
-- **BREAKING:** `ViirsSdrFilename` gives a geolocation file (`ICDBG`) the product `VIIRS-NOAA20-M4-GEO`, with the archive prefix `VIIRS-NOAA20-M4-GEO/YYYY/MM/DD`, where it gave both kinds `VIIRS-NOAA20-M4-SDR`. A radiance file (`IVCDB`) keeps `VIIRS-NOAA20-M4-SDR`. (#121)
+- **BREAKING:** `ViirsSdrFilename` gives a geolocation file (`ICDBG`) the product `VIIRS-NOAA20-MOD-GEO`, with the archive prefix `VIIRS-NOAA20-MOD-GEO/YYYY/MM/DD`, where it gave both kinds `VIIRS-NOAA20-M4-SDR`. A radiance file (`IVCDB`) keeps `VIIRS-NOAA20-M4-SDR`. (#121)
 - **BREAKING:** An IGBP version archive's `version` and `partition_key` are its production date as named (`20250724`), the oldest tile's, instead of its MCD12Q1 collection (`061`); the collection is `filename_parts.collection`, and the archive is still stored under `<ProductID>/<collection>/<production YYYYMMDD>`. `ANCILLARY_VERSION_ARCHIVE_REGEX`'s second group is `named_version`, where it was `version`. A land/ocean mask archive's name carries NSIDC-0609's publication date where IGBP's carries its production date. (#121)
 - **BREAKING:** `ViirsSdrFilename.revision` is the granule's creation time, the name's `c` field, as a UTC datetime, and its `version` is `None`, where the version held the 20-digit creation time: a VIIRS SDR granule's name carries no provider version. `filename_parts.creation_time` is removed; read `revision`. (#121)
 - An IGBP version archive (`AncillaryVersionArchiveFilename` for `MODIS-IGBP`) gives `utc_start` and `utc_end`: its production date at 00:00 UTC to two calendar years later, end exclusive, with Feb 29 moving to Mar 1. A land/ocean mask archive still gives `None`. (#121)

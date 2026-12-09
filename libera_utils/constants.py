@@ -556,8 +556,8 @@ class DataProductIdentifier(StrEnum):
     anc_viirs_noaa20_cloud_properties = ("VIIRS-NOAA20-CLOUD-PROPERTIES", DataLevel.ANC)
     # NOAA CLASS, unaggregated NOAA-20 VIIRS M-band SDR radiances (IVCDB, VIIRS-DualGain-Cal-IP)
     anc_viirs_noaa20_m4_sdr = ("VIIRS-NOAA20-M4-SDR", DataLevel.ANC)
-    # NOAA CLASS, unaggregated NOAA-20 VIIRS M-band geolocation (ICDBG, VIIRS-MOD-UNAGG-GEO) of the M4 SDR radiances
-    anc_viirs_noaa20_m4_geo = ("VIIRS-NOAA20-M4-GEO", DataLevel.ANC)
+    # NOAA CLASS, unaggregated NOAA-20 VIIRS M-band geolocation (ICDBG, VIIRS-MOD-UNAGG-GEO)
+    anc_viirs_noaa20_mod_geo = ("VIIRS-NOAA20-MOD-GEO", DataLevel.ANC)
 
     @property
     def product_name(self) -> str:
