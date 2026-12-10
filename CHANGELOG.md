@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [6.0.0] - 2026-12-09
+## [5.35.0] - 2026-12-12
 
 ### Added
 
@@ -1351,8 +1351,8 @@ _Note:_ NOM-HK L1A changes the shape and dtype of five variables (replacing per-
 - Stub out project structure
 - Switch to Poetry for project dependency configuration and build management
 
-[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/6.0.0...HEAD
-[6.0.0]: https://github.com/LASP-Libera/libera_utils/compare/5.34.0...6.0.0
+[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.35.0...HEAD
+[5.35.0]: https://github.com/LASP-Libera/libera_utils/compare/5.34.0...5.35.0
 [5.34.0]: https://github.com/LASP-Libera/libera_utils/compare/5.33.0...5.34.0
 [5.33.0]: https://github.com/LASP-Libera/libera_utils/compare/5.32.0...5.33.0
 [5.32.0]: https://github.com/LASP-Libera/libera_utils/compare/5.31.1...5.32.0
