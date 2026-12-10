@@ -122,7 +122,15 @@ def test_read_ancillary_file_metadata_from_sample_granules(fmatch_real_data_path
     ],
 )
 def test_read_ancillary_file_metadata_reads_a_viirs_sdr_algorithm_version(tmp_path, name, collection):
-    """A VIIRS SDR file's version is its granule's N_Algorithm_Version; its revision is the name's creation time."""
+    """A VIIRS SDR file's version is read from inside the file, and its revision from its name.
+
+    A VIIRS SDR granule's name carries no version, so without this read the SDC would record the file with none and
+    could not tell files made by different algorithm versions apart.
+
+    A small HDF5 file is written in the layout NOAA's VIIRS files use, with one granule dataset whose ``N_Algorithm_Version`` is
+    known, once as a radiance file and once as a geolocation file. The result must hold that version, and the
+    creation time from the name's ``c`` field as the revision.
+    """
     filename = AbstractValidFilename.from_file_path(_write_viirs_sdr(tmp_path / name, collection, ["1.O.000.014"]))
 
     assert read_ancillary_file_metadata(filename) == AncillaryFileMetadata(
@@ -131,7 +139,15 @@ def test_read_ancillary_file_metadata_reads_a_viirs_sdr_algorithm_version(tmp_pa
 
 
 def test_read_ancillary_file_metadata_reads_an_aggregate_whose_granules_agree(tmp_path):
-    """An aggregate of granules made by one algorithm version has that version."""
+    """A file that aggregates several granules has one version when every granule agrees.
+
+    NOAA's archive can deliver several granules, each a short stretch of the orbit, joined in one file. Such a file
+    is still one record with one version, so the read must accept it instead of treating more than one granule as
+    an error.
+
+    A file is written with two granule datasets that carry the same ``N_Algorithm_Version``, and the version read
+    back must be that value.
+    """
     path = _write_viirs_sdr(tmp_path / SDR_RADIANCE_NAME, "VIIRS-DualGain-Cal-IP", ["1.O.000.014", "1.O.000.014"])
 
     assert read_ancillary_file_metadata(AbstractValidFilename.from_file_path(path)).version == "1.O.000.014"
@@ -147,7 +163,15 @@ def test_read_ancillary_file_metadata_reads_an_aggregate_whose_granules_agree(tm
     ],
 )
 def test_read_ancillary_file_metadata_rejects_a_viirs_sdr_file_without_one_version(tmp_path, granule_versions, message):
-    """A VIIRS SDR file with no version to read, or with two, raises rather than guessing one."""
+    """A VIIRS SDR file that does not give exactly one version is rejected.
+
+    The version recorded for a file decides whether an algorithm may use it. Recording a guess, or the first of two
+    different versions, would let the wrong files through without anyone noticing, so the read stops instead.
+
+    Each case writes a file that is missing a version or has two: no granule dataset at all, a granule without the
+    attribute, one granule of two without it, and two granules that disagree. Each must raise ``ValueError`` with a
+    message that says which of these was found.
+    """
     path = _write_viirs_sdr(tmp_path / SDR_RADIANCE_NAME, "VIIRS-DualGain-Cal-IP", granule_versions)
 
     with pytest.raises(ValueError, match=message):
@@ -155,7 +179,15 @@ def test_read_ancillary_file_metadata_rejects_a_viirs_sdr_file_without_one_versi
 
 
 def test_read_ancillary_file_metadata_rejects_a_viirs_sdr_file_without_data_products(tmp_path):
-    """A VIIRS SDR file cut down to its All_Data group has no granule metadata, so no version."""
+    """A VIIRS SDR file that holds only its data arrays, with no granule metadata, is rejected.
+
+    This is the shape of the cut-down sample granules kept in this repository's test data. A file like that must
+    fail loudly when its version is asked for, so that a subset is never mistaken for a real granule and recorded
+    without a version.
+
+    A file is written with an ``All_Data`` group and no ``Data_Products`` group, and reading its metadata must
+    raise ``ValueError`` saying there is no ``N_Algorithm_Version`` attribute.
+    """
     path = tmp_path / SDR_RADIANCE_NAME
     with h5py.File(path, "w") as hdf:
         hdf.create_group("All_Data/VIIRS-DualGain-Cal-IP_All")

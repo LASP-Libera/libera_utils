@@ -118,7 +118,17 @@ class TestManualIngestPut:
         file_names,
         n_events,
     ):
-        """All file types are staged to the dropbox and described in NewFilesAvailable events."""
+        """Every kind of file the SDC ingests can be handed over by hand with ``s3-utils put``.
+
+        Manual ingest is how files first reach the SDC before automatic delivery exists, so each product, Libera or
+        external, must be accepted under its real name, uploaded, and announced to the system. A product the command
+        refused could not be ingested at all.
+
+        Dummy files are written under one real name per product, each a different size, and given to
+        ``manual_ingest_data_products`` against mocked S3 and a mocked event bus. Every file must be in the ingest
+        dropbox under its own name, and the captured events must name every file once, with its size, in the
+        expected number of events.
+        """
         dropbox_bucket = make_ingest_dropbox_bucket
 
         # Write dummy files with distinct sizes so we can verify the size field maps to the right file.
@@ -266,7 +276,15 @@ class TestManualIngestPut:
     def test_loose_archive_member_rejected_naming_its_archive(
         self, tmp_path, make_ingest_dropbox_bucket, make_sdc_event_bus, make_event_capturing_session
     ):
-        """A loose IGBP tile is rejected with a message naming its version archive, and nothing is staged."""
+        """A single IGBP tile cannot be ingested by hand; the error says to ingest its version archive.
+
+        IGBP is stored as one zip per map year. A tile uploaded on its own would be a fragment of a map that nothing
+        can use, so the command refuses it before anything is uploaded and tells the person the archive name form.
+
+        An empty file named as a real tile is given to ``manual_ingest_data_products`` against mocked AWS. It must
+        raise ``ValueError`` naming the archive form, the dropbox must not hold the tile, and no event may have been
+        sent.
+        """
         tile_name = "MCD12Q1.A2024001.h21v07.061.2025205222320.hdf"
         Path.touch(tmp_path / tile_name)
 
