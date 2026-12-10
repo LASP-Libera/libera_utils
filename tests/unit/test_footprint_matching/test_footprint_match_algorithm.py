@@ -282,7 +282,7 @@ class TestMaterializeAncillaryInputs:
         assert (local_dir / "IGBP" / "tile.hdf").read_bytes() == b"igbp granule"
 
 
-IGBP_ARCHIVE_NAME = "MODIS-IGBP_061_20250724_R20261020T120000000000.zip"
+IGBP_ARCHIVE_NAME = "MODIS-IGBP_061_2025_R20261020T120000000000.zip"
 
 
 def _write_zip(path: Path, entries: dict[str, bytes]) -> Path:
