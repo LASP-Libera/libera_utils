@@ -169,7 +169,14 @@ class TestManualIngestPut:
         assert sorted(emitted_files, key=itemgetter("name")) == sorted(expected_files, key=itemgetter("name"))
 
     def test_external_product_samples_cover_every_ancillary_product(self):
-        """Every ancillary product has a sample file in EXTERNAL_PRODUCT_SAMPLES."""
+        """The sample names in ``EXTERNAL_PRODUCT_SAMPLES`` cover every external ancillary product, and no other.
+
+        The ``put`` test above proves manual ingest only for the products that have a sample. A product added to
+        ``DataProductIdentifier`` with no sample would go untested without anyone noticing.
+
+        Each sample name is classified with ``AbstractValidFilename.from_file_path``, and the set of products found
+        must equal the set of ``DataProductIdentifier`` members whose data level is ``ANC``.
+        """
         sampled = {
             filenaming.AbstractValidFilename.from_file_path(name).data_product_id
             for name in EXTERNAL_PRODUCT_SAMPLES.values()
