@@ -896,33 +896,35 @@ class TestCheckAncillaryGranuleDates:
             check_ancillary_granule_dates(cldpix_on("2026-06-14"), crossing)
 
     def test_message_names_every_granule_outside_its_window(self, fmatch_real_ancillary_granules, cldpix_on):
-        """The error from ``check_ancillary_granule_dates`` lists the granule outside its window, and no accepted one.
+        """The error from ``check_ancillary_granule_dates`` lists every granule outside its window, and only those.
 
-        A person fixing a manifest needs the error to name the wrong file and the range of days its reader accepts, so
-        they know which days' files to list instead. A file that is acceptable must not be listed, or they would
-        replace a good file.
+        A person fixing a manifest needs all the wrong files named at once, each with the range of days its reader
+        accepts, or they would fix one file, run again and meet the next. A file that is acceptable must not be listed,
+        or they would replace a good file.
 
         Checks the real NISE and VIIRS AOD granules of 2026-06-11 and a copy of the real CLDPIX granule's 15:00 UTC
-        hour on 2026-06-13 against one footprint at 12:00 on 2026-06-11. The message must count one granule: the
-        CLDPIX file, with the start of its span, the range it had to overlap (2026-06-10 00:00 to 2026-06-13 00:00)
-        and its window of 24 hours either side. It must give the footprint time, must not mention NISE or VIIRS AOD,
-        whose granules are inside their windows, and must say what to list in the manifest instead.
+        hour on 2026-06-14 against one footprint at 12:00 on 2026-06-12. The message must count two granules: the
+        CLDPIX file, with the start of its span, the range it had to overlap (2026-06-11 00:00 to 2026-06-14 00:00)
+        and its window of 24 hours either side; and the NISE file, with the note that its window is shifted 24 hours
+        later. It must give the footprint time, must not mention VIIRS AOD, whose granule is inside its window, and
+        must say what to list in the manifest instead.
         """
         granules = {key: [fmatch_real_ancillary_granules[key]] for key in ("NISE", "VIIRS_AOD")} | cldpix_on(
-            "2026-06-13"
+            "2026-06-14"
         )
 
-        # Footprints on 2026-06-11 accept CLDPIX and VIIRS_AOD granules overlapping 2026-06-10 to 2026-06-13, and NISE
-        # granules overlapping 2026-06-11 to 2026-06-14: the NISE and VIIRS_AOD granules of 2026-06-11 are inside,
-        # and the CLDPIX granule of 2026-06-13 15:00 is beyond.
-        with pytest.raises(FmatchInputError, match="^1 ancillary granule") as excinfo:
-            check_ancillary_granule_dates(granules, np.array(["2026-06-11T12:00:00"], dtype="datetime64[ns]"))
+        # Footprints on 2026-06-12 accept CLDPIX and VIIRS_AOD granules overlapping 2026-06-11 to 2026-06-14, and NISE
+        # granules overlapping 2026-06-12 to 2026-06-15: the VIIRS_AOD granule of 2026-06-11 is inside, the CLDPIX
+        # granule of 2026-06-14 15:00 is beyond, and the NISE granule of 2026-06-11 is the file of the day before.
+        with pytest.raises(FmatchInputError, match="^2 ancillary granule") as excinfo:
+            check_ancillary_granule_dates(granules, np.array(["2026-06-12T12:00:00"], dtype="datetime64[ns]"))
         message = str(excinfo.value)
-        assert "CLDPIX: CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2026061315.nc covers 2026-06-13T15" in message
-        assert "must overlap 2026-06-10T00:00:00Z to 2026-06-13T00:00:00Z" in message
+        assert "CLDPIX: CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2026061415.nc covers 2026-06-14T15" in message
+        assert "must overlap 2026-06-11T00:00:00Z to 2026-06-14T00:00:00Z" in message
         assert "(window 24 hours either side)" in message
-        assert "around the UTC days of the Libera input's footprint times, 2026-06-11T12:00:00Z" in message
-        assert "NISE:" not in message
+        assert "around the UTC days of the Libera input's footprint times, 2026-06-12T12:00:00Z" in message
+        assert f"NISE: {fmatch_real_ancillary_granules['NISE'].name}" in message
+        assert "shifted 24 hours later: NISE granules hold data from before their own dates" in message
         assert "VIIRS_AOD:" not in message
         assert "List in the input manifest's files, instead of these, granules that overlap" in message
 
