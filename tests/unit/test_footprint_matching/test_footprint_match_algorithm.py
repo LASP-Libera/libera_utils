@@ -389,6 +389,35 @@ class TestUnpackVersionArchives:
         with pytest.raises(FmatchInputError, match="more than one release"):
             _materialize_ancillary_inputs({"IGBP": [archive]}, tmp_path / "local")
 
+    @pytest.mark.parametrize(
+        ("tile", "held"),
+        [
+            pytest.param(
+                "MCD12Q1.A2024001.h21v07.061.2025205222320.hdf", "collection 061, map year 2024", id="other-map-year"
+            ),
+            pytest.param(
+                "MCD12Q1.A2025001.h21v07.062.2026293135651.hdf", "collection 062, map year 2025", id="other-collection"
+            ),
+        ],
+    )
+    def test_archive_whose_tiles_are_not_the_release_it_names_raises(self, tmp_path, tile, held):
+        """An IGBP archive must hold the collection and map year its name gives.
+
+        The archive's name decides which year of observations the land cover is used for, and nothing else in the
+        system opens the tiles. If a mislabelled archive were accepted, a product would be built from another
+        year's map, or another collection's, with no sign of it in the product or its records.
+
+        Each case zips one tile that disagrees with the archive's name (collection 061, map year 2025) in one
+        field, and expects the run to stop with an error that names both the year or collection in the name and
+        the one in the tiles.
+        """
+        archive = _write_zip(tmp_path / IGBP_ARCHIVE_NAME, {tile: b"tile"})
+
+        with pytest.raises(
+            FmatchInputError, match=f"named for collection 061, map year 2025, but holds tiles of {held}"
+        ):
+            _materialize_ancillary_inputs({"IGBP": [archive]}, tmp_path / "local")
+
     def test_archive_member_in_the_tile_form_that_does_not_parse_raises(self, tmp_path):
         archive = _write_zip(tmp_path / IGBP_ARCHIVE_NAME, {"MCD12Q1.A2025400.h21v07.061.2026293135651.hdf": b"tile"})
 

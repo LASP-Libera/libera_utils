@@ -753,8 +753,9 @@ def _unpack_version_archive(local_archive: Path, out_dir: Path, *, delete_after:
     ------
     FmatchInputError
         If the archive is not a zip, holds none of the product's files, holds a file in the product's form whose
-        fields do not parse, holds two of the product's files with one name, or holds files of more than one release
-        (collection, or map year where the name gives one).
+        fields do not parse, holds two of the product's files with one name, holds files of more than one release
+        (collection, or map year where the name gives one), or is an IGBP archive whose tiles are not of the
+        collection and map year its name gives.
     """
     archive = AncillaryVersionArchiveFilename(local_archive)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -796,6 +797,16 @@ def _unpack_version_archive(local_archive: Path, out_dir: Path, *, delete_after:
                     f"Version archive {archive.path.name} holds {archive.data_product_id} files of more than one "
                     f"release (collection and map date): {sorted(releases, key=str)}. Rebuild it from one release."
                 )
+            named_map_year = archive.filename_parts.map_year
+            if named_map_year is not None:
+                ((collection, map_date),) = releases
+                if (collection, map_date.year) != (archive.filename_parts.collection, named_map_year):
+                    raise FmatchInputError(
+                        f"Version archive {archive.path.name} is named for collection "
+                        f"{archive.filename_parts.collection}, map year {named_map_year}, but holds tiles of "
+                        f"collection {collection}, map year {map_date.year}. Rebuild it from the tiles its name "
+                        "gives, or rename it for the tiles it holds."
+                    )
             unpacked = []
             for name, (info, _) in sorted(members.items()):
                 target = out_dir / name
