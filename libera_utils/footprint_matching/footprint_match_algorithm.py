@@ -884,16 +884,18 @@ def _format_utc(time: np.datetime64) -> str:
 
 
 def check_ancillary_granule_dates(source_file_paths: dict[str, list[Path]], footprint_time: np.ndarray) -> None:
-    """Reject the ancillary granules dated outside their reader's window around the input's footprint times.
+    """Reject the ancillary granules dated outside their reader's window around the input's footprint days.
 
     Each reader reports the span a granule covers from the granule's own metadata
     (:meth:`~libera_utils.footprint_matching.readers.base.AncillaryReader.granule_span`) and declares a
     ``GRANULE_DATE_WINDOW`` and a ``GRANULE_DATE_SHIFT``. A granule is accepted when its span overlaps the open
-    interval ``(t_min - window + shift, t_max + window + shift)``, where ``t_min`` and ``t_max`` are the earliest and
-    latest footprint time; a granule that only touches an end of that interval is rejected, since a daily granule's
-    span ends at the next midnight. NISE's one-day shift accepts the files dated D, D+1 and D+2 for footprints on D.
-    A reader whose window is ``None`` (IGBP's annual map) is not checked. The check does not choose which granule a
-    reader reads.
+    interval ``(day_start - window + shift, day_end + window + shift)``, where ``day_start`` is the start of the UTC
+    day of the earliest footprint and ``day_end`` the end of the UTC day of the latest. The window is measured from
+    whole UTC days, not from the footprint times, because a manifest lists every granule of each daily and hourly
+    product for whole days, whatever part of the day the Libera input covers. A granule that only touches an end of
+    that interval is rejected, since a daily granule's span ends at the next midnight. NISE's one-day shift accepts
+    the files dated D, D+1 and D+2 for footprints on D. A reader whose window is ``None`` (IGBP's annual map) is not
+    checked. The check does not choose which granule a reader reads.
 
     Parameters
     ----------
@@ -920,6 +922,9 @@ def check_ancillary_granule_dates(source_file_paths: dict[str, list[Path]], foot
     if times.size == 0:
         return
     t_min, t_max = times.min(), times.max()
+    one_day = np.timedelta64(1, "D")
+    day_start = t_min.astype("datetime64[D]").astype("datetime64[ns]")
+    day_end = t_max.astype("datetime64[D]").astype("datetime64[ns]") + one_day
     outside: list[str] = []
     for reader_key, paths in source_file_paths.items():
         reader = ReaderRegistry.get(reader_key)
@@ -927,7 +932,7 @@ def check_ancillary_granule_dates(source_file_paths: dict[str, list[Path]], foot
         if window is None:
             continue
         shift = reader.GRANULE_DATE_SHIFT
-        low, high = t_min - window + shift, t_max + window + shift
+        low, high = day_start - window + shift, day_end + window + shift
         window_note = f"window {window.astype('timedelta64[h]')} either side"
         if shift:
             window_note += (
@@ -944,10 +949,10 @@ def check_ancillary_granule_dates(source_file_paths: dict[str, list[Path]], foot
     if outside:
         listing = "\n".join(f"  - {line}" for line in outside)
         raise FmatchInputError(
-            f"{len(outside)} ancillary granule(s) are dated outside their reader's window around the Libera input's "
-            f"footprint times, {_format_utc(t_min)} to {_format_utc(t_max)}, so their values would be applied to the "
-            f"wrong day:\n{listing}\nList in the input manifest's files, instead of these, granules that overlap the "
-            "range given for each reader."
+            f"{len(outside)} ancillary granule(s) are dated outside their reader's window around the UTC days of the "
+            f"Libera input's footprint times, {_format_utc(t_min)} to {_format_utc(t_max)}, so their values would be "
+            f"applied to the wrong day:\n{listing}\nList in the input manifest's files, instead of these, granules "
+            "that overlap the range given for each reader."
         )
 
 
