@@ -389,7 +389,8 @@ def _crossing(day: str, lon: float, local_solar_hours: float) -> np.datetime64:
 
 @pytest.mark.usefixtures("north_test_grid")
 class TestNISEObservationTime:
-    """Each pixel is dated from its Age and timed at both GCOM-W crossings; each location serves its nearest one."""
+    """Each pixel is dated from its Age and timed at the GCOM-W crossings: a sea ice, permanent ice or ocean
+    pixel at both, and each location serves its nearest one; a snow-extent pixel at the descending crossing only."""
 
     # Pixel (1, 1) of the coarse Northern test grid, and its longitude there.
     _ROW, _COL = 1, 1
@@ -474,8 +475,8 @@ class TestNISEObservationTime:
     def test_a_box_with_mixed_ages_keeps_every_pixel(self, nise_granule_factory, monkeypatch):
         """Pixels last observed on different days are all served, each at its own nearest time.
 
-        A footprint keeps every location's latest observation within ``MAX_TIME_OFFSET``: dropping a neighbour observed
-        on another day would lower the footprint's coverage though NISE has a value there.
+        A footprint is served every location's nearest observation within ``MAX_TIME_OFFSET``: dropping a neighbour
+        observed on another day would lower the footprint's coverage though NISE has a value there.
 
         Writes one granule whose pixels alternate Age 1 and Age 5, queries the whole grid, and asserts all 16 pixels are
         served once each.
@@ -518,6 +519,9 @@ class TestNISEObservationTime:
 
         NSIDC gives Age 255 as the fill value for off-Earth and undetermined data pixels, so its observation day is
         unknown; dated on the file's date it would be served as a new observation.
+
+        Each case loads a granule of 2026-01-03 whose pixels are all snow-free land, 50 % sea ice or ocean, with Age
+        255, and asserts the loaded points hold no time at the test pixel's location.
         """
         path = granule("2026-01-03", code=code, age=255)
         assert self._pixel_times(NISEReader([path])._load_granule(path), pixel_lat, pixel_lon).size == 0
@@ -527,6 +531,9 @@ class TestNISEObservationTime:
 
         NISE grids snow extent from the morning (descending) passes alone, so the afternoon crossing never fed the
         value; offered as a candidate, it could pair a footprint with a pass that did not observe the pixel.
+
+        Loads a granule of 2026-01-03 of snow-free land (code 0) with Age 1 and asserts the test pixel has one time,
+        its 01:30 crossing on 2026-01-02.
         """
         path = granule("2026-01-03", code=0)
         times = self._pixel_times(NISEReader([path])._load_granule(path), pixel_lat, pixel_lon)
@@ -596,7 +603,7 @@ class TestNISEObservationTime:
         A NISE file holds data from before its date, so the next day's pass over a location near midnight reaches the
         run only through the file dated two days after the footprints' day.
 
-        Uses the grid's row 0, column 1 pixel, whose D+1 descending crossing is under an hour after 23:30 on D. Stages
+        Uses the grid's row 0, column 1 pixel, whose nearest crossing to 23:30 on D falls on D+1. Stages
         the files dated D, D+1 and D+2 at 10, 20 and 30 % sea ice with Age 1 (observed on D-1, D and D+1), checks that
         the pixel's nearest crossing to 23:30 on D is on D+1, and asserts 0.30 is served.
         """
@@ -617,7 +624,10 @@ class TestNISEObservationTime:
         """A granule with no ``Age`` SDS cannot be dated, so loading it raises ``KeyError`` naming the field.
 
         Without ``Age`` every pixel would have to be dated at the file's date, silently treating old observations as
-        new; the checked-in real subset dropped its ``Age`` fields, so it stands in for such a file.
+        new; the checked-in real subset has no ``Age`` fields, so it stands in for such a file.
+
+        Loads the checked-in subset itself, not the session copy that has an ``Age`` added, and asserts ``KeyError``
+        whose message names the ``'Age'`` SDS (scientific data set, an array in an HDF4 file).
         """
         path = fmatch_real_data_path / "NISE_AMSR2_20260611_subset.HDFEOS"
         with pytest.raises(KeyError, match="'Age' SDS"):
@@ -628,7 +638,7 @@ class TestNISEReaderRealSubset:
     """A real NISE_A2 (AMSR-2) granule for 2026-06-11, with both full hemisphere grids.
 
     The reader fixes the 721 x 721 EASE-Grid geometry, so the grids are not cut; the
-    ``Age`` fields were dropped, and the session copy read here has an ``Age`` of 1 added
+    subset has no ``Age`` fields, and the session copy read here has an ``Age`` of 1 added
     (``fmatch_real_ancillary_granules``). Northern ``Extent`` stays the first SDS and
     Southern the second, so the selection by dimension label runs as on the distributed
     file. Pinned values are the source granule's own.
@@ -711,7 +721,7 @@ class TestNISEReaderRealSubset:
 
         The AMSR-2 pole hole is coded 253 (suspect ice value), which belongs to no class: served as zeros it would report
         open conditions at the pole, and served as NaN it could be the sample nearest a footprint and displace another
-        day's observation of the same location. Unserved, it scores as no coverage, as a NaN sample did.
+        day's observation of the same location. Unserved, a footprint over it scores no coverage there.
 
         A box from 89.5 degrees north to the pole is queried, and it must return no samples.
         """
@@ -734,7 +744,16 @@ class TestNISEGranuleSpan:
     """``NISEReader.granule_span`` dates a granule from the ``RANGEDATETIME`` group of its ``coremetadata.0``."""
 
     def test_granule_without_a_date_raises(self, nise_file_factory):
-        """A granule with no date metadata cannot be checked against the input's day, so reading its span raises."""
+        """``NISEReader.granule_span`` raises ``ValueError`` for a granule that does not record the day it covers.
+
+        A run compares each granule's day with the footprint times to refuse a file from the wrong day, and the reader
+        dates every pixel back from that day by its ``Age``. A file with no date cannot be checked or dated, and
+        guessing its day could match footprints to snow and ice from another day, so the read stops and names the
+        missing field.
+
+        Writes a 2 x 2 granule of ocean without ``coremetadata.0``, the attribute that holds the date, and asserts the
+        error names ``RANGEBEGINNINGDATE``.
+        """
         path = nise_file_factory(
             north=np.full((2, 2), 255, dtype=np.uint8),
             south=np.full((2, 2), 255, dtype=np.uint8),

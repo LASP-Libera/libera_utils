@@ -216,10 +216,10 @@ def test_imager_run_accepts_the_neighbouring_days_of_every_daily_product(
 ):
     """An FMATCH-IMAGER manifest listing VIIRS AOD for D-1 to D+1 and NISE for D to D+2 runs and lists every granule.
 
-    Every daily and hourly product is listed for the day before and after the footprints' day, and NISE, whose file of
-    a date holds data from before that date, for the day and the two days after, so a footprint near midnight can take
-    the neighbouring day's observation; a date check that rejected those days would fail the run. Which granule a
-    reader selects is covered by ``TestVIIRSAODReaderNearestDay`` and ``TestNISEObservationTime``.
+    A production manifest lists VIIRS AOD for the day before, the day and the day after the footprints' day, and NISE,
+    whose file of a date holds data from before that date, for the day and the two days after, so a footprint near
+    midnight can take the neighbouring day's observation; a date check that rejected those files would fail the run.
+    Which granule a reader selects is covered by ``TestVIIRSAODReaderNearestDay`` and ``TestNISEObservationTime``.
 
     Lists day-shifted copies of the real AOD granule for 2026-06-10 and 2026-06-12 and of the real NISE granule for
     2026-06-12 and 2026-06-13 beside the staged 2026-06-11 granules, runs the entrypoint, and asserts the run

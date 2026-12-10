@@ -217,13 +217,13 @@ class TestVIIRSAODReaderRealSubset:
         assert (points.times.astype("datetime64[D]") == np.datetime64("2026-06-11")).all()
 
     def test_fill_and_out_of_range_cells_are_nan(self, reader):
-        """On a real granule, fill cells are NaN and every remaining value lies in its field's valid range.
+        """On a real granule, no fill value is loaded as a number and every loaded value lies in its valid range.
 
         This checks the masking against the provider's own attributes rather than the synthetic fixture's: an unmasked
         -999 fill would show up as a negative AOD or an unknown aerosol code.
 
-        Asserts the loaded AOD has exactly 25191 finite cells (the source granule's count inside the valid range), no
-        AOD below 0, and only aerosol-type codes 0 to 7.
+        Loads the granule and asserts exactly 25191 cells hold a finite AOD (the source granule's count inside the
+        valid range), no AOD is below 0, and the aerosol-type codes are all 0 to 7.
         """
         points = reader._load_granule(reader.file_paths[0])
         aod, aerosol_type = points.values[_AOD_AXIS], points.values[_TYPE_AXIS]
@@ -261,7 +261,15 @@ class TestVIIRSAODGranuleSpan:
     """``VIIRSAODReader.granule_span`` dates a granule from its ``time_coverage_start`` / ``time_coverage_end`` attributes."""
 
     def test_granule_without_a_date_raises(self, aod_noaa20_file_factory):
-        """A granule with no date metadata cannot be checked against the input's day, so reading its span raises."""
+        """``VIIRSAODReader.granule_span`` raises ``ValueError`` for a granule that does not record the day it covers.
+
+        A run compares each granule's day with the footprint times to refuse a file from the wrong day, and the reader
+        times every cell from that day. A file with no date cannot be checked or timed, and guessing its day could
+        match footprints to aerosol from another day, so the read stops and names the missing attribute.
+
+        Writes a synthetic granule without the ``time_coverage_start`` and ``time_coverage_end`` attributes and asserts
+        the error names ``time_coverage_start``.
+        """
         path = aod_noaa20_file_factory(day=None)
 
         with pytest.raises(ValueError, match="time_coverage_start"):
