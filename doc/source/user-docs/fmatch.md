@@ -156,15 +156,17 @@ nearer:
 
 - CERES SSF and CLDPIX carry a time per sample, and ERA5 one per hourly step; those times are used.
 - VIIRS AOD's daily grid records only its UTC day. Each cell is timed at NOAA-20's daytime overpass of its longitude,
-  13:30 local solar time, within that day, and the nearest pass in time is served. A cell with no retrieval that day
-  (fill in every field) is not loaded, and nothing more than 36 hours from the footprint is served.
+  13:30 local solar time (mean solar time at that longitude: UTC plus one hour for every 15 degrees east), within that
+  day, and the nearest pass in time is served. A cell with no retrieval that day (fill in every field) is not loaded,
+  and nothing more than 36 hours from the footprint is served.
 - NISE records each pixel's `Age`, the days since its input data were acquired. A pixel is dated on the file's date
-  minus its `Age` and timed at the GCOM-W crossings of its longitude that day its value can come from: 01:30 local
-  solar time for snow-free land and snow, which NISE grids from the morning passes, and both 01:30 and 13:30 for sea
-  ice, permanent ice and ocean. A pixel whose `Age` is fill is not loaded, except permanent ice, which a distributed
-  granule gives a fill `Age` nearest the South Pole: it does not change from day to day, so it is dated a day before
-  the file's date. At each location the one observation nearest the footprint is served, and nothing more than 7 days
-  from the footprint, and an observation repeated in several files is served once.
+  minus its `Age`, and timed at the moments GCOM-W passed over its longitude that day: 01:30 local solar time on the
+  descending pass and 13:30 on the ascending pass. Snow-free land and snow come from the 01:30 passes alone, so they
+  are timed at 01:30; sea ice, permanent ice and ocean come from both passes, so each is timed at both. A pixel
+  whose `Age` is fill is not loaded, except permanent ice, which a distributed granule gives a fill `Age` nearest the
+  South Pole: it does not change from day to day, so it is dated a day before the file's date. At each
+  location the one observation nearest the footprint is served, and nothing more than 7 days from the footprint, and
+  an observation repeated in several files is served once.
 
 Before a product is written, the runner checks each granule's date against the Libera input's footprint times: a
 granule whose own time span, read from its metadata (`AncillaryReader.granule_span`), does not overlap the footprint

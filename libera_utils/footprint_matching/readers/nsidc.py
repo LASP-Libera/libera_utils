@@ -36,8 +36,8 @@ gridded product of both passes, and NISE does not record which one a sea ice, pe
 ice or ocean pixel came from, so those are served twice, at both crossings. A run for
 day D stages the files dated D, D+1 and D+2, whose newest data fall on D-1 to D+1; every
 staged day is read, and each location in a footprint's box serves its own sample nearest
-the footprint in time (``TimeMatch.NEAREST_AT_LOCATION``), so every pixel keeps its
-latest observation up to ``MAX_TIME_OFFSET`` (7 days) from the footprint, and a pixel
+the footprint in time (``TimeMatch.NEAREST_AT_LOCATION``), so every pixel is served its
+observation nearest the footprint, up to ``MAX_TIME_OFFSET`` (7 days) away, and a pixel
 repeated in several files with the same observation is served once.
 
 NISE Extent encoding
@@ -201,7 +201,8 @@ _AGE_FILL: int = 255
 # Age is fill is dated this many days before the file, and the granule date check shifts NISE's window by it.
 _NEWEST_DATA_AGE_DAYS: int = 1
 # NISE carries an observation forward for up to 254 days (NSIDC, NISE_A2 user guide, Table 1); one more than a week
-# old no longer describes the surface. As MAX_TIME_OFFSET it is also the granule window, so it must exceed two days.
+# from the footprint is too stale to describe the surface, so it is not served. As MAX_TIME_OFFSET it is also the
+# granule window, so it must exceed two days.
 _STALEST_OBSERVATION_DAYS: int = 7
 
 # GCOM-W's crossings of every longitude, local solar time: ascending at 13:30 (JAXA, GCOM-W
@@ -288,7 +289,7 @@ class NISEReader(PassReader):
         ``"Sea_Ice_Concentration"`` and ``"Snow_Free_Land"``.
     PASS_WINDOW : None
         ``NEAREST_AT_LOCATION`` keeps no pass together: each location serves its own
-        nearest sample, so a footprint keeps every pixel's latest observation.
+        nearest sample, so a footprint is served every location's nearest observation.
     MAX_TIME_OFFSET : np.timedelta64
         7 days: an observation farther than a week from the footprint time is not served.
         It exceeds the two days from the start of a footprint's day to the start of a
@@ -373,8 +374,8 @@ class NISEReader(PassReader):
     def _build_transformer(self, epsg: int) -> object:
         """Build an ``epsg`` → WGS84 transformer for one hemisphere's pixel centers.
 
-        Called once per hemisphere from :meth:`_load_granule`, which the base class
-        runs once per staged granule. CRS objects (not
+        Called from :meth:`_compute_latlon_grid`, which :meth:`_load_granule` runs once per
+        hemisphere. CRS objects (not
         bare EPSG strings) avoid the pyproj FutureWarning about authority-based CRS
         construction.
 
@@ -382,6 +383,12 @@ class NISEReader(PassReader):
         ----------
         epsg : int
             Source CRS EPSG code (3408 for EASE-Grid North, 3409 for South).
+
+        Returns
+        -------
+        object
+            A ``pyproj.Transformer`` from EASE-Grid (x easting, y northing, in meters) to WGS84 (longitude,
+            latitude, in degrees).
         """
         return pyproj.Transformer.from_crs(
             pyproj.CRS.from_epsg(epsg),  # NSIDC EASE-Grid (azimuthal equal-area)

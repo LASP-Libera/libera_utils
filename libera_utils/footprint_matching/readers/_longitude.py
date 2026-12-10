@@ -45,10 +45,13 @@ def utc_of_local_solar_time(lons: np.ndarray, day: np.datetime64, local_solar_ho
     day: a longitude whose local solar time is reached just before 00:00 UTC is given that day's late instant, not
     the previous day's.
 
+    Local solar time here is mean solar time, 15 degrees of longitude per hour. The equation of time, up to about
+    16 minutes, is not applied.
+
     Parameters
     ----------
     lons : np.ndarray
-        Longitudes in degrees east, any convention (-180..180 or 0..360). NaN gives NaT.
+        Longitudes in degrees east, any convention (-180..180 or 0..360). A non-finite longitude gives NaT.
     day : np.datetime64
         The UTC day, at any resolution; only its date is used.
     local_solar_hours : float

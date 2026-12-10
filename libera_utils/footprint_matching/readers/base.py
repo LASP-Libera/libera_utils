@@ -9,7 +9,7 @@ value is transformed exactly once on its way into a FMATCH product.
 Three concrete contracts
 ------------------------
 * :class:`StaticReader` -- the source is one body of data for the staged period: a
-  daily composite, a yearly map, or swath data carrying a time per sample. The reader
+  yearly map, or swath data carrying a time per sample. The reader
   loads it once (:meth:`StaticReader._load_native`) as :class:`~libera_utils.footprint_matching.types.GridSamples`,
   :class:`~libera_utils.footprint_matching.types.PointSamples`, or a native that answers box queries itself (see
   ``_BoxNative``); the base class indexes a point cloud and answers every query
@@ -18,8 +18,9 @@ Three concrete contracts
   hourly steps). The reader lists the step times (:meth:`SteppedGridReader._step_times`)
   and loads one step on demand (:meth:`SteppedGridReader._load_step`); the base class
   keeps only the step nearest the footprint time in memory.
-* :class:`PassReader` -- the source is swath data in hourly granules, each with a time
-  per sample (CERES SSF, CLDPIX). The reader reads a granule's time span
+* :class:`PassReader` -- the source is time-stamped samples in granules that each span a
+  time range: hourly swath data with a time per sample (CERES SSF, CLDPIX), or daily grids
+  whose samples are given estimated observation times (VIIRS AOD, NISE). The reader reads a granule's time span
   (:meth:`AncillaryReader.granule_span`) and loads one granule as points
   (:meth:`PassReader._load_granule`); the base class holds only the granules whose span
   lies within ``MAX_TIME_OFFSET`` of the current footprint time.
@@ -858,7 +859,7 @@ class AncillaryReader(abc.ABC):
 class StaticReader(AncillaryReader):
     """A reader whose source is one body of data for the staged period.
 
-    Covers the ``DAILY`` sources (one composite or map per period), and a
+    Covers the ``DAILY`` sources (one map per period), and a
     ``NEAREST_PASS`` source small enough to hold whole. The subclass loads the whole
     source once in :meth:`_load_native`; this class indexes it (a point cloud into 1
     degree bins) and serves every query from memory.

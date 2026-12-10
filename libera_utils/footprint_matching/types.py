@@ -168,7 +168,7 @@ class TimeMatch(enum.Enum):
         The source is a fixed grid whose cells each carry their own observation time,
         which differs from cell to cell (NISE snow/ice, whose cells record their age).
         At each location in the box, the one sample nearest the footprint time is served,
-        whichever staged granule holds it, so every location keeps its own latest
+        whichever staged granule holds it, so every location is served its own nearest
         observation and the same observation repeated in several granules is served once.
         A sample farther than ``MAX_TIME_OFFSET`` from the footprint time is not served.
     """

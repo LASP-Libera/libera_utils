@@ -15,13 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- FMATCH readers match each footprint to the co-located observation nearest it in time across every staged day, so a manifest lists each daily and hourly ancillary product for the day before, the day and the day after the footprints' day, except NISE, listed for the day and the two days after since a NISE file holds data from before its date. The VIIRS AOD and NISE readers read all three days, and their `GRANULE_DATE_WINDOW` is now one day, like the other readers'; NISE's is shifted a day later, so its files dated D, D+1 and D+2 are accepted for footprints on D and the file dated D-1 raises `FmatchInputError`. FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME values near the day boundary can come from a neighbouring day.
+- FMATCH readers match each footprint to the co-located observation nearest it in time across every staged day, so a manifest lists each daily and hourly ancillary product for the day before, the day and the day after the footprints' day, except NISE, listed for the day and the two days after since a NISE file holds data from before its date. The VIIRS AOD and NISE readers read all three days, and their `GRANULE_DATE_WINDOW` is one day, like the other readers'; NISE's is shifted a day later, so its files dated D, D+1 and D+2 are accepted for footprints on D and the file dated D-1 raises `FmatchInputError`. FMATCH-IMAGER and FMATCH-IMAGER-CAMTIME values near the day boundary can come from a neighbouring day.
 - **BREAKING:** `VIIRSAODReader` is a `PassReader` with `TIME_MATCH` `nearest_pass`: each 1° cell is timed at NOAA-20's 13:30 local-solar-time overpass of its longitude within the granule's UTC day, `PASS_WINDOW` is 6 h and `MAX_TIME_OFFSET` 36 h. A cell where every field is fill is not loaded.
 - **BREAKING:** `NISEReader` is a `PassReader` with `TIME_MATCH` `nearest_at_location`. It reads each pixel's `Age` and dates the pixel on the file's date minus its `Age`, and times it at GCOM-W's 01:30 local-solar-time descending crossing of its longitude, plus the 13:30 ascending crossing for sea ice, permanent ice and ocean, whose daily product uses both passes (snow extent uses the morning passes alone). A pixel that belongs to no surface class is not loaded, nor is one whose `Age` is fill, except permanent ice, which is dated a day before the file's date. `MAX_TIME_OFFSET` is 7 days: an observation more than a week from the footprint time is not served, and its location scores no coverage. A granule with no `Age` SDS raises `KeyError`.
 
 ### Removed
 
-- **BREAKING:** `AncillaryReader.single_file_path`. No reader reads exactly one granule per period any more; use `file_paths`.
+- **BREAKING:** `AncillaryReader.single_file_path`. No reader reads exactly one granule per period; use `file_paths`.
 
 ## [5.34.0] - 2026-12-10
 
