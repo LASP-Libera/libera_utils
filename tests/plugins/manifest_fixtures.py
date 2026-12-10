@@ -47,7 +47,7 @@ FMATCH_STAGED_GRANULE_NAMES: dict[DataProductIdentifier, str] = {
         "ECMWF_ERA5-SINGLE-LEVEL_ERA5_20260611T000000_20260611T010000_R20260812T161100000000.nc"
     ),
     DataProductIdentifier.anc_ceres_noaa20_ssf: "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.2026061100.nc",
-    DataProductIdentifier.anc_modis_igbp: "MODIS-IGBP_061_20261020_R20261020T120000000000.zip",
+    DataProductIdentifier.anc_modis_igbp: "MODIS-IGBP_061_2025_R20261020T120000000000.zip",
     DataProductIdentifier.anc_nsidc_ice_snow: "NISE_AMSR2_20260611.HDFEOS",
     DataProductIdentifier.anc_viirs_noaa20_aod: "AERDB_D3_VIIRS_NOAA20.A2026162.021.2026166001045.nc",
 }

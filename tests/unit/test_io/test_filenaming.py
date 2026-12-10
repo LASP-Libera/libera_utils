@@ -1141,7 +1141,7 @@ def test_LiberaVersionPartitionedDataProductFilename_rejects_daily_filenames(pro
 
 # The name form of each version-partitioned ancillary product's version archive, as error messages give it.
 VERSION_ARCHIVE_FORMS = {
-    DataProductIdentifier.anc_modis_igbp: "MODIS-IGBP_<collection>_<production YYYYMMDD>_<revision>.zip",
+    DataProductIdentifier.anc_modis_igbp: "MODIS-IGBP_<collection>_<map YYYY>_<revision>.zip",
     DataProductIdentifier.anc_nsidc_land_ocean_mask: (
         "NSIDC-LAND-OCEAN-MASK_<version>_<publication YYYYMMDD>_<revision>.zip"
     ),
@@ -1153,10 +1153,16 @@ VERSION_ARCHIVE_FORMS = {
     [dpi for dpi in DataProductIdentifier if dpi.partition_scheme is PartitionScheme.VERSION],
 )
 def test_LiberaDataProductFilename_rejects_version_partitioned_products(product_id):
-    """A version-partitioned product named with a time range is rejected where it is constructed, with the form to use
+    """A product that has no file per day cannot be named in the daily form, and the error says what to use.
 
-    An ancillary one is ingested in its version archive; a Libera one is named by
-    LiberaVersionPartitionedDataProductFilename. from_file_path gives the same message rather than a generic one.
+    Products such as an ADM, IGBP or the land/ocean mask apply over long periods and are stored by version. If one
+    were accepted under a daily name it would be archived under a date and never found by version, so the name is
+    refused where it is made, with a message that tells the person which form to use: the version archive for an
+    ancillary product, or ``LiberaVersionPartitionedDataProductFilename`` for a Libera one.
+
+    For every version-partitioned product, a daily-form name is built three ways: from a string, from its parts
+    with ``from_filename_parts``, and through ``AbstractValidFilename.from_file_path``. Each must raise
+    ``ValueError`` with the same message naming the right form.
     """
     filename = (
         f"LIBERA_{product_id.data_level}_{product_id}_V1-2-3_20270102T000000_20270103T000000_R20270102T112233000000.nc"
@@ -1431,7 +1437,17 @@ def _accepting_classes(name):
 def test_ancillary_sample_upstream_names_parse(
     fmatch_real_data_path, sample, filename_class, product, version, applicable_date, archive_prefix
 ):
-    """Each sample's upstream name resolves to its one class, product, version, date and archive prefix."""
+    """The name each provider gives a real file is recognised as exactly one product.
+
+    External files are ingested under their providers' names, so everything the SDC records about one, and where it
+    is stored, comes from parsing that name. A name that two classes accepted, or that parsed to the wrong product
+    or date, would file the data in the wrong place.
+
+    For each real sample file in the test data, the provider's name (the sample's name without ``_subset``) is
+    parsed, and the test checks that only one class accepts it and that its product, version, applicable date (the
+    UTC day the file's data is for) and archive prefix (the folder it is stored under in its bucket) are the
+    expected ones.
+    """
     sample_path = fmatch_real_data_path / sample
     assert sample_path.exists()
     _assert_upstream_name_parses(
@@ -1467,7 +1483,16 @@ def _assert_upstream_name_parses(name, filename_class, product, version, applica
     ],
 )
 def test_era5_name_built_from_sample_round_trips(fmatch_real_data_path, sample, product):
-    """An ERA5 name built by the SDC scheme from a sample's own times parses back to the same parts."""
+    """An ERA5 name built from a file's own times reads back as the same product, version and times.
+
+    ERA5 downloads arrive with no usable name, so the SDC names them. The name that is built must be one the SDC
+    then reads back unchanged, or a file would be stored under one day and looked up under another.
+
+    The first and last hourly steps are read from a real ERA5 sample, and the end is set one hour after the last
+    step, because a file's coverage ends at the first instant after its data. A name is built from those times, then
+    parsed, and the product, version, start, revision, applicable date (the UTC day the file's data is for) and
+    archive prefix (the folder it is stored under) must match what went in.
+    """
     xr = pytest.importorskip("xarray")
     with xr.open_dataset(fmatch_real_data_path / sample) as ds:
         valid_times = ds["valid_time"].values
@@ -1520,16 +1545,10 @@ def test_era5_name_built_from_sample_round_trips(fmatch_real_data_path, sample, 
             id="nise-day",
         ),
         pytest.param(
-            "MODIS-IGBP_061_20250724_R20261020T120000000000.zip",
-            dt.datetime(2025, 7, 24, tzinfo=dt.UTC),
-            dt.datetime(2027, 7, 24, tzinfo=dt.UTC),
-            id="version-archive-igbp",
-        ),
-        pytest.param(
-            "MODIS-IGBP_061_20240229_R20261020T120000000000.zip",
-            dt.datetime(2024, 2, 29, tzinfo=dt.UTC),
-            dt.datetime(2026, 3, 1, tzinfo=dt.UTC),
-            id="version-archive-igbp-leap-day",
+            "MODIS-IGBP_061_2024_R20261020T120000000000.zip",
+            dt.datetime(2024, 1, 1, tzinfo=dt.UTC),
+            dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
+            id="version-archive-igbp-map-year",
         ),
         pytest.param(
             "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip", None, None, id="version-archive-mask"
@@ -1543,8 +1562,16 @@ def test_era5_name_built_from_sample_round_trips(fmatch_real_data_path, sample, 
     ],
 )
 def test_ancillary_names_give_their_coverage(name, utc_start, utc_end):
-    """Every ancillary class gives the UTC period its file is used for as utc_start and utc_end; None means the name
-    gives no coverage."""
+    """Each ancillary filename class reports the UTC period its file is used for.
+
+    The SDC records this period with the file and uses it to decide which file a day of processing reads, so a
+    wrong start or end would hand an algorithm the wrong hour's, day's or year's data, or none.
+
+    One name per class is parsed and its ``utc_start`` and ``utc_end`` compared with the period that name should
+    cover: an hour, a day, a granule's own span, a file's hourly steps, or for IGBP the year its map describes.
+    Every end is the first instant after the period. The land/ocean mask expects ``None`` for both, since it is
+    used at every time.
+    """
     fn = filenaming.AbstractValidFilename.from_file_path(name)
 
     assert fn.filename_parts.utc_start == utc_start
@@ -1618,7 +1645,15 @@ def test_ancillary_names_give_their_coverage(name, utc_start, utc_end):
     ],
 )
 def test_ancillary_names_beyond_the_samples(name, filename_class, expected):
-    """Real name forms the samples do not show are accepted by their class alone and parse to the expected parts."""
+    """Valid provider names that the sample files do not happen to show are still accepted.
+
+    The samples cover one file of each product, but providers also use other values in the same form: another
+    production strategy, another satellite orbit, a granule that ends after midnight. A class that only accepted
+    the sample's exact shape would reject real files at ingest.
+
+    Each case is a real name with a field the samples lack. Only its own class may accept it, and the parts named
+    in the case must parse to the expected values.
+    """
     assert _accepting_classes(name) == [filename_class]
     fn = filename_class(name)
 
@@ -1719,44 +1754,48 @@ def test_ancillary_names_beyond_the_samples(name, filename_class, expected):
             id="archive-daily-product",
         ),
         pytest.param(
-            "MODIS-IGBP_061-2025_20250724_R20261020T120000000000.zip",
+            "MODIS-IGBP_061-2025_2024_R20261020T120000000000.zip",
             filenaming.AncillaryVersionArchiveFilename,
             id="archive-version-punctuation",
         ),
         pytest.param(
-            "MODIS-IGBP_061_20250724_R20261320T120000000000.zip",
+            "MODIS-IGBP_061_2024_R20261320T120000000000.zip",
             filenaming.AncillaryVersionArchiveFilename,
             id="archive-revision-month-13",
         ),
         pytest.param(
-            "MODIS-IGBP_061_20250724_R20261020T120000000000.tar.gz",
+            "MODIS-IGBP_061_2024_R20261020T120000000000.tar.gz",
             filenaming.AncillaryVersionArchiveFilename,
             id="archive-extension",
         ),
         pytest.param(
             "MODIS-IGBP_061_R20261020T120000000000.zip",
             filenaming.AncillaryVersionArchiveFilename,
-            id="archive-no-production-date",
+            id="archive-igbp-no-map-year",
         ),
         pytest.param(
             "NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip",
             filenaming.AncillaryVersionArchiveFilename,
-            id="archive-mask-no-production-date",
+            id="archive-mask-no-publication-date",
         ),
         pytest.param(
-            "MODIS-IGBP_061_20251324_R20261020T120000000000.zip",
+            "NSIDC-LAND-OCEAN-MASK_1_20001301_R20261020T120000000000.zip",
             filenaming.AncillaryVersionArchiveFilename,
-            id="archive-production-date-month-13",
-        ),
-        pytest.param(
-            "MODIS-IGBP_2025_20250724_R20261020T120000000000.zip",
-            filenaming.AncillaryVersionArchiveFilename,
-            id="archive-igbp-collection-not-three-digits",
+            id="archive-mask-publication-date-month-13",
         ),
     ],
 )
 def test_ancillary_malformed_names_rejected(name, filename_class):
-    """A malformed name is rejected by its class at construction, and no class accepts it."""
+    """A name with one broken field is rejected, by its own class and by the lookup that tries every class.
+
+    A file is archived and recorded from its name alone, so a name that parsed with a wrong field would be stored
+    under the wrong product, date or version. Rejecting it where it is first read lets the person who named the
+    file fix it.
+
+    Each case is a valid name with one fault: a field out of range, a missing or extra field, another product's
+    name, or a wrong extension. The case is given first to the class that owns the form, which must raise, and
+    then to ``AbstractValidFilename.from_file_path``, which must find no other class that accepts it.
+    """
     with pytest.raises(ValueError, match="failed validation|is not a valid"):
         filename_class(name)
 
@@ -1765,17 +1804,75 @@ def test_ancillary_malformed_names_rejected(name, filename_class):
 
 
 @pytest.mark.parametrize(
-    ("name", "product", "collection", "version", "production_date", "utc_start", "utc_end", "archive_prefix"),
+    ("name", "product"),
     [
+        pytest.param(
+            "MODIS-IGBP_2025_2024_R20261020T120000000000.zip",
+            DataProductIdentifier.anc_modis_igbp,
+            id="igbp-collection-not-three-digits",
+        ),
         pytest.param(
             "MODIS-IGBP_061_20250724_R20261020T120000000000.zip",
             DataProductIdentifier.anc_modis_igbp,
+            id="igbp-date-where-the-map-year-goes",
+        ),
+        pytest.param(
+            "MODIS-IGBP_061_24_R20261020T120000000000.zip",
+            DataProductIdentifier.anc_modis_igbp,
+            id="igbp-two-digit-map-year",
+        ),
+        pytest.param(
+            "NSIDC-LAND-OCEAN-MASK_1_2000_R20261020T120000000000.zip",
+            DataProductIdentifier.anc_nsidc_land_ocean_mask,
+            id="mask-year-where-the-publication-date-goes",
+        ),
+    ],
+)
+def test_version_archive_named_out_of_form_is_told_its_form(name, product):
+    """A version archive whose name is not in its product's form is refused with the form to use.
+
+    An IGBP archive is named by its three-digit collection and the four-digit year its map describes, and a mask
+    archive by its version and a full publication date. The two are easy to mix up, and a person building an
+    archive by hand, or handing one to ``s3-utils put``, needs to be told the right form, not shown a pattern that
+    failed to match.
+
+    Each case breaks the form in one field: a collection that is not three digits, a full date or a two-digit year
+    where IGBP's map year goes, and a bare year where the mask's publication date goes. Both the archive class and
+    ``AbstractValidFilename.from_file_path``, the lookup that tries every class, must raise ``ValueError`` whose
+    message contains the product's archive name form.
+    """
+    with pytest.raises(ValueError, match="Name it") as excinfo:
+        filenaming.AncillaryVersionArchiveFilename(name)
+    assert VERSION_ARCHIVE_FORMS[product] in str(excinfo.value)
+
+    with pytest.raises(ValueError, match="Name it") as excinfo:
+        filenaming.AbstractValidFilename.from_file_path(name)
+    assert VERSION_ARCHIVE_FORMS[product] in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    (
+        "name",
+        "product",
+        "collection",
+        "version",
+        "map_year",
+        "publication_date",
+        "utc_start",
+        "utc_end",
+        "archive_prefix",
+    ),
+    [
+        pytest.param(
+            "MODIS-IGBP_061_2024_R20261020T120000000000.zip",
+            DataProductIdentifier.anc_modis_igbp,
             "061",
-            "20250724",
-            dt.date(2025, 7, 24),
-            dt.datetime(2025, 7, 24, tzinfo=dt.UTC),
-            dt.datetime(2027, 7, 24, tzinfo=dt.UTC),
-            "MODIS-IGBP/061/20250724",
+            "2024",
+            2024,
+            None,
+            dt.datetime(2024, 1, 1, tzinfo=dt.UTC),
+            dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
+            "MODIS-IGBP/061/2024",
             id="igbp",
         ),
         pytest.param(
@@ -1783,6 +1880,7 @@ def test_ancillary_malformed_names_rejected(name, filename_class):
             DataProductIdentifier.anc_nsidc_land_ocean_mask,
             None,
             "1",
+            None,
             dt.date(2000, 1, 1),
             None,
             None,
@@ -1792,12 +1890,20 @@ def test_ancillary_malformed_names_rejected(name, filename_class):
     ],
 )
 def test_version_archive_name_parses(
-    name, product, collection, version, production_date, utc_start, utc_end, archive_prefix
+    name, product, collection, version, map_year, publication_date, utc_start, utc_end, archive_prefix
 ):
-    """A version archive's name gives its product, collection, version, date, revision, coverage and archive prefix:
-    IGBP's version and partition key are its production date, it is stored by collection and production date and
-    covers two calendar years from that date; the mask's version is the one in its name, and it is stored by version
-    and has no coverage."""
+    """A version archive's name gives everything the SDC records about the archive.
+
+    IGBP and the land/ocean mask each arrive as one zip per version, and the zip's name is the only source for
+    where it is stored, which version it is, and which observations it is used for. A field read wrongly here
+    would put a year's land cover under the wrong year or the wrong folder.
+
+    One IGBP name and one mask name are parsed and every part compared with what the name says. For IGBP the
+    version and partition key are the year its map describes, it is stored under its collection and that year,
+    and it covers that calendar year. For the mask the version is the one in its name, it is stored under that
+    version, it carries its publication date, and it has no coverage because it is used at every time. The full
+    path the archive is stored at in a bucket is checked too, and that the archive is not treated as a daily file.
+    """
     fn = filenaming.AbstractValidFilename.from_file_path(name)
 
     assert type(fn) is filenaming.AncillaryVersionArchiveFilename
@@ -1807,7 +1913,8 @@ def test_version_archive_name_parses(
     assert fn.filename_parts.version == version
     assert fn.version == version
     assert fn.partition_key == version
-    assert fn.filename_parts.production_date == production_date
+    assert fn.filename_parts.map_year == map_year
+    assert fn.filename_parts.publication_date == publication_date
     assert fn.filename_parts.revision == dt.datetime(2026, 10, 20, 12, tzinfo=dt.UTC)
     assert fn.filename_parts.utc_start == utc_start
     assert fn.filename_parts.utc_end == utc_end
@@ -1832,7 +1939,7 @@ def test_version_archive_covers_every_version_partitioned_ancillary_product():
 ARCHIVE_MEMBER_SAMPLES = [
     pytest.param(
         "MCD12Q1.A2025001.h21v07.061.2026293135651_subset.hdf",
-        "MODIS-IGBP_061_20261020_R20261020T120000000000.zip",
+        "MODIS-IGBP_061_2025_R20261020T120000000000.zip",
         filenaming.ModisIgbpFilename,
         DataProductIdentifier.anc_modis_igbp,
         "061",
@@ -1853,7 +1960,17 @@ ARCHIVE_MEMBER_SAMPLES = [
 def test_archive_member_sample_names_parse_only_inside_their_archive(
     fmatch_real_data_path, sample, archive_name, member_class, product, version
 ):
-    """A member sample's upstream name parses as its product's member, and is not ingestable on its own."""
+    """A file that belongs inside a version archive is recognised there, and refused on its own.
+
+    An IGBP tile or a mask grid is one of many files that make up a version, and the SDC stores the version as one
+    zip. A reader needs to pick these files out of the zip by name, but a loose one must not be ingested alone,
+    or the archive would hold part of a version with no way to tell.
+
+    For a real tile and a real grid from the test data, the provider's name is parsed through its archive's
+    ``member_filename``, from inside a directory of the zip. It must come back as the product's member class with
+    the right product and version and no coverage. Asking for its archive prefix must raise ``TypeError``, and
+    parsing the loose name with ``from_file_path`` must raise ``ValueError`` naming the archive form to use.
+    """
     sample_path = fmatch_real_data_path / sample
     assert sample_path.exists()
     upstream_name = sample.replace("_subset", "")
@@ -1877,9 +1994,9 @@ def test_archive_member_sample_names_parse_only_inside_their_archive(
 @pytest.mark.parametrize(
     ("archive_name", "member_name"),
     [
-        pytest.param("MODIS-IGBP_061_20250724_R20261020T120000000000.zip", "00README.txt", id="readme"),
+        pytest.param("MODIS-IGBP_061_2024_R20261020T120000000000.zip", "00README.txt", id="readme"),
         pytest.param(
-            "MODIS-IGBP_061_20250724_R20261020T120000000000.zip",
+            "MODIS-IGBP_061_2024_R20261020T120000000000.zip",
             "EASE2_M36km.LOCImask_land50_coast0km.964x406.bin",
             id="other-products-file",
         ),
@@ -1897,7 +2014,15 @@ def test_archive_member_sample_names_parse_only_inside_their_archive(
     ],
 )
 def test_archive_member_filename_is_none_for_other_files(archive_name, member_name):
-    """A file in the archive that is not one of the product's files gives None rather than raising."""
+    """Files in an archive that are not the product's data are passed over, not treated as errors.
+
+    Providers ship a README, browse images and other grids alongside the data, and those end up in the zip. A
+    reader looping over the zip must be able to skip them, so the answer for such a file is ``None``.
+
+    Each case asks an IGBP or mask archive about one name that is not its product's data: a README, another
+    product's file, an image, a grid of a region the SDC does not use, and a directory entry. Each must give
+    ``None``.
+    """
     archive = filenaming.AncillaryVersionArchiveFilename(archive_name)
 
     assert archive.member_filename(member_name) is None
@@ -1915,8 +2040,15 @@ def test_archive_member_filename_is_none_for_other_files(archive_name, member_na
     ],
 )
 def test_archive_member_filename_raises_for_a_damaged_member(member_name, message):
-    """A name in the product's file form whose fields do not parse raises rather than being skipped as None."""
-    archive = filenaming.AncillaryVersionArchiveFilename("MODIS-IGBP_061_20250724_R20261020T120000000000.zip")
+    """A file that looks like the product's data but has a bad field is an error, not something to skip.
+
+    Skipping it would quietly leave a tile out of the map. A damaged or misplaced data file means the archive was
+    built wrongly, and the person who built it needs to hear that.
+
+    An IGBP archive is asked about a tile whose day of year does not exist, and about a daily product's file placed
+    in it. Each must raise ``ValueError`` with a message that says what is wrong with that name.
+    """
+    archive = filenaming.AncillaryVersionArchiveFilename("MODIS-IGBP_061_2024_R20261020T120000000000.zip")
 
     with pytest.raises(ValueError, match=message):
         archive.member_filename(member_name)
@@ -1966,7 +2098,14 @@ def test_ancillary_parse_only_class_cannot_build_a_name():
 
 
 def test_era5_name_revision_defaults_to_now():
-    """Without a revision, the ERA5 name records the current UTC time."""
+    """An ERA5 name built without a revision is stamped with the current UTC time.
+
+    The revision tells two downloads of the same day apart, and the newer one is the one used. Defaulting it to the
+    time the file is named means a second download is always the newer revision without the caller working it out.
+
+    The clock is read before and after building a name with no revision given, and the revision in the name must
+    fall between the two readings.
+    """
     before = dt.datetime.now(tz=dt.UTC)
     fn = filenaming.Era5Filename.from_filename_parts(
         product_name=DataProductIdentifier.anc_era5_single_level,
@@ -2100,8 +2239,8 @@ def test_L0Filename_has_no_partition_key_or_version(name):
         (filenaming.NsidcLandOceanMaskFilename, "EASE2_M36km.LOCImask_land50_coast0km.964x406.bin", "1", None),
         (
             filenaming.AncillaryVersionArchiveFilename,
-            "MODIS-IGBP_061_20250724_R20261020T120000000000.zip",
-            "20250724",
+            "MODIS-IGBP_061_2024_R20261020T120000000000.zip",
+            "2024",
             dt.datetime(2026, 10, 20, 12, tzinfo=dt.UTC),
         ),
         (
@@ -2113,7 +2252,16 @@ def test_L0Filename_has_no_partition_key_or_version(name):
     ],
 )
 def test_ancillary_partition_key_version_and_revision(filename_class, name, partition_key, revision):
-    """An ancillary file's key is in its product's scheme, its version as named, and its revision the time it carries"""
+    """Each ancillary file reports the partition key, version and revision the SDC records for it.
+
+    These three values are how a file is found again: the key says which hour, day or version it belongs to, the
+    version which release of the provider's product it is, and the revision which of two copies is newer. They must
+    be in one agreed form for every product, whatever the provider's name looks like.
+
+    One name per class is parsed. Its partition key must be in the form of its product's scheme (an hour, a date,
+    or a version, which for an IGBP archive is the year its map describes), its ``version`` must be the one parsed
+    from the name, and its ``revision`` must be the time the name carries, or ``None`` where the name carries none.
+    """
     filename = filename_class(name)
     assert filename.partition_key == partition_key
     assert filename.version == filename.filename_parts.version

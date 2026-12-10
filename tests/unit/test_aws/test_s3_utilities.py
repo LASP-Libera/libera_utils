@@ -101,7 +101,7 @@ class TestManualIngestPut:
                     "ICDBG_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5",
                     "NISE_AMSR2_20260610.HDFEOS",
                     "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip",
-                    "MODIS-IGBP_061_20250724_R20261020T120000000000.zip",
+                    "MODIS-IGBP_061_2024_R20261020T120000000000.zip",
                     "ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250102T000000_R20251028T120000000000.nc",
                     "ECMWF_ERA5-PRESSURE-LEVEL_ERA5_20250101T000000_20250102T000000_R20251028T120000000000.nc",
                 ],
@@ -274,7 +274,7 @@ class TestManualIngestPut:
         with pytest.raises(
             ValueError,
             match="cannot be manually ingested: .* ingested only inside its version archive "
-            r"MODIS-IGBP_<collection>_<production YYYYMMDD>_<revision>\.zip",
+            r"MODIS-IGBP_<collection>_<map YYYY>_<revision>\.zip",
         ):
             s3_utilities.manual_ingest_data_products([tmp_path / tile_name], boto_session=session)
 
