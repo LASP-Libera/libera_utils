@@ -65,7 +65,7 @@ The manifest (see [Manifest Files](manifest_files.md)) lists every file the run 
   "files": [
     "s3://dropbox/LIBERA_L1B_RAD-4CH_V1-0-0_20260611T000000_20260611T235959_R...nc",
     "s3://dropbox/LIBERA_L2_CF-CAM_V1-0-0_20260611T000000_20260611T235959_R...nc",
-    "s3://ancillary/MODIS-IGBP_061_20250724_R20261020T120000000000.zip"
+    "s3://ancillary/MODIS-IGBP_061_2025_R20261020T120000000000.zip"
   ],
   "configuration": {
     "processing_step_id": "aux-fmatch-cam"
@@ -161,12 +161,11 @@ newest year is applied to later dates.
 ### Version archives
 
 IGBP is version-partitioned: every tile of one map year of an MCD12Q1 collection is ingested as one zip, named
-`<ProductID>_<version>_<production YYYYMMDD>_<revision>.zip`, where the version is the three-digit collection
-(`AncillaryVersionArchiveFilename`; see the File Naming page). A manifest lists that one archive for `IGBP`, not its
-tiles. The runner unpacks the archive once per run into the temporary local directory, keeping only the files named
-as MCD12Q1 tiles, wherever they sit in the zip, and hands those tiles to the reader. An S3 archive is copied first and
-its copy deleted once unpacked. One map year is about 1.5 GB of tiles, so the task needs that much free local
-storage, and twice that while an S3 archive is copied.
+`MODIS-IGBP_<collection>_<map YYYY>_<revision>.zip` (`AncillaryVersionArchiveFilename`; see the File Naming page). A
+manifest lists that one archive for `IGBP`, not its tiles. The runner unpacks the archive once per run into the
+temporary local directory, keeping only the files named as MCD12Q1 tiles, wherever they sit in the zip, and hands
+those tiles to the reader. An S3 archive is copied first and its copy deleted once unpacked. One map year is about
+1.5 GB of tiles, so the task needs that much free local storage, and twice that while an S3 archive is copied.
 
 The run raises `FmatchInputError` when a reader is given an archive alongside any other granule, or when an archive
 is not a zip, holds no file of its product, holds a file in its product's form whose fields do not parse, holds two
