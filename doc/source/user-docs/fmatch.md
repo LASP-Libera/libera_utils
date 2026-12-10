@@ -170,8 +170,9 @@ storage, and twice that while an S3 archive is copied.
 
 The run raises `FmatchInputError` when a reader is given an archive alongside any other granule, or when an archive
 is not a zip, holds no file of its product, holds a file in its product's form whose fields do not parse, holds two
-files with one name, or holds files of more than one release (collection, or map year). A loose MCD12Q1 tile in
-`files` does not parse as an ingested product name, so even a local or development run lists the archive.
+files with one name, holds files of more than one release (collection, or map year), or holds tiles that are not of
+the collection and map year its name gives. A loose MCD12Q1 tile in `files` does not parse as an ingested product
+name, so even a local or development run lists the archive.
 
 ## Inputs by time axis
 
