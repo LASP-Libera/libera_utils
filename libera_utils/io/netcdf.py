@@ -134,9 +134,13 @@ def write_libera_data_product(
         multiple of its on-disk chunk length; or if another Dask-backed variable has a dtype
         that is not numeric or boolean. Then, if a computed Dask block's dtype or shape differs
         from what its array declared.
+    libera_utils.io.product_definition.InvalidProductIDError
+        Whatever `strict` is, if the product's ``ProductID`` is missing or is not a ``DataProductIdentifier``
+        value, as when a definition's attributes were replaced after it was loaded.
     pydantic_core.ValidationError
         If `data_product_definition` is a path and a variable's ``encoding['chunksizes']`` is not
-        a list of positive integers with as many entries as its ``dimensions``.
+        a list of positive integers with as many entries as its ``dimensions``, or its ``ProductID`` is missing or is
+        not a ``DataProductIdentifier`` value.
 
     Warns
     -----
