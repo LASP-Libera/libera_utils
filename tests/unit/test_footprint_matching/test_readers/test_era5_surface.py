@@ -282,6 +282,32 @@ class TestERA5ReaderTimeSteps:
         assert np.allclose(reader.samples_in(box, ERA5_FIXTURE_TIME).values[0], 1.0)
         assert np.allclose(reader.samples_in(box, ERA5_FIXTURE_TIME + np.timedelta64(1, "h")).values[0], 2.0)
 
+    def test_three_consecutive_daily_granules_serve_the_step_across_midnight(self, era5_surface_file_factory):
+        """``ERA5SurfaceReader`` reads the daily files of three consecutive days as one series of hourly steps.
+
+        A run stages the day before and after its own so a footprint near midnight gets the step nearest it, which
+        the neighbouring day's file holds; consecutive days share no step, so staging them together must not raise.
+
+        Writes one 24-step file per day whose ``u10`` is the day's index, queries the middle day 10 minutes after it
+        starts and 20 minutes before it ends, and asserts its own 00:00 step and the next day's 00:00 step.
+        """
+        hours = np.arange(24) * np.timedelta64(1, "h")
+        granules = [
+            era5_surface_file_factory(
+                times=ERA5_FIXTURE_TIME + np.timedelta64(day, "D") + hours,
+                u10_per_step=np.full(24, float(day)),
+                filename=f"day{day}.nc",
+            )
+            for day in range(3)
+        ]
+        reader = ERA5SurfaceReader(granules)
+        box = BoundingBox(0.0, 2.0, 10.0, 12.0)
+        middle_day = ERA5_FIXTURE_TIME + np.timedelta64(1, "D")
+        after_start = reader.samples_in(box, middle_day + np.timedelta64(10, "m"))
+        before_end = reader.samples_in(box, middle_day + np.timedelta64(24 * 60 - 20, "m"))
+        assert np.allclose(after_start.values[0], 1.0)
+        assert np.allclose(before_end.values[0], 2.0)
+
 
 class TestERA5ReaderRealSubset:
     """A real ERA5 single-level download cut to 50N..40N, 110W..100W at 2026-06-11T00.

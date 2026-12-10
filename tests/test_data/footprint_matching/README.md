@@ -45,6 +45,11 @@ attributes still say NPP. They and the land/ocean mask have no reader yet.
 The filename tests parse each file's upstream name, which is its name here without
 `_subset`.
 
+The NISE reader dates each pixel from its `Age` field, which the NISE subset dropped. The
+tests read a session copy of it with an `Age` of 1 added
+(`tests/plugins/data_path_fixtures.py`, `fmatch_real_ancillary_granules`), so every pixel is
+dated a day before the file's date, the newest data a distributed NISE file holds.
+
 ## Libera product inputs
 
 | File                                                                             | Read by                      | Source granule                                                                                                                                         | Kept                                                                                                                                                                                                                                                                                                                                                                                                                                             |

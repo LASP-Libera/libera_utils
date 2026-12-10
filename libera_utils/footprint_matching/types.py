@@ -150,25 +150,33 @@ class TimeMatch(enum.Enum):
     Attributes
     ----------
     DAILY
-        The staged granule is a daily composite, climatology or static map (IGBP land
-        cover, NISE snow/ice, VIIRS Deep Blue AOD). No
-        per-sample selection; every sample in the box is served regardless of time.
+        The staged granule is a static map (IGBP land cover). No per-sample selection;
+        every sample in the box is served regardless of time.
     NEAREST_STEP
         The source is a time series of global grids (ERA5 hourly steps). The single
         step whose time is nearest the footprint time is served, with no interpolation
         between steps. A footprint farther than ``MAX_TIME_OFFSET`` from every step gets
         no samples.
     NEAREST_PASS
-        The source is swath or point data with a time per sample (CERES SSF, CLDPIX).
-        Of the samples in the box, those within ``PASS_WINDOW`` of the observation time
-        of the sample nearest the footprint time are served: the nearest pass, whole,
-        and no other pass. A footprint whose nearest sample is farther than
-        ``MAX_TIME_OFFSET`` gets no samples.
+        The source is swath or point data with a time per sample (CERES SSF, CLDPIX), or
+        daily grids whose cells are given their overpass time (VIIRS Deep Blue AOD). Of
+        the samples in the box, those within ``PASS_WINDOW`` of the observation time of
+        the sample nearest the footprint time are served: the nearest pass, whole, and no
+        other pass. A footprint whose nearest sample is farther than ``MAX_TIME_OFFSET``
+        gets no samples.
+    NEAREST_AT_LOCATION
+        The source is a fixed grid whose cells each carry their own observation time,
+        which differs from cell to cell (NISE snow/ice, whose cells record their age).
+        At each location in the box, the one sample nearest the footprint time is served,
+        whichever staged granule holds it, so every location is served its own nearest
+        observation and the same observation repeated in several granules is served once.
+        A sample farther than ``MAX_TIME_OFFSET`` from the footprint time is not served.
     """
 
     DAILY = "daily"
     NEAREST_STEP = "nearest_step"
     NEAREST_PASS = "nearest_pass"  # noqa: S105 - an enum label (a satellite pass), not a credential
+    NEAREST_AT_LOCATION = "nearest_at_location"
 
 
 @dataclass(frozen=True)
@@ -213,7 +221,8 @@ class PointSamples:
 
     The native form of swath, footprint and projected-grid sources (CERES SSF and
     CLDPIX, IGBP tiles on the MODIS sinusoidal grid, NISE EASE-Grid pixels): each sample carries its
-    own latitude and longitude, and for a ``NEAREST_PASS`` source its own time.
+    own latitude and longitude, and for a ``NEAREST_PASS`` or ``NEAREST_AT_LOCATION``
+    source its own time.
 
     Attributes
     ----------
@@ -227,7 +236,7 @@ class PointSamples:
         the reader's ``VARIABLES`` order.
     times : np.ndarray or None
         1-D ``(n,)`` ``datetime64[ns]`` observation time per sample. Required for a
-        ``NEAREST_PASS`` reader; ``None`` otherwise.
+        ``NEAREST_PASS`` or ``NEAREST_AT_LOCATION`` reader; ``None`` otherwise.
     spacing_km : float or None
         The samples' native spacing, km, measured on this body of data.
         ``None`` means the reader's declared ``RESOLUTION_KM`` applies. A swath that is
@@ -272,7 +281,7 @@ class SampleSet:
         source has no value at that sample.
     times : np.ndarray or None
         1-D ``(n,)`` ``datetime64[ns]`` per-sample observation times for a
-        ``NEAREST_PASS`` source; ``None`` for the others.
+        ``NEAREST_PASS`` or ``NEAREST_AT_LOCATION`` source; ``None`` for the others.
     source : str
         Reader registry key that produced the samples.
     bounds : BoundingBox

@@ -14,14 +14,18 @@ columns are fill. These tests check that a run gets from manifest to product, no
 product tests check.
 """
 
+import shutil
 from pathlib import Path
 
+import netCDF4
 import numpy as np
+import pyhdf.SD as sd
 import pytest
 import xarray as xr
 from cloudpathlib import S3Path
 
 from libera_utils import cli
+from libera_utils.constants import DataProductIdentifier, ProcessingStepIdentifier
 from libera_utils.footprint_matching.footprint_match_algorithm import (
     L1B_TIME_VARIABLE,
     RUNNER_CONFIGS,
@@ -180,3 +184,70 @@ def test_camera_timescale_run_writes_unmatched_product_and_output_manifest(
         np.testing.assert_allclose(product["Latitude"].values[real], cf_dataset["Latitude"].values[real], rtol=1e-6)
         assert (product["Quality_Flag"].values[real] & int(FmatchCoverageFlag.NOT_MATCHED)).all()
         assert np.isnan(product["PSF_Coverage_Fraction"].values).all()
+
+
+def _aod_on_day(source: Path, directory: Path, day: str, day_of_year: int) -> Path:
+    """Copy the real AERDB_D3 granule as the granule of ``day``: its name and ``time_coverage_*`` name that day."""
+    copy = directory / f"AERDB_D3_VIIRS_NOAA20.A2026{day_of_year:03d}.021.2026166001045.nc"
+    shutil.copy(source, copy)
+    with netCDF4.Dataset(copy, "a") as dataset:
+        dataset.time_coverage_start = f"{day}T00:00:00.000000"
+        dataset.time_coverage_end = f"{day}T23:59:59.000000"
+    return copy
+
+
+def _nise_on_day(source: Path, directory: Path, day: str) -> Path:
+    """Copy the real NISE granule (2026-06-11 to 2026-06-12) as the granule of ``day``, in name and ``coremetadata.0``."""
+    copy = directory / f"NISE_AMSR2_{day.replace('-', '')}.HDFEOS"
+    shutil.copy(source, copy)
+    next_day = str(np.datetime64(day, "D") + np.timedelta64(1, "D"))
+    hdf = sd.SD(str(copy), sd.SDC.WRITE)
+    try:
+        core = hdf.attributes()["coremetadata.0"]
+        core = core.replace("2026-06-12", "@NEXT@").replace("2026-06-11", day).replace("@NEXT@", next_day)
+        hdf.attr("coremetadata.0").set(sd.SDC.CHAR8, core)
+    finally:
+        hdf.end()
+    return copy
+
+
+def test_imager_run_accepts_the_neighbouring_days_of_every_daily_product(
+    tmp_path, processing_area, fmatch_environment, l1b_radiometer_file_factory, fmatch_real_ancillary_granules
+):
+    """An FMATCH-IMAGER manifest listing VIIRS AOD for D-1 to D+1 and NISE for D to D+2 runs and lists every granule.
+
+    A production manifest lists VIIRS AOD for the day before, the day and the day after the footprints' day, and NISE,
+    whose file of a date holds data from before that date, for the day and the two days after, so a footprint near
+    midnight can take the neighbouring day's observation; a date check that rejected those files would fail the run.
+    Which granule a reader selects is covered by ``TestVIIRSAODReaderNearestDay`` and ``TestNISEObservationTime``.
+
+    Lists day-shifted copies of the real AOD granule for 2026-06-10 and 2026-06-12 and of the real NISE granule for
+    2026-06-12 and 2026-06-13 beside the staged 2026-06-11 granules, runs the entrypoint, and asserts the run
+    completes, the product's ``InputGranules`` names all six granules, and every coverage fraction is finite.
+    """
+    _, dropbox = processing_area
+    generated = tmp_path / "generated"
+    generated.mkdir()
+    l1b_file = l1b_radiometer_file_factory(n_footprints=20, n_invalid=N_OFF_EARTH, directory=generated)
+    neighbours = [
+        _aod_on_day(fmatch_real_ancillary_granules["VIIRS_AOD"], generated, "2026-06-10", 161),
+        _aod_on_day(fmatch_real_ancillary_granules["VIIRS_AOD"], generated, "2026-06-12", 163),
+        _nise_on_day(fmatch_real_ancillary_granules["NISE"], generated, "2026-06-12"),
+        _nise_on_day(fmatch_real_ancillary_granules["NISE"], generated, "2026-06-13"),
+    ]
+    manifest_path = fmatch_environment(ProcessingStepIdentifier.aux_fmatch_imager, l1b_file, *neighbours)
+
+    cli.main(["fmatch", str(manifest_path)])
+
+    output_manifest_path = next(path for path in dropbox.iterdir() if MANIFEST_FILE_REGEX.match(path.name))
+    product_path = Manifest.from_file(output_manifest_path).files[0]
+    local_product = smart_copy_file(product_path, tmp_path / Path(product_path).name)
+    with xr.open_dataset(local_product) as product:
+        input_granules = set(product.attrs["InputGranules"].split(","))
+        coverage = product["PSF_Coverage_Fraction"].values
+    staged_d = {
+        FMATCH_STAGED_GRANULE_NAMES[DataProductIdentifier.anc_viirs_noaa20_aod],
+        FMATCH_STAGED_GRANULE_NAMES[DataProductIdentifier.anc_nsidc_ice_snow],
+    }
+    assert {path.name for path in neighbours} | staged_d <= input_granules
+    assert np.isfinite(coverage).all()
