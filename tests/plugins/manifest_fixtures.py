@@ -176,10 +176,11 @@ def fmatch_input_manifest(stage_fmatch_ancillary_granules):
     return _write
 
 
-# The external input products each FMATCH processing step declares in libera_cdk's processing_system_dag.json, the
-# DAG its FMATCH Manifest Creator selects a step's inputs from, and how many days later than the day before, the day
-# and the day after it lists a product (its FMATCH_INPUT_DAY_SHIFTS). A copy for the tests: libera_utils cannot read
-# them.
+# The external (non-Libera) input products each FMATCH processing step declares in libera_cdk's
+# processing_system_dag.json, the graph of processing steps and their input products that its FMATCH Manifest Creator
+# selects a step's inputs from. FMATCH_INPUT_DAY_SHIFTS gives, per product, how many days later the Manifest Creator
+# lists it than the usual days (the day before, the day and the day after the Libera input's day); 0 for a product with
+# no entry. Both are copies of libera_cdk's for the tests: libera_utils cannot read the originals.
 FMATCH_DAG_EXTERNAL_INPUTS: dict[ProcessingStepIdentifier, tuple[DataProductIdentifier, ...]] = {
     ProcessingStepIdentifier.aux_fmatch_cam: (DataProductIdentifier.anc_modis_igbp,),
     ProcessingStepIdentifier.aux_fmatch_cam_camtime: (DataProductIdentifier.anc_modis_igbp,),
@@ -197,7 +198,7 @@ FMATCH_INPUT_DAY_SHIFTS: dict[DataProductIdentifier, int] = {DataProductIdentifi
 
 
 def aod_on_day(source: Path, directory: Path, day: np.datetime64) -> Path:
-    """Copy the real AERDB_D3 granule as the granule of ``day``: its name and ``time_coverage_*`` name that day."""
+    """Copy the real AERDB_D3 granule as the granule of ``day``: its file name and ``time_coverage_*`` give that day."""
     day = np.datetime64(day, "D")
     day_of_year = (day - day.astype("datetime64[Y]")).astype(int) + 1
     copy = directory / f"AERDB_D3_VIIRS_NOAA20.A{day.astype(object).year}{day_of_year:03d}.021.2026166001045.nc"
@@ -279,12 +280,12 @@ def fmatch_day_window_manifest(tmp_path_factory, fmatch_real_ancillary_granules,
     - each daily and hourly external product the step declares in ``FMATCH_DAG_EXTERNAL_INPUTS``, for the day before
       ``L1B_DAY``, the day and the day after, moved later by its ``FMATCH_INPUT_DAY_SHIFTS`` entry (NISE: the day and
       the two days after): the real granules of VIIRS AOD, NISE, CERES SSF (00 h), CLDPIX (15 h) and ERA5 moved onto
-      each day, ERA5 as stream ERA5 the day before and ERA5T the day and the day after;
+      each day, ERA5 as stream ERA5 (final) the day before and ERA5T (preliminary) the day and the day after;
     - the MODIS-IGBP version archive, once.
 
     A product in the keyword-only ``omit`` is left out, as for a manifest missing it. The manifest names the step in
-    its configuration and has the desired time range of ``L1B_DAY``, and is written under the root. It returns the
-    manifest's path and the archived names listed for each external product.
+    its configuration and has the desired time range of ``L1B_DAY``, and is written under the root. The function
+    returns the manifest's path and the archived names listed for each external product.
     """
 
     def _write(

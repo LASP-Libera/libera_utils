@@ -9,10 +9,12 @@ by, so every reader opens a file in its distributed format. The granules cover t
 onto it by ``stage_fmatch_ancillary_granules``. Nothing in the runner is patched. The manifest, every input and the
 dropbox are on local disk or in mocked S3; the runner copies S3 ancillary granules to local disk for the readers.
 
-The day-window tests give the run the manifest libera_cdk's FMATCH Manifest Creator writes instead: every external
-product the DAG declares for the step, each daily and hourly one for the day before, the day of and the day after the
-L1B's day (NISE for the day and the two days after), at the archive's prefixed paths in mocked S3, from the granules
-moved onto each day.
+The day-window tests instead give the run a manifest as libera_cdk's FMATCH Manifest Creator, the service that writes
+a production run's input manifest, writes it. It lists every external (non-Libera) product that libera_cdk's
+processing DAG, its graph of processing steps and their input products, declares for the step: each daily and hourly
+one for the day before, the day of and the day after the L1B's day (NISE for the day and the two days after). The
+files are copies of the real granules moved onto each day, at the archive's prefixed paths
+(``generate_prefixed_path``) on local disk or in mocked S3.
 
 The shortened granules cover small regions away from the synthetic footprints, so most of a product's external
 columns are fill. These tests check that a run gets from manifest to product, not the aggregated values, which the
@@ -265,13 +267,21 @@ def test_day_window_manifest_run_writes_product_and_output_manifest(
     cf_cam_file_factory,
     cf_cam_camtime_file_factory,
 ):
-    """A manifest as libera_cdk's FMATCH Manifest Creator writes it runs through the entrypoint to the step's product.
+    """A manifest listing three days of each external product a step takes runs through the entrypoint to its product.
 
-    The manifest lists every external product the DAG declares for the step, each daily and hourly one for the day
-    before, the day of and the day after the synthetic L1B input's day (NISE for the day and the two days after), from
-    the S3 archive's prefixed paths, beside the L1B's single partial-day timestamps. The run must accept every listed
-    granule. ``InputGranules`` shows which granules the run handed its readers; the run completing shows the readers
-    took them.
+    A production run's manifest lists each daily and hourly external product for the day before, the day of and the
+    day after the Libera input's day (NISE for the day and the two days after), whatever part of that day the input
+    covers. If the runner refused a granule of such a manifest, as a date check measured from the footprint times
+    would refuse the neighbouring days' hourly granules, the run would fail and write no product.
+
+    For each step, writes the step's synthetic Libera inputs (the L1B's footprints lie in the first fifth of a second
+    of 2026-06-11) and has ``fmatch_day_window_manifest`` archive them, with the real granules moved onto each listed
+    day, at their prefixed paths in a mocked S3 bucket and list them in a manifest. Runs the entrypoint on it and
+    asserts the dropbox holds one output manifest, which records the input manifest's files, and the one product it
+    names, of the step's product ID. For a radiometer-timescale step, ``InputGranules`` must name the Libera inputs
+    and then exactly the listed granules of every product the step's readers read, and every coverage fraction must
+    be finite. For the camera-timescale step it must name the CF-CAM-CAMTIME input alone, and ``Matching_Status``
+    must say the product is not matched.
     """
     config = RUNNER_CONFIGS[step]
     bucket = create_mock_bucket()
@@ -317,7 +327,15 @@ def test_day_window_manifest_run_writes_product_and_output_manifest(
 def test_day_window_manifest_without_igbp_fails_naming_it(
     tmp_path, monkeypatch, fmatch_day_window_manifest, l1b_radiometer_file_factory, cf_cam_file_factory
 ):
-    """An FMATCH-CAM manifest without MODIS-IGBP, the one external product the DAG declares for it, fails naming it."""
+    """An FMATCH-CAM manifest that lists no MODIS-IGBP granule fails with an error naming the product.
+
+    MODIS-IGBP is the one external product FMATCH-CAM reads, and the runner refuses a manifest that lacks a product
+    its mode reads. The person who wrote the manifest needs the error to say which product to add.
+
+    Writes the L1B and CF-CAM inputs and has ``fmatch_day_window_manifest`` write the step's manifest on local disk
+    with MODIS-IGBP left out, runs the entrypoint on it, and asserts ``FmatchInputError`` whose message contains
+    ``MODIS-IGBP``.
+    """
     step = ProcessingStepIdentifier.aux_fmatch_cam
     archive_root, dropbox = tmp_path / "archive", tmp_path / "dropbox"
     dropbox.mkdir()
