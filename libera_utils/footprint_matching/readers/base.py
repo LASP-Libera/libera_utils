@@ -329,10 +329,11 @@ class AncillaryReader(abc.ABC):
         outside its own span (IGBP's annual land-cover map); a reader with a window must
         implement :meth:`granule_span`.
     GRANULE_DATE_SHIFT : np.timedelta64
-        How far after the data it holds a granule's span lies; the FMATCH runner moves the
+        How much later than the data it holds a granule is dated; the FMATCH runner moves the
         reader's ``GRANULE_DATE_WINDOW`` later by this much. 0 days by default; NISE, whose
         file of a date holds data from before that date, sets 1 day. A reader whose
-        ``GRANULE_DATE_WINDOW`` is ``None`` cannot set it.
+        ``GRANULE_DATE_WINDOW`` is ``None`` cannot set it: its granules' dates are not checked,
+        so the shift would have no effect, and defining such a reader raises ``TypeError``.
 
     Parameters
     ----------
@@ -382,7 +383,8 @@ class AncillaryReader(abc.ABC):
             ``DataLevel.ANC`` product, declares a window
             attribute inconsistent with its ``TIME_MATCH``, or reuses a ``READER_KEY``
             registered to a different class, sets ``GRANULE_DATE_WINDOW`` without implementing
-            :meth:`granule_span`, or declares a ``PRODUCT_STACKS`` entry that names
+            :meth:`granule_span`, sets ``GRANULE_DATE_SHIFT`` while its ``GRANULE_DATE_WINDOW`` is
+            ``None``, or declares a ``PRODUCT_STACKS`` entry that names
             a spec it does not produce, stacks a spec twice, takes the name of a product spec,
             stacks specs only some of which have standard-deviation companions, or stacks
             specs whose ``modes`` differ.

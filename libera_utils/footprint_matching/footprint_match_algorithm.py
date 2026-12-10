@@ -891,11 +891,11 @@ def check_ancillary_granule_dates(source_file_paths: dict[str, list[Path]], foot
     ``GRANULE_DATE_WINDOW`` and a ``GRANULE_DATE_SHIFT``. A granule is accepted when its span overlaps the open
     interval ``(day_start - window + shift, day_end + window + shift)``, where ``day_start`` is the start of the UTC
     day of the earliest footprint and ``day_end`` the end of the UTC day of the latest. The window is measured from
-    whole UTC days, not from the footprint times, because a Manifest Creator lists whole days of each product whatever
-    part of the day the Libera input covers. A granule that only touches an end of that interval is rejected, since a
-    daily granule's span ends at the next midnight. NISE's one-day shift accepts the files dated D, D+1 and D+2 for
-    footprints on D. A reader whose window is ``None`` (IGBP's annual map) is not checked. The check does not choose
-    which granule a reader reads.
+    whole UTC days, not from the footprint times, because a manifest lists every granule of each daily and hourly
+    product for whole days, whatever part of the day the Libera input covers. A granule that only touches an end of
+    that interval is rejected, since a daily granule's span ends at the next midnight. NISE's one-day shift accepts
+    the files dated D, D+1 and D+2 for footprints on D. A reader whose window is ``None`` (IGBP's annual map) is not
+    checked. The check does not choose which granule a reader reads.
 
     Parameters
     ----------
