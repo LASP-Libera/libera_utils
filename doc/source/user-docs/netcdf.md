@@ -64,9 +64,9 @@ product Dataset is considered valid but the value is expected to be dynamic. To 
 writing a data product, pass the `dynamic_product_attributes` kwarg to `write_libera_data_product`.
 
 The precedence for attribute assignment is: `required_product_attributes.yml` (globally required) <
-`product_definition_file.yml` (defined in product definition) < `dynamic_product_attributes` kwarg. For example,
-`ProductID` is required by the standard metadata file but it is dynamic (`null` valued). It could be defined with a
-value in a particular product definition yml file or it could be passed via kwarg to `write_libera_data_product`.
+`product_definition_file.yml` (defined in product definition) < `dynamic_product_attributes` kwarg. `ProductID` is
+required by the standard metadata file with a `null` value, but it is not dynamic: every product definition must set it
+to a `DataProductIdentifier` value, and a definition that does not fails to load with an error listing the valid values.
 
 ### Chunking
 
@@ -195,7 +195,8 @@ You can use the `LiberaDataProductDefinition` class to create, enforce (modify),
 The `LiberaDataProductDefinition.check_dataset_conformance()` method takes a dataset as an argument and checks that it
 conforms to the data product definition. The typical usage of this method is in strict mode, which raises an exception
 for any validation error. For debugging, you can run with `strict=False`, in which case it returns a (possibly empty)
-list of informational error messages.
+list of informational error messages. A `ProductID` that is missing or is not a `DataProductIdentifier` value raises
+`InvalidProductIDError` in strict mode, and `write_libera_data_product` raises it in either mode.
 
 `date_created` is a required attribute. `create_product_dataset` sets it, and `write_libera_data_product` sets it on a
 Dataset passed in directly. A conformance check on a Dataset built some other way reports `date_created` as missing

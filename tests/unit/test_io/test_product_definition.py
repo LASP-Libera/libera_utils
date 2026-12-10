@@ -1,5 +1,6 @@
 """Tests for data product definition YAML parsing and validation."""
 
+import re
 import warnings
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -14,6 +15,7 @@ from libera_utils.config import config
 from libera_utils.io.filenaming import LiberaDataProductFilename, LiberaVersionPartitionedDataProductFilename
 from libera_utils.io.product_definition import (
     DATE_CREATED_ATTRIBUTE,
+    InvalidProductIDError,
     LiberaDataProductDefinition,
     LiberaDimensionDefinition,
     LiberaVariableDefinition,
@@ -93,6 +95,20 @@ class TestLiberaDataProductDefinition:
 
         with pytest.raises(ValueError, match="Remove date_created from the product definition YAML"):
             _definition = LiberaDataProductDefinition(**definition_contents)
+
+    @pytest.mark.parametrize(("product_id", "shown_as"), [(None, "None"), ("NOT-A-PRODUCT", "'NOT-A-PRODUCT'")])
+    def test_invalid_product_id_in_definition_raises(self, test_product_definition, product_id, shown_as):
+        """Test that a product definition with a missing or unknown ProductID is rejected naming the valid values"""
+        with test_product_definition.open("r") as f:
+            definition_contents = yaml.safe_load(f)
+        definition_contents["attributes"]["ProductID"] = product_id
+
+        with pytest.raises(
+            ValidationError, match=re.escape(f"ProductID {shown_as} is not a DataProductIdentifier")
+        ) as e:
+            _definition = LiberaDataProductDefinition(**definition_contents)
+        assert "RAD-4CH" in str(e.value)
+        assert isinstance(e.value.errors()[0]["ctx"]["error"], InvalidProductIDError)
 
     def test_undefined_dimension_exception(self, test_product_definition):
         """Test that an exception is raised for undefined dimension in the product definition."""
@@ -353,7 +369,9 @@ class TestLiberaDataProductDefinitionConformanceChecking:
         ds["fil_rad"].encoding = standard_encoding
 
         with pytest.warns(UserWarning, match=r"(missing|extra|mismatch|invalid)"):
-            with pytest.raises(ValueError, match="Errors detected during dataset conformance check"):
+            with pytest.raises(
+                InvalidProductIDError, match=re.escape("ProductID 'WRONG-ID' is not a DataProductIdentifier")
+            ):
                 definition.check_dataset_conformance(ds)  # strict=True default
 
         with pytest.warns(UserWarning, match=r"(missing|extra|mismatch|invalid)"):
@@ -369,7 +387,8 @@ class TestLiberaDataProductDefinitionConformanceChecking:
             "PRODUCT: attribute value mismatch - Expected ProductID=RAD-4CH but got WRONG-ID" in e for e in errors
         )
         assert any(
-            "PRODUCT: ProductID: invalid value - 'WRONG-ID' is not a valid DataProductIdentifier" in e for e in errors
+            "PRODUCT: ProductID: invalid value - ProductID 'WRONG-ID' is not a DataProductIdentifier" in e
+            for e in errors
         )
         assert any(
             "PRODUCT: attribute value mismatch - Expected algorithm_version=0.0.1 but got 9.9.9" in e for e in errors
