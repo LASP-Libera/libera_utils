@@ -167,11 +167,10 @@ temporary local directory, keeping only the files named as MCD12Q1 tiles, wherev
 those tiles to the reader. An S3 archive is copied first and its copy deleted once unpacked. One map year is about
 1.5 GB of tiles, so the task needs that much free local storage, and twice that while an S3 archive is copied.
 
-The run raises `FmatchInputError` when a reader is given an archive alongside any other granule, or when an archive
-is not a zip, holds no file of its product, holds a file in its product's form whose fields do not parse, holds two
-files with one name, holds files of more than one release (collection, or map year), or holds tiles that are not of
-the collection and map year its name gives. A loose MCD12Q1 tile in `files` does not parse as an ingested product
-name, so even a local or development run lists the archive.
+The run raises `FmatchInputError` when a reader is given an archive alongside any other granule, or when an archive is
+not a zip, holds no file of its product, holds a file in its product's form whose fields do not parse, holds two files
+with one name, or holds files of more than one release (collection and map date). A loose MCD12Q1 tile in `files` does
+not parse as an ingested product name, so even a local or development run lists the archive.
 
 ## Inputs by time axis
 
