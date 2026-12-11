@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import re
 import time
 from datetime import date, datetime
 from types import SimpleNamespace
@@ -21,6 +22,12 @@ ADMIN_LOGIN = (
     f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_AWSAdministratorAccess_b26fd0fad449c29d/{REQUESTER}"
 )
 CI_LOGIN = "arn:aws:sts::123456789012:assumed-role/GitHubActions-LiberaSDC-dev/GitHubActions"
+POWER_USER_LOGIN = (
+    f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Project-Power-User_841e3eabbe0bb98f/{REQUESTER}"
+)
+PROJECT_ADMIN_LOGIN = (
+    f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Project-Admin_896b7e8a71238431/{REQUESTER}"
+)
 L2_LOGIN = (
     f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Proj-libera-sdc-dev-L2-devs_a55a4bbadf03ced1/{REQUESTER}"
 )
@@ -261,8 +268,19 @@ class TestExpandDateRange:
 class TestLogin:
     """The caller's own login decides whether a request is an admin's or an L2 developer's."""
 
-    @pytest.mark.parametrize("identity_arn", [ADMIN_LOGIN, CI_LOGIN])
-    def test_sdc_developer_and_ci_logins_are_admin(self, identity_arn):
+    @pytest.mark.parametrize(
+        "identity_arn",
+        [
+            ADMIN_LOGIN,
+            POWER_USER_LOGIN,
+            PROJECT_ADMIN_LOGIN,
+            CI_LOGIN,
+            f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_ReadOnlyAccess_0123abcd/{REQUESTER}",
+            "arn:aws:sts::123456789012:assumed-role/L2-CloudFraction/libera-utils-cli",
+        ],
+    )
+    def test_role_sign_ins_other_than_l2_developer_logins_are_admin(self, identity_arn):
+        """IAM, not this check, refuses what such a sign-in may not send."""
         assert mp.is_admin_login(identity_arn) is True
 
     @pytest.mark.parametrize(
@@ -276,23 +294,9 @@ class TestLogin:
     def test_l2_developer_logins_are_not_admin(self, identity_arn):
         assert mp.is_admin_login(identity_arn) is False
 
-    @pytest.mark.parametrize(
-        ("identity_arn", "match"),
-        [
-            (
-                f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_ReadOnlyAccess_0123abcd/{REQUESTER}",
-                "Your sign-in role AWSReservedSSO_ReadOnlyAccess_0123abcd is not supported yet",
-            ),
-            (
-                "arn:aws:sts::123456789012:assumed-role/L2-CloudFraction/libera-utils-cli",
-                "Your sign-in role L2-CloudFraction is not supported yet",
-            ),
-            ("arn:aws:iam::123456789012:user/someone", "which is not a role sign-in .*--profile"),
-        ],
-    )
-    def test_other_logins_are_not_supported(self, identity_arn, match):
-        with pytest.raises(ValueError, match=match):
-            mp.is_admin_login(identity_arn)
+    def test_a_sign_in_that_is_not_a_role_raises(self):
+        with pytest.raises(ValueError, match="which is not a role sign-in .*--profile"):
+            mp.is_admin_login("arn:aws:iam::123456789012:user/someone")
 
     def test_get_login_role_is_the_role_before_the_session_name(self):
         assert mp.get_login_role(ADMIN_LOGIN) == "AWSReservedSSO_AWSAdministratorAccess_b26fd0fad449c29d"
@@ -470,17 +474,6 @@ class TestStartManualProcessing:
 
         mock_send.assert_not_called()
 
-    @patch("libera_utils.aws.manual_processing.send_request")
-    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-    def test_unsupported_login_sends_nothing(self, mock_team_session, mock_send, login):
-        login(f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_ReadOnlyAccess_0123abcd/{REQUESTER}")
-
-        with pytest.raises(ValueError, match="not supported yet"):
-            mp.start_manual_processing(["2026-11-22"], ["l1b-cam"])
-
-        mock_team_session.assert_not_called()
-        mock_send.assert_not_called()
-
     @patch("libera_utils.aws.manual_processing.verify_request")
     @patch("libera_utils.aws.manual_processing.send_request")
     def test_verify_reads_the_answer_to_this_request(self, mock_send, mock_verify, login):
@@ -489,6 +482,15 @@ class TestStartManualProcessing:
         request_id = mp.start_manual_processing(["2026-11-22"], ["l1b-cam"], verify=True, wait_time=7)
 
         mock_verify.assert_called_once_with(str(request_id), boto_session=base_session, wait_time=7)
+
+    @patch("libera_utils.aws.manual_processing.send_request")
+    def test_admin_login_is_refused_when_admin_is_not_allowed(self, mock_send, login):
+        login(POWER_USER_LOGIN)
+
+        with pytest.raises(ValueError, match="does not allow an admin login.*L2 developer AWS SSO login"):
+            mp.start_manual_processing(["2026-11-22"], ["l1b-cam"], allow_admin=False)
+
+        mock_send.assert_not_called()
 
     @patch("libera_utils.aws.manual_processing.verify_request")
     @patch("libera_utils.aws.manual_processing.send_request")
@@ -501,13 +503,33 @@ class TestStartManualProcessing:
 
     @patch("libera_utils.aws.manual_processing.verify_request")
     @patch("libera_utils.aws.manual_processing.send_request", side_effect=PermissionError("refused"))
-    def test_a_refused_send_is_raised_and_not_verified(self, mock_send, mock_verify, login):
-        login(ADMIN_LOGIN)
+    def test_a_refused_send_names_the_role_and_what_to_do(self, mock_send, mock_verify, login):
+        login(POWER_USER_LOGIN)
 
-        with pytest.raises(PermissionError, match="refused"):
+        with pytest.raises(PermissionError) as raised:
             mp.start_manual_processing(["2026-11-22"], ["l1b-cam"], verify=True)
 
+        assert re.match(
+            r"AWS refused to send request \w+ as processing-request\.admin from your sign-in role "
+            r"AWSReservedSSO_Project-Power-User_841e3eabbe0bb98f\. If you are an SDC developer, .* if you are an L2 "
+            r"developer, .* If it persists, contact the SDC team\.$",
+            str(raised.value),
+        )
+        assert isinstance(raised.value.__cause__, PermissionError)
         mock_verify.assert_not_called()
+
+    @patch("libera_utils.aws.manual_processing.send_request", side_effect=PermissionError("refused"))
+    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
+    def test_an_l2_developer_refused_send_names_the_team(self, mock_team_session, mock_send, login):
+        login(L2_LOGIN)
+
+        with pytest.raises(PermissionError) as raised:
+            mp.start_manual_processing(["2026-11-22"], ["l2-cf-cam"])
+
+        message = str(raised.value)
+        assert "as processing-request.l2-cloudfraction from your sign-in role " in message
+        assert "AWSReservedSSO_Proj-libera-sdc-dev-L2-devs_a55a4bbadf03ced1" in message
+        assert "You signed in to L2-CloudFraction's role; check that you are using the latest libera-utils." in message
 
     @patch("libera_utils.aws.manual_processing.send_request")
     @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
@@ -563,7 +585,7 @@ class TestStartManualProcessing:
 
 
 class TestStepFunctionTrigger:
-    """``step-function-trigger`` sends the same request with fewer options, for L2 developers only."""
+    """``step-function-trigger`` sends the same request with fewer options."""
 
     @patch("libera_utils.aws.manual_processing.send_request")
     @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
@@ -591,14 +613,17 @@ class TestStepFunctionTrigger:
         assert confirm.call_args.args[1] == "processing-request.l2-cloudfraction"
         mock_send.assert_not_called()
 
+    @pytest.mark.parametrize("step", ["l2-cf-cam", "l1b-rad"])
     @patch("libera_utils.aws.manual_processing.send_request")
-    def test_admin_login_is_refused(self, mock_send, login):
-        login(ADMIN_LOGIN)
+    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
+    def test_admin_sign_in_sends_as_admin_for_any_step(self, mock_team_session, mock_send, login, step):
+        base_session = login(POWER_USER_LOGIN)
 
-        with pytest.raises(ValueError, match="not allowed to run admin operations with step-function-trigger"):
-            mp.step_function_trigger("l2-cf-cam", "2030-01-01")
+        mp.step_function_trigger(step, "2030-01-01")
 
-        mock_send.assert_not_called()
+        mock_team_session.assert_not_called()
+        assert mock_send.call_args.kwargs == {"source": "processing-request.admin", "boto_session": base_session}
+        assert mock_send.call_args.args[0]["start_processing_step_ids"] == [step]
 
     @patch("libera_utils.aws.manual_processing.send_request")
     def test_sdc_owned_step_is_refused(self, mock_send, login):
@@ -868,10 +893,11 @@ class TestVerifyRequest:
 class TestRequestStatus:
     """``manual-processing --status`` looks a request up later, reading as the sign-in allows."""
 
+    @pytest.mark.parametrize("identity_arn", [ADMIN_LOGIN, POWER_USER_LOGIN])
     @patch("libera_utils.aws.manual_processing.verify_request")
     @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-    def test_admin_reads_with_their_own_sign_in(self, mock_team_session, mock_verify, login):
-        base_session = login(ADMIN_LOGIN)
+    def test_admin_reads_with_their_own_sign_in(self, mock_team_session, mock_verify, login, identity_arn):
+        base_session = login(identity_arn)
         request_id = str(ULID())
 
         mp.request_status(request_id, profile_name="admin-profile", wait_time=5)

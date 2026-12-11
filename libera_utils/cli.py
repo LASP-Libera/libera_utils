@@ -206,12 +206,12 @@ def parse_cli_args(cli_args: list):
     # ============================
     sfn_trigger_parser = subparsers.add_parser(
         "step-function-trigger",
-        help="Request one L2 team processing step for one applicable date",
-        description="manual-processing restricted to one processing step, owned by your L2 team, for one applicable "
-        "date, without its downstream steps and with no --run-config or --campaign. It runs the same code and sends "
-        "the same manual processing request, as your team, from an L2 developer login only: it refuses an SDC "
-        "developer or CI login when sending, so SDC developers use manual-processing. Input products must already be "
-        "ingested into the SDC. With --status, looks up a request sent earlier instead.",
+        help="Request one processing step for one applicable date",
+        description="manual-processing restricted to one processing step for one applicable date, without its "
+        "downstream steps and with no --run-config or --campaign. It runs the same code and sends the same manual "
+        "processing request: as your team, for a step your team owns, from an L2 developer login; as admin, for any "
+        "step, from any other role login, such as an SDC developer's or CI's. Input products must already be ingested "
+        "into the SDC. With --status, looks up a request sent earlier instead.",
     )
     sfn_trigger_parser.set_defaults(func=mp.step_function_trigger_cli_handler)
     # Optional for argparse so that --status can stand alone; the handler requires both to send a request.
@@ -219,10 +219,10 @@ def parse_cli_args(cli_args: list):
         "algorithm_name",
         type=str,
         nargs="?",
-        choices=[str(step) for step in ProcessingStepIdentifier if step.l2_team_iam_role is not None],
+        choices=processing_steps,
         metavar="algorithm_name",
-        help="Processing step ID (a ProcessingStepIdentifier value) of a step your L2 team owns; required to send a "
-        "request.",
+        help="Processing step ID (a ProcessingStepIdentifier value); from an L2 developer login, a step your team "
+        "owns. Required to send a request.",
     )
     sfn_trigger_parser.add_argument(
         "applicable_day",
@@ -271,10 +271,11 @@ def parse_cli_args(cli_args: list):
         "manual-processing",
         help="Request processing of one or more steps (and optionally their downstream steps) for one or more "
         "applicable dates",
-        description="Request processing by sending a manual processing request to the SDC event bus. An SDC "
-        "developer or CI login sends it as admin, for any steps; an L2 developer login sends it as the L2 team that "
-        "owns every start step. The SDC runs the steps from its processing DAG, one run per date. Input products must "
-        "already be ingested into the SDC. With --status, looks up a request sent earlier instead.",
+        description="Request processing by sending a manual processing request to the SDC event bus. An L2 "
+        "developer login sends it as the L2 team that owns every start step; any other role login, such as an SDC "
+        "developer's or CI's, sends it as admin, for any steps. The SDC runs the steps from its processing DAG, one "
+        "run per date. Input products must already be ingested into the SDC. With --status, looks up a request sent "
+        "earlier instead.",
     )
     manual_processing_parser.set_defaults(func=mp.manual_processing_cli_handler)
     # One of these is required: the dates of a new request, or --status to look up an earlier one.

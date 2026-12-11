@@ -9,13 +9,13 @@ The event's source names who sent it: ``processing-request.<team>`` for an L2 te
 role name lowercased, or ``processing-request.admin`` for SDC developers and CI. The caller's own login (its base
 role, read before any role is assumed) decides which:
 
-- an admin login (``ADMIN_LOGIN_ROLES``: the SDC developers' SSO permission set, or CI's role): the CLI sends the
-  admin source with that login, for any start steps.
 - an L2 developer login (``L2_DEVELOPER_LOGIN_ROLES``): the start steps decide the team
   (``ProcessingStepIdentifier.l2_team_iam_role``); every one must belong to one L2 team. The CLI assumes that team's
   role, which AWS allows only for the team's members, and sends the team's source. IAM lets a team role send only its
   own source, so the sensor can trust the source.
-- any other login: an error, since it is not supported yet.
+- any other role sign-in, an admin login (SDC developers and CI): the CLI sends the admin source with that sign-in, for
+  any start steps. IAM decides whether the sign-in may send it; when AWS refuses, the error names the sign-in's role
+  and what to do next.
 
 Nothing answers an EventBridge event, so the SDC writes its answer to a CloudWatch log stream named after the
 request's ``request_id``, in the request log (``REQUEST_LOG_GROUP_NAME``). ``--verify`` reads it.
@@ -66,14 +66,9 @@ MANUAL_PROCESSING_EVENT_DETAIL_TYPE = "ManualProcessingEventDetail"
 # The team name of SDC developers and CI, who may request any node.
 ADMIN_TEAM = "admin"
 
-# Base roles (the role in a login's caller identity ARN, before any role is assumed) of admin logins: the SSO
-# permission set SDC developers sign in with, and the GitHub Actions OIDC role CI runs as.
-ADMIN_LOGIN_ROLES = (
-    re.compile(r"AWSReservedSSO_AWSAdministratorAccess_\w+"),
-    re.compile(r"GitHubActions-LiberaSDC-[\w-]+"),
-)
-# Base roles of L2 developer logins: the L2 developers' SSO permission set (``l2-base-role-name`` in libera_cdk's
-# cdk.json, one per account), and the stand-in base role test accounts deploy (``LiberaL2TestBaseRole``).
+# Base roles (the role in a login's caller identity ARN, before any role is assumed) of L2 developer logins: the L2
+# developers' SSO permission set (``l2-base-role-name`` in libera_cdk's cdk.json, one per account), and the stand-in
+# base role test accounts deploy (``LiberaL2TestBaseRole``). Any other role sign-in is an admin login.
 L2_DEVELOPER_LOGIN_ROLES = (
     re.compile(r"AWSReservedSSO_Proj-libera-sdc-[\w-]+-L2-devs_\w+"),
     re.compile(r"LiberaL2TestBaseRole"),
@@ -257,7 +252,10 @@ def get_login_role(identity_arn: str) -> str:
 
 
 def is_admin_login(identity_arn: str) -> bool:
-    """Return whether a login is an admin (SDC developer or CI) login, or an L2 developer login.
+    """Return whether a role sign-in is an admin login: any that is not an L2 developer login.
+
+    An L2 developer login is one in ``L2_DEVELOPER_LOGIN_ROLES``; any other role sign-in, such as an SDC developer's or
+    CI's, is an admin login. IAM, not this check, decides what an admin login may do.
 
     Parameters
     ----------
@@ -272,17 +270,10 @@ def is_admin_login(identity_arn: str) -> bool:
     Raises
     ------
     ValueError
-        If the login's role is neither, which is not supported yet.
+        If the sign-in is not through a role (e.g. an IAM user).
     """
     role = get_login_role(identity_arn)
-    if any(pattern.fullmatch(role) for pattern in ADMIN_LOGIN_ROLES):
-        return True
-    if any(pattern.fullmatch(role) for pattern in L2_DEVELOPER_LOGIN_ROLES):
-        return False
-    raise ValueError(
-        f"Your sign-in role {role} is not supported yet. Please sign in as an SDC developer or an L2 developer, or ask "
-        "the SDC team to add this role."
-    )
+    return not any(pattern.fullmatch(role) for pattern in L2_DEVELOPER_LOGIN_ROLES)
 
 
 def get_team_for_steps(start_processing_step_ids: list[ProcessingStepIdentifier]) -> str:
@@ -666,8 +657,8 @@ def request_status(request_id: str, *, profile_name: str | None = None, wait_tim
     Raises
     ------
     ValueError
-        If the request id is not a ULID, the sign-in is not supported, the SDC rejected the request, or any of its
-        runs failed and will not be retried.
+        If the request id is not a ULID, the sign-in is not through a role, the SDC rejected the request, or any of
+        its runs failed and will not be retried.
     botocore.exceptions.ClientError
         If the request log can't be read for any reason other than the stream not existing yet, e.g. access denied.
     """
@@ -733,12 +724,13 @@ def start_manual_processing(
     Raises
     ------
     ValueError
-        If the login is not supported, the request is not valid (no dates, a date that is not real, no start steps,
-        an L2 developer's steps not all of one L2 team, an admin login when ``allow_admin`` is False), the L2
+        If the sign-in is not through a role, the request is not valid (no dates, a date that is not real, no start
+        steps, an L2 developer's steps not all of one L2 team, an admin login when ``allow_admin`` is False), the L2
         developer is not on the steps' team, or, with ``verify``, the SDC rejected it or one of its runs failed and
         will not be retried.
     PermissionError
-        If AWS refuses to put the request on the event bus as its source, e.g. the role may not send this source.
+        If AWS refuses to put the request on the event bus as its source, e.g. the sign-in may not send this source.
+        The message names the signed-in role and what to do next.
     RuntimeError
         If EventBridge does not accept the request for another reason.
     botocore.exceptions.ClientError
@@ -766,8 +758,8 @@ def start_manual_processing(
     if is_admin_login(identity_arn):
         if not allow_admin:
             raise ValueError(
-                "The signed-in user is not allowed to run admin operations with step-function-trigger. Please use "
-                "manual-processing instead."
+                "This request does not allow an admin login, and you are signed in with one. Please sign in with "
+                "your L2 developer AWS SSO login."
             )
         team = ADMIN_TEAM
     else:
@@ -788,7 +780,20 @@ def start_manual_processing(
     if confirm is not None and not confirm(detail, source):
         logger.info(f"Not sent: request {request_id} was not confirmed.")
         return None
-    send_request(detail, source=source, boto_session=session)
+    try:
+        send_request(detail, source=source, boto_session=session)
+    except PermissionError as err:
+        role = get_login_role(identity_arn)
+        refused = f"AWS refused to send request {request_id} as {source} from your sign-in role {role}"
+        if team == ADMIN_TEAM:
+            next_step = (
+                "If you are an SDC developer, sign in with your SDC developer (admin) AWS SSO login and pass its "
+                "profile with --profile; if you are an L2 developer, sign in with your L2 developer AWS SSO login."
+            )
+        else:
+            # The team's role was assumed above, so the user is on the team.
+            next_step = f"You signed in to {team}'s role; check that you are using the latest libera-utils."
+        raise PermissionError(f"{refused}. {next_step} If it persists, contact the SDC team.") from err
 
     logger.info(
         f"Sent request {request_id} for {detail['start_processing_step_ids']} on {len(detail['applicable_dates'])} "
@@ -810,12 +815,11 @@ def step_function_trigger(
     wait_time: float = DEFAULT_VERIFY_WAIT_SECONDS,
     confirm: Callable[[dict, str], bool] | None = None,
 ) -> ULID | None:
-    """Request one L2 team node for one date, without its downstream nodes.
+    """Request one node for one date, without its downstream nodes.
 
-    ``start_manual_processing`` restricted to one step, one date, never downstream, no run config or campaign, and
-    only from an L2 developer login, for a step of their team: it calls
-    ``start_manual_processing(..., process_downstream=False, allow_admin=False)`` and sends the same request. SDC
-    developers use ``manual-processing``.
+    ``start_manual_processing`` restricted to one step, one date, never downstream, no run config or campaign: it calls
+    ``start_manual_processing(..., process_downstream=False)`` and sends the same request. An admin login sends it as
+    admin for any step; an L2 developer login sends it as the team that owns the step.
 
     Parameters
     ----------
@@ -840,11 +844,12 @@ def step_function_trigger(
     Raises
     ------
     ValueError
-        If the login is an admin login or another login that is not supported, the day is not a real date, no L2
-        team owns the step, the user is not on the step's team, or, with ``verify``, the SDC rejected the request or
-        its run failed and will not be retried.
+        If the sign-in is not through a role, the day is not a real date, for an L2 developer no L2 team owns the
+        step or the user is not on the step's team, or, with ``verify``, the SDC rejected the request or its run
+        failed and will not be retried.
     PermissionError
-        If AWS refuses to put the request on the event bus as its source, e.g. the role may not send this source.
+        If AWS refuses to put the request on the event bus as its source, e.g. the sign-in may not send this source.
+        The message names the signed-in role and what to do next.
     RuntimeError
         If EventBridge does not accept the request for another reason.
     botocore.exceptions.ClientError
@@ -856,7 +861,6 @@ def step_function_trigger(
         [algorithm_name],
         profile_name=profile_name,
         process_downstream=False,
-        allow_admin=False,
         verify=verify,
         wait_time=wait_time,
         confirm=confirm,

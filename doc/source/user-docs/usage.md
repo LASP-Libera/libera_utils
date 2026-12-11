@@ -261,10 +261,11 @@ Sends one manual processing request to the SDC event bus. The SDC runs the start
 `--process-downstream`, every step downstream of them) from its processing DAG, one run per date; these runs wait
 behind routine processing. Input products must already be ingested.
 
-Your SSO login decides how the request is sent. An SDC developer or CI login sends it as `processing-request.admin`
-with that login, for any start steps. An L2 developer login sends it as the team that owns the start steps: every
-start step must belong to one L2 team, the CLI assumes that team's L2 role (which works only for the team's members),
-and the event's source is `processing-request.<team>`. Any other login is not supported yet.
+Your SSO login decides how the request is sent. An L2 developer login sends it as the team that owns the start steps:
+every start step must belong to one L2 team, the CLI assumes that team's L2 role (which works only for the team's
+members), and the event's source is `processing-request.<team>`. Any other role login, such as an SDC developer's or
+CI's, sends it as `processing-request.admin` with that login, for any start steps. AWS decides whether your login may
+send the request; if it refuses, the error names your sign-in role and what to do next.
 
 Before sending, the CLI shows the whole request (the source it is sent as, requester, request id, campaign, dates,
 start steps, whether downstream steps run, and the run config) and sends it only when you answer `y` or `yes`. `-y`
@@ -338,7 +339,7 @@ libera-utils manual-processing --applicable-dates 2026-11-22 --start-steps l2-to
 `--status <request id>` looks up a request sent earlier with `manual-processing` or `step-function-trigger`, by the
 request id the command printed (`step-function-trigger --status` makes the same lookup): whether the SDC accepted it
 (and its runs, with their Dagster UI links) or rejected it (and why), any run that failed, and the products its runs
-have archived so far. It looks once, or waits up to `--wait-time` for what is still missing. It reads with an SDC developer's own login, or through the `LiberaUtils` role for an L2 developer.
+have archived so far. It looks once, or waits up to `--wait-time` for what is still missing. It reads with your own login, or through the `LiberaUtils` role for an L2 developer.
 
 ```shell
 # Look once:
@@ -349,10 +350,10 @@ libera-utils manual-processing --status 01KB8Z5W7Q2R3S4T5V6W7X8Y9Z --wait-time 3
 
 ### Sub-Command `step-function-trigger`
 
-`step-function-trigger` is `manual-processing` restricted to one step your L2 team owns, one date, never its
-downstream steps, and no `--run-config` or `--campaign`. It runs the same code (`step_function_trigger` calls
-`start_manual_processing`), sends the same request and shows it for confirmation the same way. It refuses an SDC
-developer or CI login when sending, though not with `--status`, so SDC developers use `manual-processing`. With
+`step-function-trigger` is `manual-processing` restricted to one step, one date, never its downstream steps, and no
+`--run-config` or `--campaign`. It runs the same code (`step_function_trigger` calls `start_manual_processing`), sends
+the same request and shows it for confirmation the same way: as your team, for a step your team owns, from an L2
+developer login; as admin, for any step, from any other role login, such as an SDC developer's or CI's. With
 `--status <request id>`, it looks up a request sent earlier instead, the same lookup as `manual-processing --status`.
 
 ```text
@@ -361,8 +362,8 @@ usage: libera-utils step-function-trigger [-h] [--status REQUEST_ID] [-y] [--ver
                                           [algorithm_name] [applicable_day]
 
 positional arguments:
-  algorithm_name        Processing step ID (a ProcessingStepIdentifier value) of a step your L2 team owns; required
-                        to send a request.
+  algorithm_name        Processing step ID (a ProcessingStepIdentifier value); from an L2 developer login, a step
+                        your team owns. Required to send a request.
   applicable_day        Day of data you want to run; required to send a request. Format: YYYY-MM-DD
 
 options:

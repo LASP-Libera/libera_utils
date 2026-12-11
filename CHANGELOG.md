@@ -9,7 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `manual-processing`, `step-function-trigger` and their `--status` treat any role sign-in that is not an L2 developer login as an admin sign-in: it sends `processing-request.admin` with that sign-in, for any start steps, and AWS decides whether it may. `is_admin_login` returns True for such a sign-in instead of raising `ValueError` ("not supported yet"). When AWS refuses the request, `start_manual_processing` raises `PermissionError` naming the signed-in role, the source it tried to send and what to do next.
+- `step-function-trigger` accepts an SDC developer or CI sign-in, sending as admin, and offers every processing step; from an L2 developer sign-in the step must still be one the team owns.
 - L1A day coverage for `pev_sw_stat`, `pec_sw_stat`, `icie_crit_hk` and `icie_temp_hk` is `fraction` with `window_coverage_frac: 0.95` instead of `presence`: these packets are produced continuously, so a day whose L0 does not reach both edges of the buffered day window or covers under 95 % of it no longer passes.
+
+### Removed
+
+- **BREAKING:** `ADMIN_LOGIN_ROLES` from `libera_utils.aws.manual_processing`: an admin sign-in is any role sign-in that is not in `L2_DEVELOPER_LOGIN_ROLES`.
+
+### Fixed
+
+- An SDC developer signed in with an admin permission set other than `AWSAdministratorAccess`, such as Science Cloud's `Project-Power-User` or `Project-Admin`, could not send or look up a manual processing request with `manual-processing` or `step-function-trigger` ("Your sign-in role ... is not supported yet").
 
 ## [5.33.0] - 2026-12-08
 
