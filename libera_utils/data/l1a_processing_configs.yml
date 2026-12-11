@@ -94,6 +94,7 @@
 # ==============================================================================
 
 # PEV Software Status Packet: Calibration and status telemetry
+# Runs continuously at 1/60 Hz, raised to 1 Hz during SW, LW and solar calibration.
 pev_sw_stat:
   packet_apid: "pev_sw_stat"
   packet_time_fields:
@@ -103,9 +104,12 @@ pev_sw_stat:
   packet_definition_config_key: "LIBERA_PEV_PACKET_DEFINITION"
   packet_time_source: "ICIE"
   day_coverage:
-    mode: "presence"
+    mode: "fraction"
+    window_coverage_frac: 0.95
 
 # PEC Software Status Packet: Calibration and status telemetry
+# Runs continuously at 1/60 Hz, raised to 1 Hz during SW, LW and solar calibration and to
+# 1/10 Hz during gain calibration.
 pec_sw_stat:
   packet_apid: "pec_sw_stat"
   packet_time_fields:
@@ -115,7 +119,8 @@ pec_sw_stat:
   packet_definition_config_key: "LIBERA_PEC_PACKET_DEFINITION"
   packet_time_source: "ICIE"
   day_coverage:
-    mode: "presence"
+    mode: "fraction"
+    window_coverage_frac: 0.95
 
 # Axis Sample Packet: Azimuth and elevation encoder measurements
 icie_axis_sample:
@@ -292,6 +297,7 @@ icie_nom_hk:
     window_coverage_frac: 0.95
 
 # Critical Housekeeping Packet: Important status and health monitoring
+# Runs continuously at 1 Hz.
 icie_crit_hk:
   packet_apid: "icie_crit_hk"
   packet_time_fields:
@@ -301,9 +307,11 @@ icie_crit_hk:
   packet_definition_config_key: "LIBERA_PACKET_DEFINITION"
   packet_time_source: "ICIE"
   day_coverage:
-    mode: "presence"
+    mode: "fraction"
+    window_coverage_frac: 0.95
 
 # Temperature Housekeeping Packet: Thermal monitoring data
+# Runs continuously at 1/60 Hz.
 icie_temp_hk:
   packet_apid: "icie_temp_hk"
   packet_time_fields:
@@ -313,7 +321,8 @@ icie_temp_hk:
   packet_definition_config_key: "LIBERA_PACKET_DEFINITION"
   packet_time_source: "ICIE"
   day_coverage:
-    mode: "presence"
+    mode: "fraction"
+    window_coverage_frac: 0.95
 
 # ==============================================================================
 # JPSS SPACECRAFT PACKETS
