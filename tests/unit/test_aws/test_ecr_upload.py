@@ -139,9 +139,9 @@ def test_split_local_image_reference_invalid(image_reference, image_tag, match):
 )
 @mock.patch("libera_utils.aws.ecr_upload.put_new_algorithm_image_event")
 @mock.patch("libera_utils.aws.ecr_upload.push_image_to_ecr")
-@mock.patch("libera_utils.aws.ecr_upload._resolve_algorithm_specific_session")
+@mock.patch("libera_utils.aws.ecr_upload.boto3.Session")
 def test_ecr_upload_cli_handler_image_reference_forms(
-    mock_resolve_session,
+    mock_session_class,
     mock_push_image_to_ecr,
     mock_put_event,
     image_name,
@@ -173,7 +173,7 @@ def test_ecr_upload_cli_handler_image_reference_forms(
         ProcessingStepIdentifier("l1b-rad"),
         ecr_image_tags=None,
         ignore_docker_config=False,
-        boto_session=mock_resolve_session.return_value,
+        boto_session=mock_session_class.return_value,
     )
 
 
@@ -189,9 +189,9 @@ def test_ecr_upload_cli_handler_image_reference_forms(
 @mock.patch("libera_utils.aws.ecr_upload.logger")
 @mock.patch("libera_utils.aws.ecr_upload.put_new_algorithm_image_event")
 @mock.patch("libera_utils.aws.ecr_upload.push_image_to_ecr")
-@mock.patch("libera_utils.aws.ecr_upload._resolve_algorithm_specific_session")
+@mock.patch("libera_utils.aws.ecr_upload.boto3.Session")
 def test_ecr_upload_cli_handler_warns_on_deprecated_image_tag(
-    mock_resolve_session,
+    mock_session_class,
     mock_push_image_to_ecr,
     mock_put_event,
     mock_logger,
@@ -228,13 +228,12 @@ def test_ecr_upload_cli_handler_warns_on_deprecated_image_tag(
 
 
 @mock.patch("libera_utils.aws.ecr_upload.push_image_to_ecr")
-@mock.patch("libera_utils.aws.ecr_upload._resolve_algorithm_specific_session")
-def test_ecr_upload_cli_handler_requires_a_tag(mock_resolve_session, mock_push_image_to_ecr):
+@mock.patch("libera_utils.aws.ecr_upload.boto3.Session")
+def test_ecr_upload_cli_handler_requires_a_tag(mock_session_class, mock_push_image_to_ecr):
     """An untagged image reference fails immediately: 'latest' is not assumed.
 
-    The failure has to land before the session is resolved, since assuming an L2 Team Role is a slow
-    round-trip with its own failure modes -- the old 'latest' default surfaced this as a much later and
-    much vaguer "Local image not found" from inside the push.
+    The failure has to land before the session is made and anything is sent to AWS, rather than as a much
+    later and vaguer "Local image not found" from inside the push.
     """
     args = argparse.Namespace(
         func=ecr_upload.ecr_upload_cli_handler,
@@ -252,13 +251,13 @@ def test_ecr_upload_cli_handler_requires_a_tag(mock_resolve_session, mock_push_i
     with pytest.raises(ValueError, match="No tag given for local image"):
         ecr_upload.ecr_upload_cli_handler(args)
 
-    mock_resolve_session.assert_not_called()
+    mock_session_class.assert_not_called()
     mock_push_image_to_ecr.assert_not_called()
 
 
 @mock.patch("libera_utils.aws.ecr_upload.push_image_to_ecr")
-@mock.patch("libera_utils.aws.ecr_upload._resolve_algorithm_specific_session")
-def test_ecr_upload_cli_handler_conflicting_tags(mock_resolve_session, mock_push_image_to_ecr):
+@mock.patch("libera_utils.aws.ecr_upload.boto3.Session")
+def test_ecr_upload_cli_handler_conflicting_tags(mock_session_class, mock_push_image_to_ecr):
     """A tag in the image reference that disagrees with --image-tag fails before any session or push work."""
     args = argparse.Namespace(
         func=ecr_upload.ecr_upload_cli_handler,
@@ -276,7 +275,7 @@ def test_ecr_upload_cli_handler_conflicting_tags(mock_resolve_session, mock_push
     with pytest.raises(ValueError, match="Conflicting local image tags"):
         ecr_upload.ecr_upload_cli_handler(args)
 
-    mock_resolve_session.assert_not_called()
+    mock_session_class.assert_not_called()
     mock_push_image_to_ecr.assert_not_called()
 
 
@@ -290,9 +289,9 @@ def test_ecr_upload_cli_handler_conflicting_tags(mock_resolve_session, mock_push
 )
 @mock.patch("libera_utils.aws.ecr_upload.put_new_algorithm_image_event")
 @mock.patch("libera_utils.aws.ecr_upload.push_image_to_ecr")
-@mock.patch("libera_utils.aws.ecr_upload._resolve_algorithm_specific_session")
+@mock.patch("libera_utils.aws.ecr_upload.boto3.Session")
 def test_ecr_upload_cli_handler(
-    mock_resolve_session,
+    mock_session_class,
     mock_push_image_to_ecr,
     mock_put_event,
     image_name,
@@ -302,7 +301,7 @@ def test_ecr_upload_cli_handler(
     ignore_docker_config,
     profile,
 ):
-    """The handler resolves the (possibly role-assumed) session and forwards it to push_image_to_ecr."""
+    """The handler signs in with the profile, assuming no role, and forwards the session to push_image_to_ecr."""
     # The handler always registers after uploading, so push_image_to_ecr must return a {tag: digest} mapping.
     effective_tags = ecr_tags or ["latest"]
     mock_push_image_to_ecr.return_value = {tag: f"sha256:{tag}" for tag in effective_tags}
@@ -324,14 +323,14 @@ def test_ecr_upload_cli_handler(
     ecr_upload.ecr_upload_cli_handler(args)
 
     expected_algorithm = ProcessingStepIdentifier(algorithm_name)
-    mock_resolve_session.assert_called_once_with(expected_algorithm, profile)
+    mock_session_class.assert_called_once_with(profile_name=profile)
     mock_push_image_to_ecr.assert_called_once_with(
         image_name,
         image_tag,
         expected_algorithm,
         ecr_image_tags=ecr_tags,
         ignore_docker_config=ignore_docker_config,
-        boto_session=mock_resolve_session.return_value,
+        boto_session=mock_session_class.return_value,
     )
 
 
@@ -339,13 +338,13 @@ def test_ecr_upload_cli_handler(
 @mock.patch("libera_utils.aws.ecr_upload.put_new_algorithm_image_event")
 @mock.patch("libera_utils.aws.ecr_upload._get_fresh_ecr_auth")
 @mock.patch("docker.from_env")
-@mock.patch("libera_utils.aws.ecr_upload._resolve_algorithm_specific_session")
 def test_ecr_upload_cli_handler_refused_during_push(
-    mock_resolve_session, mock_docker_from_env, mock_get_auth, mock_put_event, make_ecr_repository
+    mock_docker_from_env, mock_get_auth, mock_put_event, make_ecr_repository, monkeypatch
 ):
     """A version tag taken after the check is refused by ECR mid-push: the error names it, and nothing is registered."""
     make_ecr_repository("l1b-rad-docker-repo", "us-west-2")
-    mock_resolve_session.return_value = boto3.Session(region_name="us-west-2")
+    # The handler signs in with the ambient credentials, in this region.
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-west-2")
     mock_get_auth.return_value = {"username": "AWS", "password": "test-password"}
     mock_docker_client = MagicMock()
     mock_docker_client.images.get.return_value = MagicMock()
@@ -379,13 +378,13 @@ def test_ecr_upload_cli_handler_refused_during_push(
 @mock_aws
 @mock.patch("libera_utils.aws.ecr_upload.put_new_algorithm_image_event")
 @mock.patch("docker.from_env")
-@mock.patch("libera_utils.aws.ecr_upload._resolve_algorithm_specific_session")
 def test_ecr_upload_cli_handler_existing_version_tag(
-    mock_resolve_session, mock_docker_from_env, mock_put_event, make_ecr_repository
+    mock_docker_from_env, mock_put_event, make_ecr_repository, monkeypatch
 ):
     """Pushing a version tag the repository already holds fails before any push, and registers nothing."""
     make_ecr_repository("l1b-rad-docker-repo", "us-west-2", ("1.2.3",))
-    mock_resolve_session.return_value = boto3.Session(region_name="us-west-2")
+    # The handler signs in with the ambient credentials, in this region.
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-west-2")
     mock_docker_client = MagicMock()
     mock_docker_client.images.get.return_value = MagicMock()
     mock_docker_from_env.return_value = mock_docker_client
@@ -413,35 +412,6 @@ def test_ecr_upload_cli_handler_existing_version_tag(
     mock_put_event.assert_not_called()
 
 
-@mock.patch("libera_utils.aws.ecr_upload.logger")
-@mock.patch("libera_utils.aws.ecr_upload.push_image_to_ecr")
-@mock.patch("libera_utils.aws.ecr_upload._resolve_algorithm_specific_session")
-def test_ecr_upload_cli_handler_reraises_role_assumption_error(
-    mock_resolve_session, mock_push_image_to_ecr, mock_logger
-):
-    """If the L2 Team Role cannot be assumed, the handler logs guidance and re-raises (does not push)."""
-    mock_resolve_session.side_effect = ValueError("Could not assume role L2Developer/L2-CloudFraction ...")
-    args = argparse.Namespace(
-        func=ecr_upload.ecr_upload_cli_handler,
-        algorithm_name="l2-cf-cam",
-        image_name="test-image",
-        image_tag="latest",
-        ecr_tags=None,
-        ignore_docker_config=False,
-        profile=None,
-        verbose=False,
-    )
-
-    with pytest.raises(ValueError, match="Could not assume role"):
-        ecr_upload.ecr_upload_cli_handler(args)
-
-    # The image is not pushed, and algorithm-specific guidance naming the required L2 Team Role is logged.
-    mock_push_image_to_ecr.assert_not_called()
-    mock_logger.error.assert_called_once()
-    log_args = mock_logger.error.call_args.args
-    assert "L2-CloudFraction" in log_args
-
-
 @pytest.mark.parametrize(
     ("ecr_tags", "expected_versions"),
     [
@@ -453,13 +423,13 @@ def test_ecr_upload_cli_handler_reraises_role_assumption_error(
 )
 @mock.patch("libera_utils.aws.ecr_upload.put_new_algorithm_image_event")
 @mock.patch("libera_utils.aws.ecr_upload.push_image_to_ecr")
-@mock.patch("libera_utils.aws.ecr_upload._resolve_algorithm_specific_session")
+@mock.patch("libera_utils.aws.ecr_upload.boto3.Session")
 def test_ecr_upload_cli_handler_register(
-    mock_resolve_session, mock_push_image_to_ecr, mock_put_event, ecr_tags, expected_versions
+    mock_session_class, mock_push_image_to_ecr, mock_put_event, ecr_tags, expected_versions
 ):
     """ecr-upload always registers: one NewAlgorithmImage event is emitted per non-'latest' ECR tag pushed."""
     # push_image_to_ecr returns a {tag: digest} mapping; the handler registers each non-'latest' tag and passes
-    # its digest through to the event, reusing the session resolved for the push.
+    # its digest through to the event, reusing the session the push used.
     effective_tags = ecr_tags or ["latest"]
     pushed_digests = {tag: f"sha256:{tag}" for tag in effective_tags}
     mock_push_image_to_ecr.return_value = pushed_digests
@@ -485,13 +455,12 @@ def test_ecr_upload_cli_handler_register(
         mock_put_event.assert_not_called()
         return
 
-    # The registration event(s) reuse the session that was resolved for the ECR push (per-team role for L2
-    # algorithms, or the ambient/--profile session for non-L2 SDC-owned algorithms).
+    # The registration event(s) reuse the session the ECR push used: the profile's own sign-in.
     assert mock_put_event.call_count == len(expected_versions)
     for version, call in zip(expected_versions, mock_put_event.call_args_list, strict=True):
         assert call.args == (expected_algorithm, version)
         assert call.kwargs == {
-            "boto_session": mock_resolve_session.return_value,
+            "boto_session": mock_session_class.return_value,
             "image_digest": pushed_digests[version],
             "verify": True,
             "timeout": 42.0,
@@ -955,3 +924,41 @@ def test_push_image_to_ecr_existing_latest_does_not_block(
 
     pushed_tags = [call.kwargs["full_ecr_tag"].rpartition(":")[2] for call in mock_push_single_tag.call_args_list]
     assert pushed_tags == ["2.0", "latest"]
+
+
+def test_a_refused_authorization_token_is_logged_without_a_trace(caplog):
+    """The refusal propagates to the CLI's dispatch, which prints one message, so no stack trace is logged here."""
+    session = MagicMock()
+    session.client.return_value.get_authorization_token.side_effect = ClientError(
+        {"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "GetAuthorizationToken"
+    )
+
+    with caplog.at_level("DEBUG", logger="libera_utils.aws.ecr_upload"), pytest.raises(ClientError):
+        ecr_upload._get_fresh_ecr_auth("us-west-2", boto_session=session)
+
+    assert "Error obtaining ECR authorization token" in caplog.text
+    assert all(record.exc_info is None and record.stack_info is None for record in caplog.records)
+    assert "Traceback" not in caplog.text
+
+
+def test_a_failed_tag_push_is_logged_without_a_trace(caplog):
+    """A push the loop cannot finish propagates to the CLI's dispatch, so no stack trace is logged here."""
+    session = MagicMock()
+    session.client.return_value.get_caller_identity.return_value = {"Account": "123456789012"}
+    refusal = ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "GetAuthorizationToken")
+
+    with (
+        mock.patch("docker.from_env"),
+        mock.patch("libera_utils.aws.ecr_upload._existing_version_tags", return_value=[]),
+        mock.patch("libera_utils.aws.ecr_upload._push_single_tag", side_effect=refusal),
+        caplog.at_level("DEBUG", logger="libera_utils.aws.ecr_upload"),
+        pytest.raises(ClientError),
+    ):
+        ecr_upload.push_image_to_ecr(
+            "my-image", "1.0", "l2-cf-cam", ecr_image_tags=["1.0"], region_name="us-west-2", boto_session=session
+        )
+
+    (failure,) = [record for record in caplog.records if record.getMessage().startswith("Failed to push tag 1.0")]
+    assert failure.exc_info is None
+    assert failure.stack_info is None
+    assert "Traceback" not in caplog.text

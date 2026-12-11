@@ -1103,11 +1103,11 @@ class ProcessingStepIdentifier(StrEnum):
 
     @property
     def l2_team_iam_role(self) -> str | None:
-        """Get the L2 Team IAM role name permitted to push this algorithm's image to its ECR repo.
+        """Get the L2 team role that owns this step, from the one mapping of processing steps to L2 teams.
 
-        L2 (and ADM) algorithms are owned by an L2 team whose IAM role grants ECR push permissions for that
-        algorithm. The role name is unqualified by IAM path (e.g. ``"L2-CloudFraction"``); callers prepend the
-        shared L2 developer path prefix.
+        L2 (and ADM) steps are owned by an L2 team, whose IAM team role may push the step's image to its ECR repo and
+        request the step's processing. The name is the role's name without its IAM path (e.g. ``"L2-CloudFraction"``),
+        as it appears in a team-role sign-in's caller identity ARN and so in the team's request source.
 
         Returns
         -------
