@@ -96,16 +96,17 @@ class TestLiberaDataProductDefinition:
         with pytest.raises(ValueError, match="Remove date_created from the product definition YAML"):
             _definition = LiberaDataProductDefinition(**definition_contents)
 
-    @pytest.mark.parametrize(("product_id", "shown_as"), [(None, "None"), ("NOT-A-PRODUCT", "'NOT-A-PRODUCT'")])
-    def test_invalid_product_id_in_definition_raises(self, test_product_definition, product_id, shown_as):
+    @pytest.mark.parametrize(
+        ("product_id", "problem"),
+        [(None, "ProductID is missing"), ("NOT-A-PRODUCT", "ProductID 'NOT-A-PRODUCT' is not a DataProductIdentifier")],
+    )
+    def test_invalid_product_id_in_definition_raises(self, test_product_definition, product_id, problem):
         """Test that a product definition with a missing or unknown ProductID is rejected naming the valid values"""
         with test_product_definition.open("r") as f:
             definition_contents = yaml.safe_load(f)
         definition_contents["attributes"]["ProductID"] = product_id
 
-        with pytest.raises(
-            ValidationError, match=re.escape(f"ProductID {shown_as} is not a DataProductIdentifier")
-        ) as e:
+        with pytest.raises(ValidationError, match=re.escape(f"{problem}. Set ProductID to one of:")) as e:
             _definition = LiberaDataProductDefinition(**definition_contents)
         assert "RAD-4CH" in str(e.value)
         assert isinstance(e.value.errors()[0]["ctx"]["error"], InvalidProductIDError)
