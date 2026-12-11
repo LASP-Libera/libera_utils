@@ -26,7 +26,7 @@ subcommands:
     ecr-upload          Upload a docker image to the ECR repository for a specific algorithm and register its
                         version(s)
     step-function-trigger
-                        Request one L2 team processing step for one applicable date
+                        Request one processing step for one applicable date
     manual-processing   Request processing of one or more steps (and optionally their downstream steps) for one
                         or more applicable dates
     l1a-processing      Request L1A 24-hour processing for an APID and an applicable date
@@ -36,6 +36,40 @@ subcommands:
     s3-utils            Utilities for working with S3 archives for processing steps
 
 ```
+
+### Signing in
+
+Every command that calls AWS runs with the sign-in it is given, `--profile` or the default AWS credentials (e.g.
+`AWS_PROFILE`), and assumes no role. AWS decides what that sign-in may do.
+
+- An L2 developer signs in with their team-role profile: a profile that signs in to the L2 developer SSO role
+  (`source_profile`) and from it to their team's role (`role_arn`). The same profile works for the CLI, a Science
+  Analysis Environment and, through Switch Role, the AWS console. botocore renews the team role's credentials as they
+  expire, so a long `--verify` wait keeps working until the SSO sign-in itself expires.
+- An SDC developer signs in with their own SSO profile.
+
+An example team-role profile in `~/.aws/config`, for the L2-Unfiltering team:
+
+```ini
+[profile l2-base]
+sso_session = <your SSO session>
+sso_account_id = <account id>
+sso_role_name = <the L2 developer SSO role>
+region = us-west-2
+
+[profile l2-unfiltering]
+source_profile = l2-base
+role_arn = arn:aws:iam::<account id>:role/L2Developer/L2-Unfiltering
+role_session_name = <your email>
+region = us-west-2
+```
+
+`role_session_name` is optional. A manual processing request records it as the requester; without it, the requester
+is botocore's default session name.
+
+When AWS refuses a call, the command ends with one message naming the role you are signed in as and what to do next,
+and exits with a non-zero status. When the team role itself cannot be assumed, the message names the profile: check
+that its `role_arn` names your team's role, and if it does, ask the SDC team to add you to that team's allow list.
 
 ### Sub-Command `ecr-upload`
 
@@ -108,8 +142,9 @@ options:
   --verify              After registering, block until each Batch job definition is confirmed created and its ECR
                         image is confirmed present. Requires only read permissions.
   --timeout TIMEOUT     Seconds to wait for registration verification when --verify is set. Default is 300 (5 minutes).
-  --profile PROFILE     AWS profile name to use for the AWS session (ECR, EventBridge, Batch). If not set, the
-                        default profile is used. The AWS region is taken from this profile's configuration.
+  --profile PROFILE     AWS profile to sign in with (ECR, EventBridge, Batch): an L2 developer's team-role
+                        profile, or an SDC developer's own profile. No role is assumed. If not set, the default
+                        profile is used. The AWS region is taken from this profile's configuration.
 ```
 
 Current L2 processing step identifiers include:
@@ -190,8 +225,9 @@ options:
   --verify              After emitting the event, block until the Batch job definition is confirmed registered.
                         Requires only read permissions.
   --timeout TIMEOUT     Seconds to wait for registration verification when --verify is set. Default is 300 (5 minutes).
-  --profile PROFILE     AWS profile name to use for the AWS session (ECR, EventBridge, Batch). If not set, the
-                        default profile is used. The AWS region is taken from this profile's configuration.
+  --profile PROFILE     AWS profile to sign in with (ECR, EventBridge, Batch): an L2 developer's team-role
+                        profile, or an SDC developer's own profile. No role is assumed. If not set, the default
+                        profile is used. The AWS region is taken from this profile's configuration.
 ```
 
 Example usage:
@@ -261,11 +297,11 @@ Sends one manual processing request to the SDC event bus. The SDC runs the start
 `--process-downstream`, every step downstream of them) from its processing DAG, one run per date; these runs wait
 behind routine processing. Input products must already be ingested.
 
-Your SSO login decides how the request is sent. An L2 developer login sends it as the team that owns the start steps:
-every start step must belong to one L2 team, the CLI assumes that team's L2 role (which works only for the team's
-members), and the event's source is `processing-request.<team>`. Any other role login, such as an SDC developer's or
-CI's, sends it as `processing-request.admin` with that login, for any start steps. AWS decides whether your login may
-send the request; if it refuses, the error names your sign-in role and what to do next.
+The request is sent with your sign-in (see [Signing in](#signing-in)), as the role you signed in with: its source is
+`processing-request.` followed by the role's name exactly as AWS gives it, such as `processing-request.L2-Unfiltering`
+from the L2-Unfiltering team role. The CLI does not decide who may request what. AWS decides whether your sign-in may
+send the request, and lets an L2 team role send only as itself; the SDC runs a team role's request only for steps the
+team owns, and any other sign-in's request for any steps.
 
 Before sending, the CLI shows the whole request (the source it is sent as, requester, request id, campaign, dates,
 start steps, whether downstream steps run, and the run config) and sends it only when you answer `y` or `yes`. `-y`
@@ -277,10 +313,9 @@ rejected and why), then for the products its runs archive, and reports what is a
 within `--wait-time`. It logs the Dagster UI link of each run and of all the request's runs, which open from the LASP
 network or VPN. A run that fails and that Dagster will not retry stops the wait for its products, and the command ends
 in an error naming each such run and its reason; a run Dagster retries is still waited for.
-Runs can take hours, so pass a long `--wait-time`, or look the request up later; an L2 developer's role is assumed
-again as it expires, so a wait longer than an hour keeps working. The SDC
-checks the request against its processing DAG (your team owns every step in the run, each pinned step is in the run,
-each pinned product is an input of its step), so a request can be rejected after it is sent.
+Runs can take hours, so pass a long `--wait-time`, or look the request up later. The SDC checks the request against
+its processing DAG (from a team role, the team owns every step in the run; each pinned step is in the run; each pinned
+product is an input of its step), so a request can be rejected after it is sent.
 
 ```text
 usage: libera-utils manual-processing [-h]
@@ -311,7 +346,8 @@ options:
                         runs archive.
   --wait-time WAIT_TIME
                         Maximum time in seconds to wait. Default is 120 with --verify, 0 (look once) with --status.
-  --profile PROFILE     AWS profile name of your own (SSO) login.
+  --profile PROFILE     AWS profile to sign in with: an L2 developer's team-role profile, or an SDC developer's own
+                        profile. No role is assumed. If not set, the default profile is used.
 ```
 
 `--run-config` pins versions for some steps of the run, one entry per step. `algorithm_version` replaces the
@@ -339,7 +375,8 @@ libera-utils manual-processing --applicable-dates 2026-11-22 --start-steps l2-to
 `--status <request id>` looks up a request sent earlier with `manual-processing` or `step-function-trigger`, by the
 request id the command printed (`step-function-trigger --status` makes the same lookup): whether the SDC accepted it
 (and its runs, with their Dagster UI links) or rejected it (and why), any run that failed, and the products its runs
-have archived so far. It looks once, or waits up to `--wait-time` for what is still missing. It reads with your own login, or through the `LiberaUtils` role for an L2 developer.
+have archived so far. It looks once, or waits up to `--wait-time` for what is still missing. It reads with your
+sign-in.
 
 ```shell
 # Look once:
@@ -352,8 +389,8 @@ libera-utils manual-processing --status 01KB8Z5W7Q2R3S4T5V6W7X8Y9Z --wait-time 3
 
 `step-function-trigger` is `manual-processing` restricted to one step, one date, never its downstream steps, and no
 `--run-config` or `--campaign`. It runs the same code (`step_function_trigger` calls `start_manual_processing`), sends
-the same request and shows it for confirmation the same way: as your team, for a step your team owns, from an L2
-developer login; as admin, for any step, from any other role login, such as an SDC developer's or CI's. With
+the same request and shows it for confirmation the same way, for any step, as the role you signed in with; the SDC runs
+a team role's request only for a step the team owns. With
 `--status <request id>`, it looks up a request sent earlier instead, the same lookup as `manual-processing --status`.
 
 ```text
@@ -362,8 +399,8 @@ usage: libera-utils step-function-trigger [-h] [--status REQUEST_ID] [-y] [--ver
                                           [algorithm_name] [applicable_day]
 
 positional arguments:
-  algorithm_name        Processing step ID (a ProcessingStepIdentifier value); from an L2 developer login, a step
-                        your team owns. Required to send a request.
+  algorithm_name        Processing step ID (a ProcessingStepIdentifier value); from an L2 team role, a step your
+                        team owns. Required to send a request.
   applicable_day        Day of data you want to run; required to send a request. Format: YYYY-MM-DD
 
 options:
@@ -374,7 +411,8 @@ options:
                         the run archives.
   --wait-time WAIT_TIME
                         Maximum time in seconds to wait. Default is 120 with --verify, 0 (look once) with --status.
-  --profile PROFILE     AWS profile name of your own (SSO) login.
+  --profile PROFILE     AWS profile to sign in with: an L2 developer's team-role profile, or an SDC developer's own
+                        profile. No role is assumed. If not set, the default profile is used.
 ```
 
 ```shell
@@ -428,7 +466,8 @@ usage: libera-utils s3-utils [-h] [--profile PROFILE] {put,ls,cp} ...
 
 options:
   -h, --help         show this help message and exit
-  --profile PROFILE  AWS profile name to use when accessing S3. If not set, the default profile is used.
+  --profile PROFILE  AWS profile to sign in with: an L2 developer's team-role profile, or an SDC developer's own
+                     profile. No role is assumed. If not set, the default profile is used.
 ```
 
 #### Sub-Command `s3-utils put`

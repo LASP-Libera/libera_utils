@@ -2,8 +2,11 @@
 
 import argparse
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from boto3.exceptions import S3UploadFailedError
+from botocore.exceptions import ClientError, NoCredentialsError
 
 from libera_utils import cli, kernel_maker
 from libera_utils.aws import algorithm_registration, ecr_upload, l1a_join, s3_utilities
@@ -690,3 +693,197 @@ def test_l1a_cli_rejects_a_step_that_is_not_l1a(capsys):
     stderr = capsys.readouterr().err
     assert "invalid choice: 'l1b-rad'" in stderr
     assert "l1a-nom-hk" in stderr
+
+
+# A sign-in's caller identity, as STS returns it for an L2 developer's team-role profile.
+TEAM_ROLE_IDENTITY = {
+    "Account": "123456789012",
+    "Arn": "arn:aws:sts::123456789012:assumed-role/L2-Unfiltering/botocore-session-1700000000",
+}
+
+
+def _access_denied(operation: str, code: str = "AccessDeniedException") -> ClientError:
+    """Return the error AWS raises when it refuses a call."""
+    return ClientError({"Error": {"Code": code, "Message": f"not authorized to perform {operation}"}}, operation)
+
+
+def _s3_upload_refused(*args, **kwargs):
+    """Raise as boto3's ``upload_file`` does on a refused put: the AWS error only as the implicit context."""
+    try:
+        raise _access_denied("PutObject", code="AccessDenied")
+    except ClientError as err:
+        raise S3UploadFailedError(f"Failed to upload file.nc: {err}")
+
+
+MANUAL_PROCESSING_ARGS = ["manual-processing", "--applicable-dates", "2026-11-22", "--start-steps", "l2-cf-cam", "-y"]
+
+
+def _refused_exit(cli_args: list, failure: BaseException) -> str:
+    """Run the CLI with ``start_manual_processing`` raising ``failure``; return the message it exits with."""
+    with (
+        patch("libera_utils.aws.manual_processing.start_manual_processing", side_effect=failure),
+        pytest.raises(SystemExit) as raised,
+    ):
+        cli.main(cli_args)
+    return raised.value.code
+
+
+@pytest.fixture
+def signed_in():
+    """Patch every ``boto3.Session`` so it signs in as an L2 developer's team-role profile; return the session."""
+    with patch("boto3.Session") as session_class:
+        session = session_class.return_value
+        session.client.return_value.get_caller_identity.return_value = TEAM_ROLE_IDENTITY
+        yield session
+
+
+class TestMainTranslatesARefusal:
+    """A call AWS refuses exits with one message naming the sign-in role and the next step, and no traceback."""
+
+    @pytest.mark.parametrize(
+        ("cli_args", "target", "refusal"),
+        [
+            pytest.param(
+                ["s3-utils", "--profile", "my-profile", "put", "file.nc"],
+                "libera_utils.aws.s3_utilities.manual_ingest_data_products",
+                _s3_upload_refused,
+                id="s3-put",
+            ),
+            pytest.param(
+                ["ecr-upload", "l2-cf-cam", "image:1.0", "--profile", "my-profile"],
+                "libera_utils.aws.ecr_upload.push_image_to_ecr",
+                _access_denied("GetAuthorizationToken"),
+                id="ecr-upload",
+            ),
+            pytest.param(
+                ["register-algorithm-image", "l2-cf-cam", "1.0", "--profile", "my-profile"],
+                "libera_utils.aws.algorithm_registration.put_new_algorithm_image_event",
+                _access_denied("PutEvents"),
+                id="register-algorithm-image",
+            ),
+            pytest.param(
+                ["manual-processing", "--applicable-dates", "2026-11-22", "--start-steps", "l2-cf-cam", "-y"]
+                + ["--profile", "my-profile"],
+                "libera_utils.aws.manual_processing.send_request",
+                _access_denied("PutEvents"),
+                id="manual-processing",
+            ),
+            pytest.param(
+                ["step-function-trigger", "l1b-rad", "2026-11-22", "-y", "--profile", "my-profile"],
+                "libera_utils.aws.manual_processing.send_request",
+                _access_denied("PutEvents"),
+                id="step-function-trigger",
+            ),
+            pytest.param(
+                ["manual-processing", "--status", "01KC5V4AWQ9Z4M6TCXJ8CJ0Q9P", "--profile", "my-profile"],
+                "libera_utils.aws.manual_processing.verify_request",
+                _access_denied("GetLogEvents"),
+                id="manual-processing-status",
+            ),
+            pytest.param(
+                ["step-function-trigger", "--status", "01KC5V4AWQ9Z4M6TCXJ8CJ0Q9P", "--profile", "my-profile"],
+                "libera_utils.aws.manual_processing.verify_request",
+                _access_denied("GetLogEvents"),
+                id="step-function-trigger-status",
+            ),
+            pytest.param(
+                ["manual-processing", "--applicable-dates", "2026-11-22", "--start-steps", "l2-unf-rad-cam", "-y"]
+                + ["--verify", "--profile", "my-profile"],
+                "libera_utils.aws.manual_processing.verify_request",
+                _access_denied("GetLogEvents"),
+                id="manual-processing-verify",
+            ),
+        ],
+    )
+    def test_one_message_names_the_role_and_the_next_step(self, signed_in, cli_args, target, refusal, caplog):
+        # The send succeeds for the --verify case, whose refusal is the read.
+        with (
+            patch("libera_utils.aws.manual_processing.send_request"),
+            patch(target, side_effect=refusal),
+            pytest.raises(SystemExit) as raised,
+        ):
+            cli.main(cli_args)
+
+        message = raised.value.code
+        assert isinstance(message, str)
+        assert "AWS refused" in message
+        assert "signed in as L2-Unfiltering" in message
+        assert "--profile" in message
+        assert "contact the SDC team" in message
+        assert "Traceback" not in message
+        assert "Traceback" not in caplog.text
+
+    @pytest.mark.parametrize(
+        ("failure", "identity_error"),
+        [
+            pytest.param(_access_denied("AssumeRole", code="AccessDenied"), None, id="assume-role-refused"),
+            # The sign-in check itself fails the same way, since it signs in with the same profile.
+            pytest.param(
+                _access_denied("PutEvents"), _access_denied("AssumeRole", code="AccessDenied"), id="identity-refused"
+            ),
+            pytest.param(_access_denied("PutEvents"), NoCredentialsError(), id="no-credentials"),
+        ],
+    )
+    def test_a_profile_whose_role_cannot_be_assumed_is_named(self, signed_in, failure, identity_error):
+        signed_in.client.return_value.get_caller_identity.side_effect = identity_error
+
+        message = _refused_exit(MANUAL_PROCESSING_ARGS + ["--profile", "l2-unfiltering"], failure)
+
+        assert "profile l2-unfiltering" in message
+        assert "role_arn" in message
+        assert "allow list" in message
+
+    def test_a_sign_in_that_is_not_a_role_is_told_to_sign_in_with_one(self, signed_in):
+        signed_in.client.return_value.get_caller_identity.return_value = {
+            "Account": "123456789012",
+            "Arn": "arn:aws:iam::123456789012:user/someone",
+        }
+
+        message = _refused_exit(MANUAL_PROCESSING_ARGS + ["--profile", "my-profile"], _access_denied("PutEvents"))
+
+        assert "arn:aws:iam::123456789012:user/someone" in message
+        assert "not a role" in message
+        assert "--profile" in message
+
+    def test_a_refusal_with_no_message_names_only_the_call(self, signed_in):
+        refusal = ClientError({"Error": {"Code": "AccessDenied"}}, "PutObject")
+
+        message = _refused_exit(MANUAL_PROCESSING_ARGS, refusal)
+
+        assert message.startswith("AWS refused PutObject. You are signed in as L2-Unfiltering")
+
+    def test_the_default_profile_is_named_when_none_was_given(self, signed_in):
+        signed_in.client.return_value.get_caller_identity.side_effect = _access_denied("AssumeRole", "AccessDenied")
+
+        assert "the default profile" in _refused_exit(MANUAL_PROCESSING_ARGS, _access_denied("PutEvents"))
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(
+                ClientError({"Error": {"Code": "ThrottlingException", "Message": "slow down"}}, "PutEvents"),
+                id="throttling",
+            ),
+            pytest.param(ValueError("x"), id="value-error"),
+        ],
+    )
+    def test_other_errors_are_raised_unchanged(self, signed_in, error):
+        with (
+            patch("libera_utils.aws.manual_processing.start_manual_processing", side_effect=error),
+            pytest.raises(type(error)) as raised,
+        ):
+            cli.main(MANUAL_PROCESSING_ARGS)
+
+        assert raised.value is error
+
+    def test_a_command_without_a_profile_names_the_sign_in(self, signed_in):
+        with (
+            patch(
+                "libera_utils.cli.l1a_join.l1a_processing_cli_handler", side_effect=_access_denied("PutEvents")
+            ) as handler,
+            patch.object(cli, "parse_cli_args", return_value=argparse.Namespace(func=handler)),
+            pytest.raises(SystemExit) as raised,
+        ):
+            cli.main([])
+
+        assert "signed in as L2-Unfiltering" in raised.value.code

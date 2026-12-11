@@ -5,31 +5,26 @@ applicable dates. Both CLIs here, ``manual-processing`` and ``step-function-trig
 ``ManualProcessingEventDetail`` event to the SDC central EventBridge bus (the ``LiberaSDCEventBus``). The SDC checks it
 against the DAG and starts one run per date, or rejects it.
 
-The event's source names who sent it: ``processing-request.<team>`` for an L2 team, where ``<team>`` is the team's L2
-role name lowercased, or ``processing-request.admin`` for SDC developers and CI. The caller's own login (its base
-role, read before any role is assumed) decides which:
-
-- an L2 developer login (``L2_DEVELOPER_LOGIN_ROLES``): the start steps decide the team
-  (``ProcessingStepIdentifier.l2_team_iam_role``); every one must belong to one L2 team. The CLI assumes that team's
-  role, which AWS allows only for the team's members, and sends the team's source. IAM lets a team role send only its
-  own source, so the sensor can trust the source.
-- any other role sign-in, an admin login (SDC developers and CI): the CLI sends the admin source with that sign-in, for
-  any start steps. IAM decides whether the sign-in may send it; when AWS refuses, the error names the sign-in's role
-  and what to do next.
+The request is sent with the sign-in the CLI is given (``--profile`` or the ambient credentials), and no role is
+assumed. Its source names the role the user signed in with, exactly as it appears in the caller identity ARN:
+``processing-request.L2-Unfiltering`` from an L2 developer's team-role profile, or
+``processing-request.AWSReservedSSO_Project-Power-User_<suffix>`` from an SDC developer's sign-in. The CLI does not
+decide who may request what. IAM decides whether the sign-in may send its source, and lets an L2 team role send only
+its own; the SDC runs a team role's request only for steps that team owns (``ProcessingStepIdentifier.l2_team_iam_role``)
+and any other sign-in's request for any steps. A refused call reaches the CLI's dispatch as AWS raised it.
 
 Nothing answers an EventBridge event, so the SDC writes its answer to a CloudWatch log stream named after the
 request's ``request_id``, in the request log (``REQUEST_LOG_GROUP_NAME``). ``--verify`` reads it.
 Input products are assumed to already be ingested into the SDC.
 
 The CLI checks what it can without the DAG: step ids and product ids are valid, version specs parse, dates are real.
-The SDC checks the rest (the team owns every node in the run, each pinned node is in the run, each pinned product
-is an input of its node), so a request the CLI sends can still be rejected; ``--verify`` shows why.
+The SDC checks the rest (a team role's request runs only nodes the team owns, each pinned node is in the run, each
+pinned product is an input of its node), so a request the CLI sends can still be rejected; ``--verify`` shows why.
 """
 
 import argparse
 import json
 import logging
-import re
 import time
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -47,11 +42,9 @@ from ulid import ULID
 
 from libera_utils.aws.s3_utilities import FILE_METADATA_TABLE_PARTIAL_NAME
 from libera_utils.aws.utils import (
-    L2_DEVELOPER_ROLE_PATH,
     SDC_EVENT_BUS_PARTIAL_NAME,
     find_dynamodb_table_in_account_by_partial_name,
     find_event_bus_in_account_by_partial_name,
-    get_l2_team_role_session,
 )
 from libera_utils.constants import DataLevel, DataProductIdentifier, PartitionScheme, ProcessingStepIdentifier
 from libera_utils.logutil import configure_task_logging
@@ -63,16 +56,6 @@ logger = logging.getLogger(__name__)
 # rule routes events whose source starts with the prefix to its manual request handling.
 PROCESSING_REQUEST_SOURCE_PREFIX = "processing-request."
 MANUAL_PROCESSING_EVENT_DETAIL_TYPE = "ManualProcessingEventDetail"
-# The team name of SDC developers and CI, who may request any node.
-ADMIN_TEAM = "admin"
-
-# Base roles (the role in a login's caller identity ARN, before any role is assumed) of L2 developer logins: the L2
-# developers' SSO permission set (``l2-base-role-name`` in libera_cdk's cdk.json, one per account), and the stand-in
-# base role test accounts deploy (``LiberaL2TestBaseRole``). Any other role sign-in is an admin login.
-L2_DEVELOPER_LOGIN_ROLES = (
-    re.compile(r"AWSReservedSSO_Proj-libera-sdc-[\w-]+-L2-devs_\w+"),
-    re.compile(r"LiberaL2TestBaseRole"),
-)
 
 # The CloudWatch log group the SDC answers each request in, one log stream per request id.
 REQUEST_LOG_GROUP_NAME = "dagster-manual-request-log"
@@ -224,7 +207,7 @@ def expand_date_range(start_date: str | date | datetime, end_date: str | date | 
 
 
 def get_login_role(identity_arn: str) -> str:
-    """Return the role a user signed in with, from their caller identity ARN.
+    """Return the role a user signed in with, from their caller identity ARN: the name a request is sent as.
 
     Parameters
     ----------
@@ -235,7 +218,8 @@ def get_login_role(identity_arn: str) -> str:
     Returns
     -------
     str
-        The role, e.g. ``AWSReservedSSO_AWSAdministratorAccess_b26f...``.
+        The role's name as the ARN gives it, case and SSO suffix kept and without its IAM path, e.g.
+        ``AWSReservedSSO_AWSAdministratorAccess_b26f...`` or ``L2-Unfiltering``.
 
     Raises
     ------
@@ -249,64 +233,6 @@ def get_login_role(identity_arn: str) -> str:
             "SSO login and pass its profile with --profile."
         )
     return resource.split("/")[1]
-
-
-def is_admin_login(identity_arn: str) -> bool:
-    """Return whether a role sign-in is an admin login: any that is not an L2 developer login.
-
-    An L2 developer login is one in ``L2_DEVELOPER_LOGIN_ROLES``; any other role sign-in, such as an SDC developer's or
-    CI's, is an admin login. IAM, not this check, decides what an admin login may do.
-
-    Parameters
-    ----------
-    identity_arn : str
-        The caller identity ARN of the login, before any role is assumed.
-
-    Returns
-    -------
-    bool
-        True for an admin login, False for an L2 developer login.
-
-    Raises
-    ------
-    ValueError
-        If the sign-in is not through a role (e.g. an IAM user).
-    """
-    role = get_login_role(identity_arn)
-    return not any(pattern.fullmatch(role) for pattern in L2_DEVELOPER_LOGIN_ROLES)
-
-
-def get_team_for_steps(start_processing_step_ids: list[ProcessingStepIdentifier]) -> str:
-    """Return the L2 team that owns these start steps, for an L2 developer's request.
-
-    Parameters
-    ----------
-    start_processing_step_ids : list[ProcessingStepIdentifier]
-        The request's start steps.
-
-    Returns
-    -------
-    str
-        The L2 team role name (e.g. ``"L2-CloudFraction"``) that owns every step.
-
-    Raises
-    ------
-    ValueError
-        If a step is SDC-owned (no L2 team owns it), or the steps belong to more than one team.
-    """
-    owners = {step.l2_team_iam_role for step in start_processing_step_ids}
-    if None in owners:
-        not_owned = sorted(str(step) for step in start_processing_step_ids if step.l2_team_iam_role is None)
-        raise ValueError(f"You are not allowed to run {', '.join(not_owned)}: your team does not own them.")
-    if len(owners) > 1:
-        by_owner = {
-            owner: sorted(str(step) for step in start_processing_step_ids if step.l2_team_iam_role == owner)
-            for owner in owners
-        }
-        raise ValueError(
-            f"A request can run only one team's steps; these belong to {by_owner}. Please send one request per team."
-        )
-    return owners.pop()
 
 
 def build_request_detail(
@@ -328,7 +254,8 @@ def build_request_detail(
     start_processing_step_ids : list[str | ProcessingStepIdentifier]
         The nodes to run; at least one.
     requester : str
-        The signed-in user's email (for CI, its session name).
+        The sign-in's session name: the user's email for an SSO sign-in, the profile's ``role_session_name`` (botocore's
+        default when it sets none) for a team-role profile, CI's session name for CI.
     process_downstream : bool, optional
         Also run every node downstream of the start steps. Defaults to False.
     run_config : dict[ProcessingStepIdentifier, NodeVersionPins], optional
@@ -389,40 +316,29 @@ def send_request(detail: dict, *, source: str, boto_session: boto3.Session) -> N
     detail : dict
         The event detail, from ``build_request_detail``.
     source : str
-        The event source: ``processing-request.<team>``, the team lowercased, or ``processing-request.admin``.
+        The event source, ``processing-request.<role name of the sign-in>``.
     boto_session : boto3.Session
-        The session to send with: the team role's, or an admin's own sign-in.
+        The session of the sign-in to send with.
 
     Raises
     ------
-    PermissionError
-        If AWS refuses to put the request on the event bus as ``source``, e.g. the role may not send this source.
     RuntimeError
         If EventBridge takes the call but does not accept the entry, e.g. an internal failure.
     botocore.exceptions.ClientError
-        If sending fails for any other reason.
+        If sending fails, including an ``AccessDeniedException`` when the sign-in may not send ``source``: EventBridge
+        refuses a source the role may not send by failing the whole call, not as a failed entry.
     """
     event_bus_name = find_event_bus_in_account_by_partial_name(boto_session, SDC_EVENT_BUS_PARTIAL_NAME)
-    try:
-        response = boto_session.client("events").put_events(
-            Entries=[
-                {
-                    "Source": source,
-                    "DetailType": MANUAL_PROCESSING_EVENT_DETAIL_TYPE,
-                    "Detail": json.dumps(detail),
-                    "EventBusName": event_bus_name,
-                }
-            ]
-        )
-    except ClientError as err:
-        # EventBridge refuses a source the role may not send by failing the whole call, not as a failed entry.
-        if err.response["Error"]["Code"] != "AccessDeniedException":
-            raise
-        raise PermissionError(
-            f"AWS refused to put the manual processing request on event bus {event_bus_name} as {source}. Check "
-            "that you are on the team that owns the start steps and are using the latest libera-utils; if it "
-            "persists, contact the SDC team."
-        ) from err
+    response = boto_session.client("events").put_events(
+        Entries=[
+            {
+                "Source": source,
+                "DetailType": MANUAL_PROCESSING_EVENT_DETAIL_TYPE,
+                "Detail": json.dumps(detail),
+                "EventBusName": event_bus_name,
+            }
+        ]
+    )
     if response.get("FailedEntryCount", 0) > 0:
         errors = "; ".join(
             f"{entry.get('ErrorCode')}: {entry.get('ErrorMessage')}"
@@ -637,15 +553,14 @@ def verify_request(
 def request_status(request_id: str, *, profile_name: str | None = None, wait_time: float = 0) -> dict:
     """Look up a request's status: the SDC's answer, its runs and their failures, and the products archived so far.
 
-    The same lookup as ``--verify``, made any time after the request was sent. An admin sign-in reads with its own
-    session; an L2 developer sign-in, which can read nothing itself, reads through the generic ``LiberaUtils`` role.
+    The same lookup as ``--verify``, made any time after the request was sent, with the sign-in the CLI is given.
 
     Parameters
     ----------
     request_id : str
         The request's id, as the CLI printed it when it sent the request.
     profile_name : str, optional
-        AWS profile of the caller's own SSO sign-in.
+        AWS profile to sign in with. None uses standard boto resolution.
     wait_time : float, optional
         Maximum seconds to wait for anything still missing. Defaults to 0: look once.
 
@@ -657,18 +572,13 @@ def request_status(request_id: str, *, profile_name: str | None = None, wait_tim
     Raises
     ------
     ValueError
-        If the request id is not a ULID, the sign-in is not through a role, the SDC rejected the request, or any of
-        its runs failed and will not be retried.
+        If the request id is not a ULID, the SDC rejected the request, or any of its runs failed and will not be
+        retried.
     botocore.exceptions.ClientError
         If the request log can't be read for any reason other than the stream not existing yet, e.g. access denied.
     """
     request_id = str(ULID.from_str(request_id))
-    base_session = boto3.Session(profile_name=profile_name)
-    if is_admin_login(base_session.client("sts").get_caller_identity()["Arn"]):
-        session = base_session
-    else:
-        session = get_l2_team_role_session(profile_name=profile_name)
-    return verify_request(request_id, boto_session=session, wait_time=wait_time)
+    return verify_request(request_id, boto_session=boto3.Session(profile_name=profile_name), wait_time=wait_time)
 
 
 def start_manual_processing(
@@ -679,26 +589,26 @@ def start_manual_processing(
     process_downstream: bool = False,
     run_config: RunConfig | None = None,
     campaign_id: str | None = None,
-    allow_admin: bool = True,
     verify: bool = False,
     wait_time: float = DEFAULT_VERIFY_WAIT_SECONDS,
     confirm: Callable[[dict, str], bool] | None = None,
 ) -> ULID | None:
-    """Send a manual processing request to the SDC, as an admin or as the L2 team that owns the start steps.
+    """Send a manual processing request to the SDC, with the sign-in the CLI is given, as the role it signed in with.
 
-    The caller's login decides (see ``is_admin_login``): an admin login sends the admin source with that login, for
-    any start steps; an L2 developer login assumes the role of the team that owns every start step and sends the
-    team's source. The request id names the request in the SDC's monitoring tools, where its status and its runs can be
-    looked up.
+    The request's source is ``processing-request.<role name>``, the role exactly as the sign-in's caller identity ARN
+    gives it (see ``get_login_role``), and no role is assumed. IAM decides whether the sign-in may send it; the SDC runs
+    an L2 team role's request only for steps the team owns, and any other sign-in's for any steps. The request id names
+    the request in the SDC's monitoring tools, where its status and its runs can be looked up.
 
     Parameters
     ----------
     applicable_dates : list[str | datetime.date | datetime.datetime]
         The dates to process; the SDC starts one run per date.
     start_processing_step_ids : list[str | ProcessingStepIdentifier]
-        The nodes to run; at least one. For an L2 developer, all owned by one L2 team.
+        The nodes to run; at least one. From an L2 team role, steps the team owns.
     profile_name : str, optional
-        AWS profile of the caller's own SSO login. None uses standard boto resolution.
+        AWS profile to sign in with: an L2 developer's team-role profile, or an SDC developer's own profile. None uses
+        standard boto resolution.
     process_downstream : bool, optional
         Also run every node downstream of the start steps. Defaults to False.
     run_config : dict[ProcessingStepIdentifier, NodeVersionPins], optional
@@ -706,8 +616,6 @@ def start_manual_processing(
     campaign_id : str, optional
         A label put on every run the request starts (one per date), tying the request's runs together. Defaults to
         ``manual-requests-<current UTC time>``.
-    allow_admin : bool, optional
-        Whether an admin login may send the request. Defaults to True.
     verify : bool, optional
         Wait for the SDC's answer, then its runs' archived products (see ``verify_request``). Defaults to False.
     wait_time : float, optional
@@ -725,25 +633,20 @@ def start_manual_processing(
     ------
     ValueError
         If the sign-in is not through a role, the request is not valid (no dates, a date that is not real, no start
-        steps, an L2 developer's steps not all of one L2 team, an admin login when ``allow_admin`` is False), the L2
-        developer is not on the steps' team, or, with ``verify``, the SDC rejected it or one of its runs failed and
-        will not be retried.
-    PermissionError
-        If AWS refuses to put the request on the event bus as its source, e.g. the sign-in may not send this source.
-        The message names the signed-in role and what to do next.
+        steps), or, with ``verify``, the SDC rejected it or one of its runs failed and will not be retried.
     RuntimeError
-        If EventBridge does not accept the request for another reason.
+        If EventBridge takes the request but does not accept it, e.g. an internal failure.
     botocore.exceptions.ClientError
-        If sending the request fails for a reason other than a refusal, or, with ``verify``, if the request log can't
-        be read for any reason other than the stream not existing yet, e.g. access denied.
+        If sending the request fails, including an ``AccessDeniedException`` when the sign-in may not send its source,
+        or, with ``verify``, if the request log can't be read for any reason other than the stream not existing yet,
+        e.g. access denied.
     """
-    base_session = boto3.Session(profile_name=profile_name)
-    identity_arn = base_session.client("sts").get_caller_identity()["Arn"]
-    # The session name: the user's email for an SSO sign-in, CI's session name for CI. A record of who asked, not a
-    # check.
+    session = boto3.Session(profile_name=profile_name)
+    identity_arn = session.client("sts").get_caller_identity()["Arn"]
+    source = f"{PROCESSING_REQUEST_SOURCE_PREFIX}{get_login_role(identity_arn)}"
+    # The session name, recorded as given: a record of who asked, not a check.
     requester = identity_arn.rsplit("/", 1)[-1]
     request_id = ULID()
-    # build_request_detail checks the dates and start steps, so the steps are read back from it.
     detail = build_request_detail(
         applicable_dates,
         start_processing_step_ids,
@@ -754,46 +657,10 @@ def start_manual_processing(
         request_id=request_id,
     )
     logger.debug(f"Manual processing request detail: {detail}")
-    steps = [ProcessingStepIdentifier(step) for step in detail["start_processing_step_ids"]]
-    if is_admin_login(identity_arn):
-        if not allow_admin:
-            raise ValueError(
-                "This request does not allow an admin login, and you are signed in with one. Please sign in with "
-                "your L2 developer AWS SSO login."
-            )
-        team = ADMIN_TEAM
-    else:
-        team = get_team_for_steps(steps)
-
-    if team == ADMIN_TEAM:
-        session = base_session
-    else:
-        # The team role's trust policy lists the team's members, so AWS refuses anyone else here.
-        try:
-            session = get_l2_team_role_session(profile_name=profile_name, role_name=f"{L2_DEVELOPER_ROLE_PATH}/{team}")
-        except ValueError as err:
-            raise ValueError(
-                f"You are not allowed to run {', '.join(map(str, steps))}: they belong to {team}, and {requester} "
-                f"could not sign in to {team}'s role. Please check that you are a member of {team}."
-            ) from err
-    source = f"{PROCESSING_REQUEST_SOURCE_PREFIX}{team.lower()}"
     if confirm is not None and not confirm(detail, source):
         logger.info(f"Not sent: request {request_id} was not confirmed.")
         return None
-    try:
-        send_request(detail, source=source, boto_session=session)
-    except PermissionError as err:
-        role = get_login_role(identity_arn)
-        refused = f"AWS refused to send request {request_id} as {source} from your sign-in role {role}"
-        if team == ADMIN_TEAM:
-            next_step = (
-                "If you are an SDC developer, sign in with your SDC developer (admin) AWS SSO login and pass its "
-                "profile with --profile; if you are an L2 developer, sign in with your L2 developer AWS SSO login."
-            )
-        else:
-            # The team's role was assumed above, so the user is on the team.
-            next_step = f"You signed in to {team}'s role; check that you are using the latest libera-utils."
-        raise PermissionError(f"{refused}. {next_step} If it persists, contact the SDC team.") from err
+    send_request(detail, source=source, boto_session=session)
 
     logger.info(
         f"Sent request {request_id} for {detail['start_processing_step_ids']} on {len(detail['applicable_dates'])} "
@@ -818,17 +685,17 @@ def step_function_trigger(
     """Request one node for one date, without its downstream nodes.
 
     ``start_manual_processing`` restricted to one step, one date, never downstream, no run config or campaign: it calls
-    ``start_manual_processing(..., process_downstream=False)`` and sends the same request. An admin login sends it as
-    admin for any step; an L2 developer login sends it as the team that owns the step.
+    ``start_manual_processing(..., process_downstream=False)`` and sends the same request, for any step, as the role
+    the user signed in with.
 
     Parameters
     ----------
     algorithm_name : str or ProcessingStepIdentifier
-        The processing step to run.
+        The processing step to run. From an L2 team role, a step the team owns.
     applicable_day : str | datetime.date | datetime.datetime
         The day of data to process.
     profile_name : str, optional
-        AWS profile of the caller's own SSO login.
+        AWS profile to sign in with, as ``start_manual_processing`` takes it.
     verify : bool, optional
         Wait for the SDC's answer in the request log. Defaults to False.
     wait_time : float, optional
@@ -844,17 +711,14 @@ def step_function_trigger(
     Raises
     ------
     ValueError
-        If the sign-in is not through a role, the day is not a real date, for an L2 developer no L2 team owns the
-        step or the user is not on the step's team, or, with ``verify``, the SDC rejected the request or its run
-        failed and will not be retried.
-    PermissionError
-        If AWS refuses to put the request on the event bus as its source, e.g. the sign-in may not send this source.
-        The message names the signed-in role and what to do next.
+        If the sign-in is not through a role, the day is not a real date, or, with ``verify``, the SDC rejected the
+        request or its run failed and will not be retried.
     RuntimeError
-        If EventBridge does not accept the request for another reason.
+        If EventBridge takes the request but does not accept it, e.g. an internal failure.
     botocore.exceptions.ClientError
-        If sending the request fails for a reason other than a refusal, or, with ``verify``, if the request log can't
-        be read for any reason other than the stream not existing yet, e.g. access denied.
+        If sending the request fails, including an ``AccessDeniedException`` when the sign-in may not send its source,
+        or, with ``verify``, if the request log can't be read for any reason other than the stream not existing yet,
+        e.g. access denied.
     """
     return start_manual_processing(
         [applicable_day],

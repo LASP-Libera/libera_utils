@@ -3,7 +3,6 @@
 import argparse
 import json
 import logging
-import re
 import time
 from datetime import date, datetime
 from types import SimpleNamespace
@@ -18,7 +17,7 @@ from libera_utils.aws import manual_processing as mp
 from libera_utils.constants import DataProductIdentifier, ProcessingStepIdentifier
 
 REQUESTER = "someone@lasp.colorado.edu"
-ADMIN_LOGIN = (
+ADMINISTRATOR_ACCESS_LOGIN = (
     f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_AWSAdministratorAccess_b26fd0fad449c29d/{REQUESTER}"
 )
 CI_LOGIN = "arn:aws:sts::123456789012:assumed-role/GitHubActions-LiberaSDC-dev/GitHubActions"
@@ -28,21 +27,22 @@ POWER_USER_LOGIN = (
 PROJECT_ADMIN_LOGIN = (
     f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Project-Admin_896b7e8a71238431/{REQUESTER}"
 )
-L2_LOGIN = (
-    f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Proj-libera-sdc-dev-L2-devs_a55a4bbadf03ced1/{REQUESTER}"
-)
-L2_TEST_LOGIN = f"arn:aws:sts::123456789012:assumed-role/LiberaL2TestBaseRole/{REQUESTER}"
+# An L2 developer's team-role profile (source_profile plus role_arn), with botocore's default session name.
+TEAM_ROLE_LOGIN = "arn:aws:sts::123456789012:assumed-role/L2-Unfiltering/botocore-session-1700000000"
 
 
 @pytest.fixture
 def login():
-    """Return a function that makes the caller's own login the given caller identity ARN, and returns its session."""
+    """Return a function that signs in with the given caller identity ARN.
+
+    It returns the sign-in: ``session_class``, the patched ``boto3.Session``, and ``session``, the session it makes.
+    """
     with patch("libera_utils.aws.manual_processing.boto3.Session") as mock_session_class:
 
         def _login(identity_arn: str):
-            base_session = mock_session_class.return_value
-            base_session.client.return_value.get_caller_identity.return_value = {"Arn": identity_arn}
-            return base_session
+            session = mock_session_class.return_value
+            session.client.return_value.get_caller_identity.return_value = {"Arn": identity_arn}
+            return SimpleNamespace(session_class=mock_session_class, session=session)
 
         yield _login
 
@@ -266,60 +266,17 @@ class TestExpandDateRange:
 
 
 class TestLogin:
-    """The caller's own login decides whether a request is an admin's or an L2 developer's."""
+    """A request is sent as the role the user signed in with."""
 
-    @pytest.mark.parametrize(
-        "identity_arn",
-        [
-            ADMIN_LOGIN,
-            POWER_USER_LOGIN,
-            PROJECT_ADMIN_LOGIN,
-            CI_LOGIN,
-            f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_ReadOnlyAccess_0123abcd/{REQUESTER}",
-            "arn:aws:sts::123456789012:assumed-role/L2-CloudFraction/libera-utils-cli",
-        ],
-    )
-    def test_role_sign_ins_other_than_l2_developer_logins_are_admin(self, identity_arn):
-        """IAM, not this check, refuses what such a sign-in may not send."""
-        assert mp.is_admin_login(identity_arn) is True
+    def test_get_login_role_is_the_role_before_the_session_name(self):
+        assert mp.get_login_role(ADMINISTRATOR_ACCESS_LOGIN) == "AWSReservedSSO_AWSAdministratorAccess_b26fd0fad449c29d"
 
-    @pytest.mark.parametrize(
-        "identity_arn",
-        [
-            L2_LOGIN,
-            L2_TEST_LOGIN,
-            f"arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_Proj-libera-sdc-prod-L2-devs_8a75f044c93ab43f/{REQUESTER}",
-        ],
-    )
-    def test_l2_developer_logins_are_not_admin(self, identity_arn):
-        assert mp.is_admin_login(identity_arn) is False
+    def test_get_login_role_of_a_team_role_has_no_path(self):
+        assert mp.get_login_role(TEAM_ROLE_LOGIN) == "L2-Unfiltering"
 
     def test_a_sign_in_that_is_not_a_role_raises(self):
         with pytest.raises(ValueError, match="which is not a role sign-in .*--profile"):
-            mp.is_admin_login("arn:aws:iam::123456789012:user/someone")
-
-    def test_get_login_role_is_the_role_before_the_session_name(self):
-        assert mp.get_login_role(ADMIN_LOGIN) == "AWSReservedSSO_AWSAdministratorAccess_b26fd0fad449c29d"
-
-
-class TestGetTeamForSteps:
-    """For an L2 developer, the start steps decide the team."""
-
-    def test_one_team(self):
-        steps = [ProcessingStepIdentifier.l2_cf_cam, ProcessingStepIdentifier.l2_cf_cam_camtime]
-        assert mp.get_team_for_steps(steps) == "L2-CloudFraction"
-
-    def test_sdc_owned_steps_raise(self):
-        with pytest.raises(ValueError, match="not allowed to run l1b-cam, l1b-rad: your team does not own them"):
-            mp.get_team_for_steps([ProcessingStepIdentifier.l1b_rad, ProcessingStepIdentifier.l1b_cam])
-
-    def test_a_team_step_and_an_sdc_owned_step_raise(self):
-        with pytest.raises(ValueError, match="not allowed to run l1b-cam: your team does not own them"):
-            mp.get_team_for_steps([ProcessingStepIdentifier.l2_cf_cam, ProcessingStepIdentifier.l1b_cam])
-
-    def test_steps_of_two_teams_raise(self):
-        with pytest.raises(ValueError, match="can run only one team's steps"):
-            mp.get_team_for_steps([ProcessingStepIdentifier.l2_cf_cam, ProcessingStepIdentifier.l2_unf_rad_cam])
+            mp.get_login_role("arn:aws:iam::123456789012:user/someone")
 
 
 class TestSendRequest:
@@ -327,52 +284,32 @@ class TestSendRequest:
         session, captured = make_event_capturing_session()
         detail = mp.build_request_detail(["2026-11-22"], ["l2-cf-cam"], requester=REQUESTER)
 
-        mp.send_request(detail, source="processing-request.l2-cloudfraction", boto_session=session)
+        mp.send_request(detail, source="processing-request.L2-CloudFraction", boto_session=session)
 
         assert len(captured["entries"]) == 1
         entry = captured["entries"][0]
         assert entry == {
-            "Source": "processing-request.l2-cloudfraction",
+            "Source": "processing-request.L2-CloudFraction",
             "DetailType": "ManualProcessingEventDetail",
             "Detail": json.dumps(detail),
             "EventBusName": make_sdc_event_bus,
         }
 
-    def test_a_refused_source_raises_permission_error(self, session_with_put_events):
-        """EventBridge refuses a source the role may not send by failing the whole call with AccessDeniedException."""
+    @pytest.mark.parametrize("code", ["AccessDeniedException", "ThrottlingException"])
+    def test_a_client_error_is_raised_unchanged(self, session_with_put_events, code):
+        """EventBridge refuses a source the role may not send by failing the whole call with AccessDeniedException,
+        which reaches the CLI's dispatch as it is."""
 
         def put_events(**kwargs):
-            raise ClientError(
-                {
-                    "Error": {
-                        "Code": "AccessDeniedException",
-                        "Message": "is not authorized to perform: events:PutEvents",
-                    }
-                },
-                "PutEvents",
-            )
-
-        detail = mp.build_request_detail(["2026-11-22"], ["l2-cf-cam"], requester=REQUESTER)
-
-        with pytest.raises(
-            PermissionError,
-            match=r"as processing-request\.l2-cloudfraction\. Check that you are on the team that owns the start steps "
-            r"and are using the latest libera-utils; if it persists, contact the SDC team",
-        ) as raised:
-            mp.send_request(
-                detail, source="processing-request.l2-cloudfraction", boto_session=session_with_put_events(put_events)
-            )
-        assert isinstance(raised.value.__cause__, ClientError)
-        assert raised.value.__cause__.response["Error"]["Code"] == "AccessDeniedException"
-
-    def test_another_client_error_is_raised_unchanged(self, session_with_put_events):
-        def put_events(**kwargs):
-            raise ClientError({"Error": {"Code": "ThrottlingException", "Message": "slow down"}}, "PutEvents")
+            raise ClientError({"Error": {"Code": code, "Message": "no"}}, "PutEvents")
 
         detail = mp.build_request_detail(["2026-11-22"], ["l1b-cam"], requester=REQUESTER)
 
-        with pytest.raises(ClientError, match="ThrottlingException"):
-            mp.send_request(detail, source="processing-request.admin", boto_session=session_with_put_events(put_events))
+        with pytest.raises(ClientError) as raised:
+            mp.send_request(
+                detail, source="processing-request.L2-CloudFraction", boto_session=session_with_put_events(put_events)
+            )
+        assert raised.value.response["Error"]["Code"] == code
 
     def test_raises_on_failed_entry(self, session_with_put_events):
         def put_events(**kwargs):
@@ -385,33 +322,47 @@ class TestSendRequest:
 
         with pytest.raises(
             RuntimeError, match=r"\(InternalFailure: internal error\); nothing was sent\. Send it again"
-        ) as raised:
-            mp.send_request(detail, source="processing-request.admin", boto_session=session_with_put_events(put_events))
-        assert "AccessDenied" not in str(raised.value)
-        assert "team that owns" not in str(raised.value)
+        ):
+            mp.send_request(
+                detail,
+                source="processing-request.GitHubActions-LiberaSDC-dev",
+                boto_session=session_with_put_events(put_events),
+            )
 
 
 class TestStartManualProcessing:
-    """``start_manual_processing`` reads the login, picks the source and session, and sends the request."""
+    """``start_manual_processing`` sends the request with the sign-in's session, as the sign-in's role."""
+
+    @pytest.mark.parametrize(
+        ("identity_arn", "source"),
+        [
+            (TEAM_ROLE_LOGIN, "processing-request.L2-Unfiltering"),
+            (POWER_USER_LOGIN, "processing-request.AWSReservedSSO_Project-Power-User_841e3eabbe0bb98f"),
+            (PROJECT_ADMIN_LOGIN, "processing-request.AWSReservedSSO_Project-Admin_896b7e8a71238431"),
+            (ADMINISTRATOR_ACCESS_LOGIN, "processing-request.AWSReservedSSO_AWSAdministratorAccess_b26fd0fad449c29d"),
+            (CI_LOGIN, "processing-request.GitHubActions-LiberaSDC-dev"),
+        ],
+    )
+    @pytest.mark.parametrize("steps", [["l2-unf-rad-cam"], ["l1b-rad", "l2-cf-cam"]])
+    @patch("libera_utils.aws.manual_processing.send_request")
+    def test_sent_as_the_sign_in_role_with_its_session(self, mock_send, login, identity_arn, source, steps):
+        """The CLI checks no role name: IAM decides whether the role may send, and the SDC which steps it may run."""
+        sign_in = login(identity_arn)
+
+        mp.start_manual_processing(["2026-11-22"], steps, profile_name="my-profile")
+
+        sign_in.session_class.assert_called_once_with(profile_name="my-profile")
+        assert mock_send.call_args.kwargs == {"source": source, "boto_session": sign_in.session}
+        assert mock_send.call_args.args[0]["start_processing_step_ids"] == steps
 
     @patch("libera_utils.aws.manual_processing.send_request")
-    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-    def test_l2_developer_is_sent_as_the_steps_team(self, mock_team_session, mock_send, login):
-        login(L2_LOGIN)
+    def test_the_detail(self, mock_send, login):
+        login(POWER_USER_LOGIN)
 
         request_id = mp.start_manual_processing(
-            ["2026-11-22", "2026-11-23"],
-            ["l2-unf-rad-cam"],
-            profile_name="l2-profile",
-            campaign_id="unf-november",
+            ["2026-11-22", "2026-11-23"], ["l2-unf-rad-cam"], campaign_id="unf-november"
         )
 
-        mock_team_session.assert_called_once_with(profile_name="l2-profile", role_name="L2Developer/L2-Unfiltering")
-        mock_send.assert_called_once()
-        assert mock_send.call_args.kwargs == {
-            "source": "processing-request.l2-unfiltering",
-            "boto_session": mock_team_session.return_value,
-        }
         detail = mock_send.call_args.args[0]
         assert detail["request_id"] == str(request_id)
         assert detail["requester"] == REQUESTER
@@ -420,138 +371,78 @@ class TestStartManualProcessing:
         assert detail["start_processing_step_ids"] == ["l2-unf-rad-cam"]
         assert detail["process_downstream"] is False
 
-    @pytest.mark.parametrize("steps", [["l1b-rad", "l1b-cam"], ["l2-cf-cam", "l2-unf-rad-cam"]])
+    @pytest.mark.parametrize(
+        ("identity_arn", "requester"),
+        [(CI_LOGIN, "GitHubActions"), (TEAM_ROLE_LOGIN, "botocore-session-1700000000")],
+    )
     @patch("libera_utils.aws.manual_processing.send_request")
-    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-    def test_admin_is_sent_as_admin_with_their_own_login(self, mock_team_session, mock_send, login, steps):
-        base_session = login(ADMIN_LOGIN)
-
-        mp.start_manual_processing(["2026-11-22"], steps, profile_name="admin-profile")
-
-        mock_team_session.assert_not_called()
-        assert mock_send.call_args.kwargs == {"source": "processing-request.admin", "boto_session": base_session}
-        assert mock_send.call_args.args[0]["start_processing_step_ids"] == steps
-
-    @patch("libera_utils.aws.manual_processing.send_request")
-    def test_ci_is_sent_as_admin(self, mock_send, login):
-        login(CI_LOGIN)
+    def test_the_requester_is_the_session_name_as_given(self, mock_send, login, identity_arn, requester):
+        login(identity_arn)
 
         mp.start_manual_processing(["2026-11-22"], ["l1b-cam"])
 
-        assert mock_send.call_args.kwargs["source"] == "processing-request.admin"
-        assert mock_send.call_args.args[0]["requester"] == "GitHubActions"
-
-    @pytest.mark.parametrize(
-        ("steps", "match"),
-        [
-            (["l1b-cam"], "not allowed to run l1b-cam: your team does not own them"),
-            (["l2-cf-cam", "l2-unf-rad-cam"], "can run only one team's steps"),
-            ([], "at least one start step"),
-        ],
-    )
-    @patch("libera_utils.aws.manual_processing.send_request")
-    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-    def test_l2_developer_invalid_steps_send_nothing(self, mock_team_session, mock_send, login, steps, match):
-        login(L2_LOGIN)
-
-        with pytest.raises(ValueError, match=match):
-            mp.start_manual_processing(["2026-11-22"], steps)
-
-        mock_team_session.assert_not_called()
-        mock_send.assert_not_called()
+        assert mock_send.call_args.args[0]["requester"] == requester
 
     @patch("libera_utils.aws.manual_processing.send_request")
-    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-    def test_l2_developer_not_on_the_team_sends_nothing(self, mock_team_session, mock_send, login):
-        login(L2_LOGIN)
-        mock_team_session.side_effect = ValueError("Could not assume role L2Developer/L2-CloudFraction")
+    def test_a_sign_in_that_is_not_a_role_sends_nothing(self, mock_send, login):
+        login("arn:aws:iam::123456789012:user/someone")
 
-        with pytest.raises(
-            ValueError,
-            match="not allowed to run l2-cf-cam: they belong to L2-CloudFraction.*member of L2-CloudFraction",
-        ):
-            mp.start_manual_processing(["2026-11-22"], ["l2-cf-cam"])
+        with pytest.raises(ValueError, match="not a role sign-in"):
+            mp.start_manual_processing(["2026-11-22"], ["l1b-cam"])
 
         mock_send.assert_not_called()
 
     @patch("libera_utils.aws.manual_processing.verify_request")
     @patch("libera_utils.aws.manual_processing.send_request")
-    def test_verify_reads_the_answer_to_this_request(self, mock_send, mock_verify, login):
-        base_session = login(ADMIN_LOGIN)
+    def test_verify_reads_the_answer_to_this_request_with_the_same_session(self, mock_send, mock_verify, login):
+        sign_in = login(TEAM_ROLE_LOGIN)
 
-        request_id = mp.start_manual_processing(["2026-11-22"], ["l1b-cam"], verify=True, wait_time=7)
+        request_id = mp.start_manual_processing(["2026-11-22"], ["l2-unf-rad-cam"], verify=True, wait_time=7)
 
-        mock_verify.assert_called_once_with(str(request_id), boto_session=base_session, wait_time=7)
-
-    @patch("libera_utils.aws.manual_processing.send_request")
-    def test_admin_login_is_refused_when_admin_is_not_allowed(self, mock_send, login):
-        login(POWER_USER_LOGIN)
-
-        with pytest.raises(ValueError, match="does not allow an admin login.*L2 developer AWS SSO login"):
-            mp.start_manual_processing(["2026-11-22"], ["l1b-cam"], allow_admin=False)
-
-        mock_send.assert_not_called()
+        mock_verify.assert_called_once_with(str(request_id), boto_session=sign_in.session, wait_time=7)
 
     @patch("libera_utils.aws.manual_processing.verify_request")
     @patch("libera_utils.aws.manual_processing.send_request")
     def test_no_verify_reads_nothing(self, mock_send, mock_verify, login):
-        login(ADMIN_LOGIN)
+        login(POWER_USER_LOGIN)
 
         mp.start_manual_processing(["2026-11-22"], ["l1b-cam"])
 
         mock_verify.assert_not_called()
 
     @patch("libera_utils.aws.manual_processing.verify_request")
-    @patch("libera_utils.aws.manual_processing.send_request", side_effect=PermissionError("refused"))
-    def test_a_refused_send_names_the_role_and_what_to_do(self, mock_send, mock_verify, login):
-        login(POWER_USER_LOGIN)
+    @patch("libera_utils.aws.manual_processing.send_request")
+    def test_a_refused_send_is_raised_unchanged_and_nothing_is_verified(self, mock_send, mock_verify, login):
+        """The CLI's dispatch turns the refusal into one message; see ``tests/unit/test_cli.py``."""
+        login(TEAM_ROLE_LOGIN)
+        refusal = ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "PutEvents")
+        mock_send.side_effect = refusal
 
-        with pytest.raises(PermissionError) as raised:
-            mp.start_manual_processing(["2026-11-22"], ["l1b-cam"], verify=True)
+        with pytest.raises(ClientError) as raised:
+            mp.start_manual_processing(["2026-11-22"], ["l2-cf-cam"], verify=True)
 
-        assert re.match(
-            r"AWS refused to send request \w+ as processing-request\.admin from your sign-in role "
-            r"AWSReservedSSO_Project-Power-User_841e3eabbe0bb98f\. If you are an SDC developer, .* if you are an L2 "
-            r"developer, .* If it persists, contact the SDC team\.$",
-            str(raised.value),
-        )
-        assert isinstance(raised.value.__cause__, PermissionError)
+        assert raised.value is refusal
         mock_verify.assert_not_called()
 
-    @patch("libera_utils.aws.manual_processing.send_request", side_effect=PermissionError("refused"))
-    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-    def test_an_l2_developer_refused_send_names_the_team(self, mock_team_session, mock_send, login):
-        login(L2_LOGIN)
-
-        with pytest.raises(PermissionError) as raised:
-            mp.start_manual_processing(["2026-11-22"], ["l2-cf-cam"])
-
-        message = str(raised.value)
-        assert "as processing-request.l2-cloudfraction from your sign-in role " in message
-        assert "AWSReservedSSO_Proj-libera-sdc-dev-L2-devs_a55a4bbadf03ced1" in message
-        assert "You signed in to L2-CloudFraction's role; check that you are using the latest libera-utils." in message
-
     @patch("libera_utils.aws.manual_processing.send_request")
-    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-    def test_confirm_sees_the_request_after_the_team_role_and_before_sending(self, mock_team_session, mock_send, login):
-        login(L2_LOGIN)
+    def test_confirm_sees_the_request_and_its_source_before_sending(self, mock_send, login):
+        login(TEAM_ROLE_LOGIN)
         calls = MagicMock()
-        calls.attach_mock(mock_team_session, "team_session")
         calls.attach_mock(mock_send, "send")
         calls.confirm.return_value = True
 
         request_id = mp.start_manual_processing(["2026-11-22"], ["l2-unf-rad-cam"], confirm=calls.confirm)
 
-        assert [name for name, *_ in calls.mock_calls] == ["team_session", "confirm", "send"]
+        assert [name for name, *_ in calls.mock_calls] == ["confirm", "send"]
         detail, source = calls.confirm.call_args.args
-        assert source == "processing-request.l2-unfiltering"
+        assert source == "processing-request.L2-Unfiltering"
         assert detail == mock_send.call_args.args[0]
         assert detail["request_id"] == str(request_id)
 
     @patch("libera_utils.aws.manual_processing.verify_request")
     @patch("libera_utils.aws.manual_processing.send_request")
     def test_confirm_declining_sends_nothing(self, mock_send, mock_verify, login):
-        login(ADMIN_LOGIN)
+        login(POWER_USER_LOGIN)
         confirm = MagicMock(return_value=False)
 
         request_id = mp.start_manual_processing(["2026-11-22"], ["l1b-cam"], verify=True, confirm=confirm)
@@ -561,25 +452,19 @@ class TestStartManualProcessing:
         mock_send.assert_not_called()
         mock_verify.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("dates", "steps", "match"),
+        [
+            (["2026-11-31"], ["l1b-cam"], "'2026-11-31' is not a real date; use YYYY-MM-DD"),
+            (["2026-11-22"], [], "at least one start step"),
+        ],
+    )
     @patch("libera_utils.aws.manual_processing.send_request")
-    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-    def test_a_refused_request_is_not_shown_for_confirmation(self, mock_team_session, mock_send, login):
-        login(L2_LOGIN)
-        mock_team_session.side_effect = ValueError("Could not assume role L2Developer/L2-CloudFraction")
-        confirm = MagicMock(return_value=True)
+    def test_an_invalid_request_sends_nothing(self, mock_send, login, dates, steps, match):
+        login(TEAM_ROLE_LOGIN)
 
-        with pytest.raises(ValueError, match="member of L2-CloudFraction"):
-            mp.start_manual_processing(["2026-11-22"], ["l2-cf-cam"], confirm=confirm)
-
-        confirm.assert_not_called()
-        mock_send.assert_not_called()
-
-    @patch("libera_utils.aws.manual_processing.send_request")
-    def test_a_date_that_is_not_real_sends_nothing(self, mock_send, login):
-        login(ADMIN_LOGIN)
-
-        with pytest.raises(ValueError, match="'2026-11-31' is not a real date; use YYYY-MM-DD"):
-            mp.start_manual_processing(["2026-11-31"], ["l1b-cam"])
+        with pytest.raises(ValueError, match=match):
+            mp.start_manual_processing(dates, steps)
 
         mock_send.assert_not_called()
 
@@ -587,51 +472,36 @@ class TestStartManualProcessing:
 class TestStepFunctionTrigger:
     """``step-function-trigger`` sends the same request with fewer options."""
 
+    @pytest.mark.parametrize(
+        ("identity_arn", "step", "source"),
+        [
+            (TEAM_ROLE_LOGIN, "l2-unf-rad-cam", "processing-request.L2-Unfiltering"),
+            (POWER_USER_LOGIN, "l2-cf-cam", "processing-request.AWSReservedSSO_Project-Power-User_841e3eabbe0bb98f"),
+            (POWER_USER_LOGIN, "l1b-rad", "processing-request.AWSReservedSSO_Project-Power-User_841e3eabbe0bb98f"),
+        ],
+    )
     @patch("libera_utils.aws.manual_processing.send_request")
-    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-    def test_one_team_step_one_date_without_downstream(self, mock_team_session, mock_send, login):
-        login(L2_TEST_LOGIN)
+    def test_one_step_one_date_without_downstream(self, mock_send, login, identity_arn, step, source):
+        sign_in = login(identity_arn)
 
-        mp.step_function_trigger("l2-cf-cam", "2030-01-01", profile_name="l2-profile")
+        mp.step_function_trigger(step, "2030-01-01", profile_name="my-profile")
 
-        mock_team_session.assert_called_once_with(profile_name="l2-profile", role_name="L2Developer/L2-CloudFraction")
+        sign_in.session_class.assert_called_once_with(profile_name="my-profile")
+        assert mock_send.call_args.kwargs == {"source": source, "boto_session": sign_in.session}
         detail = mock_send.call_args.args[0]
-        assert mock_send.call_args.kwargs["source"] == "processing-request.l2-cloudfraction"
         assert detail["applicable_dates"] == ["2030-01-01"]
-        assert detail["start_processing_step_ids"] == ["l2-cf-cam"]
+        assert detail["start_processing_step_ids"] == [step]
         assert detail["process_downstream"] is False
         assert detail["run_config"] is None
 
     @patch("libera_utils.aws.manual_processing.send_request")
-    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-    def test_confirm_declining_sends_nothing(self, mock_team_session, mock_send, login):
-        login(L2_LOGIN)
+    def test_confirm_declining_sends_nothing(self, mock_send, login):
+        login(TEAM_ROLE_LOGIN)
         confirm = MagicMock(return_value=False)
 
-        assert mp.step_function_trigger("l2-cf-cam", "2030-01-01", confirm=confirm) is None
+        assert mp.step_function_trigger("l2-unf-rad-cam", "2030-01-01", confirm=confirm) is None
 
-        assert confirm.call_args.args[1] == "processing-request.l2-cloudfraction"
-        mock_send.assert_not_called()
-
-    @pytest.mark.parametrize("step", ["l2-cf-cam", "l1b-rad"])
-    @patch("libera_utils.aws.manual_processing.send_request")
-    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-    def test_admin_sign_in_sends_as_admin_for_any_step(self, mock_team_session, mock_send, login, step):
-        base_session = login(POWER_USER_LOGIN)
-
-        mp.step_function_trigger(step, "2030-01-01")
-
-        mock_team_session.assert_not_called()
-        assert mock_send.call_args.kwargs == {"source": "processing-request.admin", "boto_session": base_session}
-        assert mock_send.call_args.args[0]["start_processing_step_ids"] == [step]
-
-    @patch("libera_utils.aws.manual_processing.send_request")
-    def test_sdc_owned_step_is_refused(self, mock_send, login):
-        login(L2_LOGIN)
-
-        with pytest.raises(ValueError, match="not allowed to run l1b-rad: your team does not own them"):
-            mp.step_function_trigger("l1b-rad", "2030-01-01")
-
+        assert confirm.call_args.args[1] == "processing-request.L2-Unfiltering"
         mock_send.assert_not_called()
 
 
@@ -891,34 +761,22 @@ class TestVerifyRequest:
 
 
 class TestRequestStatus:
-    """``manual-processing --status`` looks a request up later, reading as the sign-in allows."""
+    """``--status`` looks a request up later, reading with the sign-in's session."""
 
-    @pytest.mark.parametrize("identity_arn", [ADMIN_LOGIN, POWER_USER_LOGIN])
+    @pytest.mark.parametrize("identity_arn", [TEAM_ROLE_LOGIN, POWER_USER_LOGIN, CI_LOGIN])
     @patch("libera_utils.aws.manual_processing.verify_request")
-    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-    def test_admin_reads_with_their_own_sign_in(self, mock_team_session, mock_verify, login, identity_arn):
-        base_session = login(identity_arn)
+    def test_reads_with_the_sign_in_session(self, mock_verify, login, identity_arn):
+        sign_in = login(identity_arn)
         request_id = str(ULID())
 
-        mp.request_status(request_id, profile_name="admin-profile", wait_time=5)
+        mp.request_status(request_id, profile_name="my-profile", wait_time=5)
 
-        mock_team_session.assert_not_called()
-        mock_verify.assert_called_once_with(request_id, boto_session=base_session, wait_time=5)
-
-    @patch("libera_utils.aws.manual_processing.verify_request")
-    @patch("libera_utils.aws.manual_processing.get_l2_team_role_session")
-    def test_l2_developer_reads_through_the_libera_utils_role(self, mock_team_session, mock_verify, login):
-        login(L2_LOGIN)
-        request_id = str(ULID())
-
-        mp.request_status(request_id, profile_name="l2-profile")
-
-        mock_team_session.assert_called_once_with(profile_name="l2-profile")
-        mock_verify.assert_called_once_with(request_id, boto_session=mock_team_session.return_value, wait_time=0)
+        sign_in.session_class.assert_called_once_with(profile_name="my-profile")
+        mock_verify.assert_called_once_with(request_id, boto_session=sign_in.session, wait_time=5)
 
     @patch("libera_utils.aws.manual_processing.verify_request")
     def test_an_id_that_is_not_a_request_id_raises(self, mock_verify, login):
-        login(ADMIN_LOGIN)
+        login(POWER_USER_LOGIN)
 
         with pytest.raises(ValueError, match="ULID"):
             mp.request_status("not-a-request-id")
@@ -1175,7 +1033,7 @@ class TestAskBeforeSending:
     def test_dates_that_are_not_a_range_are_listed(self, mock_input):
         detail = {**self.DETAIL, "applicable_dates": ["2026-11-01", "2026-11-05", "2026-11-12"], "run_config": None}
 
-        mp._ask_before_sending(detail, "processing-request.admin")
+        mp._ask_before_sending(detail, "processing-request.L2-Unfiltering")
 
         prompt = mock_input.call_args.args[0]
         assert "2026-11-01, 2026-11-05, 2026-11-12 (3 in all)" in prompt
@@ -1184,4 +1042,4 @@ class TestAskBeforeSending:
     @patch("builtins.input", side_effect=EOFError)
     def test_no_terminal_raises(self, mock_input):
         with pytest.raises(ValueError, match="pass -y to send without asking"):
-            mp._ask_before_sending(self.DETAIL, "processing-request.admin")
+            mp._ask_before_sending(self.DETAIL, "processing-request.L2-Unfiltering")
