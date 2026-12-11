@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [5.35.0] - 2026-12-12
 
+_Note:_ The breaking changes below ship in a minor release.
+
 ### Added
 
 - `DataProductIdentifier.anc_viirs_noaa20_mod_geo` (`VIIRS-NOAA20-MOD-GEO`), the unaggregated VIIRS M-band geolocation files (`ICDBG`) from NOAA CLASS. (#121)
