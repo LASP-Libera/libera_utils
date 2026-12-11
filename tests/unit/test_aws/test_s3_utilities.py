@@ -32,9 +32,9 @@ class TestManualIngestPut:
         ],
     )
     @patch("libera_utils.aws.s3_utilities.manual_ingest_data_products")
-    @patch("libera_utils.aws.s3_utilities.get_l2_team_role_session")
+    @patch("libera_utils.aws.s3_utilities.boto3.Session")
     def test_cli_handler_creates_session_and_delegates(self, mock_get_session, mock_manual_ingest, file_paths, profile):
-        """The CLI handler builds a LiberaUtils session from the profile and delegates to manual_ingest_data_products."""
+        """The CLI handler signs in with the profile, assuming no role, and delegates to manual_ingest_data_products."""
         args = argparse.Namespace(
             func=s3_utilities.s3_put_cli_handler,
             file_paths=file_paths,
@@ -45,7 +45,7 @@ class TestManualIngestPut:
 
         s3_utilities.s3_put_cli_handler(args)
 
-        # A single (role-assumed) session is created from the profile and threaded into the workflow function.
+        # One session, the profile's own sign-in, is threaded into the workflow function.
         mock_get_session.assert_called_once_with(profile_name=profile)
         expected_paths = [Path(p) for p in file_paths]
         mock_manual_ingest.assert_called_once_with(expected_paths, boto_session=mock_get_session.return_value)
@@ -311,7 +311,7 @@ class TestManualIngestPut:
 
     @patch("libera_utils.aws.s3_utilities.verify_ingestion")
     @patch("libera_utils.aws.s3_utilities.manual_ingest_data_products")
-    @patch("libera_utils.aws.s3_utilities.get_l2_team_role_session")
+    @patch("libera_utils.aws.s3_utilities.boto3.Session")
     def test_cli_handler_verify_invokes_verification(self, mock_get_session, mock_manual_ingest, mock_verify):
         """When --verify is set, the handler verifies ingestion using the ingest function's returned filenames."""
         returned_filenames = [
@@ -338,7 +338,7 @@ class TestManualIngestPut:
 
     @patch("libera_utils.aws.s3_utilities.verify_ingestion")
     @patch("libera_utils.aws.s3_utilities.manual_ingest_data_products")
-    @patch("libera_utils.aws.s3_utilities.get_l2_team_role_session")
+    @patch("libera_utils.aws.s3_utilities.boto3.Session")
     def test_cli_handler_verify_verifies_every_staged_file(self, mock_get_session, mock_manual_ingest, mock_verify):
         """With --verify, every staged file is verified, version-partitioned ones included, and nothing raises."""
         filenames = [

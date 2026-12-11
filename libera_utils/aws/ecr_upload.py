@@ -14,7 +14,7 @@ from botocore.exceptions import ClientError
 from docker import errors as docker_errors
 
 from libera_utils.aws.algorithm_registration import put_new_algorithm_image_event
-from libera_utils.aws.utils import L2_DEVELOPER_ROLE_PATH, _resolve_algorithm_specific_session, _session_region
+from libera_utils.aws.utils import _session_region
 from libera_utils.constants import ProcessingStepIdentifier
 from libera_utils.logutil import configure_task_logging
 
@@ -212,7 +212,7 @@ def _push_single_tag(
     max_retries : int
         Maximum retry attempts
     boto_session : boto3.Session
-        Boto3 session used to obtain ECR credentials (already role-assumed if needed)
+        Boto3 session used to obtain ECR credentials
 
     Returns
     -------
@@ -266,7 +266,7 @@ def _get_fresh_ecr_auth(region_name: str, *, boto_session: boto3.Session) -> dic
     region_name : str
         AWS region name
     boto_session : boto3.Session
-        Boto3 session used to obtain the ECR authorization token (already role-assumed if needed)
+        Boto3 session used to obtain the ECR authorization token
 
     Returns
     -------
@@ -286,7 +286,8 @@ def _get_fresh_ecr_auth(region_name: str, *, boto_session: boto3.Session) -> dic
         return {"username": username, "password": password}
 
     except Exception as e:
-        logger.exception(f"Error obtaining ECR authorization token. {e}", stack_info=True)
+        # The error propagates, so only what failed is logged here, not its trace.
+        logger.error(f"Error obtaining ECR authorization token. {e}")
         raise
 
 
@@ -303,7 +304,7 @@ def _existing_version_tags(
     Parameters
     ----------
     boto_session : boto3.Session
-        Session used for the ECR calls (already role-assumed if needed); it needs ``ecr:DescribeImages``.
+        Session used for the ECR calls; it needs ``ecr:DescribeImages``.
     region_name : str
         AWS region of the ECR repository.
     repository_name : str
@@ -497,8 +498,8 @@ def ecr_upload_cli_handler(parsed_args: argparse.Namespace) -> None:
         a tag taken by another push since that check, in which case the tags not yet pushed are skipped. No version is
         registered.
     ValueError
-        If the local image reference is malformed, the role cannot be assumed, the local image is not found, or the
-        push fails for any other reason.
+        If the local image reference is malformed, the local image is not found, or the push fails for any other
+        reason.
     botocore.exceptions.ClientError
         If the check for existing tags, or another ECR call, fails.
     """
@@ -507,8 +508,8 @@ def ecr_upload_cli_handler(parsed_args: argparse.Namespace) -> None:
     console_log_level = logging.DEBUG if parsed_args.verbose else logging.INFO
     configure_task_logging(f"ecr_upload_{now}", limit_debug_loggers="libera_utils", console_log_level=console_log_level)
     logger.debug(f"CLI args: {parsed_args}")
-    # Resolve the local image reference up front so a malformed or conflicting tag fails immediately, before
-    # the (slower, and separately fallible) role assumption below.
+    # Resolve the local image reference up front so a malformed or conflicting tag fails immediately, before anything
+    # is sent to AWS.
     image_name, image_tag = _split_local_image_reference(parsed_args.image_name, parsed_args.image_tag)
     # Warn using the *resolved* name and tag so the suggested command is correct even for references whose
     # colon is not a tag separator (e.g. localhost:5000/my-image). Guard on the raw argument, since the
@@ -525,21 +526,8 @@ def ecr_upload_cli_handler(parsed_args: argparse.Namespace) -> None:
     ecr_tags = parsed_args.ecr_tags
     profile_name = parsed_args.profile
 
-    # L2 algorithms require their team's L2 Team Role to push to ECR; other steps use the ambient/--profile session.
-    try:
-        boto_session = _resolve_algorithm_specific_session(algorithm_name, profile_name)
-    except ValueError:
-        # The raised error already names the base role and target role. Add the algorithm-specific remediation: this
-        # is the team-membership cause (you are the right base role but not in the L2 Team Role's user list).
-        logger.error(
-            "Could not assume the %s/%s role required to upload the %s algorithm image. If you are signed in with "
-            "the correct L2 Developer base-role profile, contact the SDC Team to be added to the list of users for "
-            "that L2 Team Role.",
-            L2_DEVELOPER_ROLE_PATH,
-            algorithm_name.l2_team_iam_role,
-            algorithm_name,
-        )
-        raise
+    # The sign-in the CLI is given, with no role assumed: IAM decides whether it may push to this step's repository.
+    boto_session = boto3.Session(profile_name=profile_name)
 
     pushed_digests = push_image_to_ecr(
         image_name,
@@ -560,10 +548,7 @@ def ecr_upload_cli_handler(parsed_args: argparse.Namespace) -> None:
         )
         return
 
-    # Reuse the session resolved for the push to also emit the registration event(s): L2 algorithms use their
-    # per-team L2 Team Role, while non-L2 (SDC-owned) algorithms use the ambient/--profile session. This lets SDC
-    # developers -- whose admin credentials cannot assume the LiberaUtils role -- register non-L2 images with their
-    # ambient credentials instead of failing on a role-assumption chain they are not part of.
+    # The registration event(s) are sent with the same sign-in as the push.
     for version in versions_to_register:
         put_new_algorithm_image_event(
             algorithm_name,
@@ -616,8 +601,8 @@ def push_image_to_ecr(
     max_retries : int, optional
         Maximum number of retry attempts for failed push operations. Defaults to 1.
     boto_session : boto3.Session, optional
-        Boto3 session used for ECR operations (already role-assumed if needed). If None, a default session is created
-        (so callers that don't need role assumption, e.g. libera_cdk integration tests, can omit it).
+        Boto3 session used for ECR operations. If None, a default session is created, so callers that use the ambient
+        credentials, e.g. libera_cdk integration tests, can omit it.
 
     Raises
     ------
@@ -650,8 +635,7 @@ def push_image_to_ecr(
     if isinstance(processing_step_id, str):
         processing_step_id = ProcessingStepIdentifier(processing_step_id)
 
-    # Default to a plain session when no (role-assumed) session is provided, so callers that don't need role
-    # assumption can omit it.
+    # Default to the ambient credentials' session when none is given.
     if boto_session is None:
         boto_session = boto3.Session()
 
@@ -712,7 +696,8 @@ def push_image_to_ecr(
                 logger.info(f"Successfully pushed tag: {remote_tag}")
 
             except Exception as e:
-                logger.exception(f"Failed to push tag {remote_tag}: {e}", stack_info=True)
+                # The error propagates, so only what failed is logged here, not its trace.
+                logger.error(f"Failed to push tag {remote_tag}: {e}")
                 # Clean up any successful pushes on failure (optional)
                 if pushed_digests:
                     logger.warning(f"Partial success: pushed tags {list(pushed_digests)} before failure")

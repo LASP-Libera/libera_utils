@@ -217,14 +217,17 @@ class TestVerifyAlgorithmRegistration:
 class TestRegisterAlgorithmImageCliHandler:
     """Tests for the register-algorithm-image CLI handler."""
 
+    @pytest.mark.parametrize("algorithm_name", ["l1b-rad", "l2-cf-cam"])
     @pytest.mark.parametrize("profile", [None, "deploy-profile"])
     @patch("libera_utils.aws.algorithm_registration.put_new_algorithm_image_event")
-    @patch("libera_utils.aws.algorithm_registration._resolve_algorithm_specific_session")
-    def test_handler_builds_session_and_delegates(self, mock_resolve_session, mock_put_event, profile):
-        """The handler resolves the algorithm-specific session and delegates to the workflow function."""
+    @patch("libera_utils.aws.algorithm_registration.boto3.Session")
+    def test_handler_signs_in_with_the_profile_and_delegates(
+        self, mock_session_class, mock_put_event, profile, algorithm_name
+    ):
+        """The handler uses the profile's own sign-in for any step, assuming no role, and delegates."""
         args = argparse.Namespace(
             func=algorithm_registration.register_algorithm_image_cli_handler,
-            algorithm_name="l1b-rad",
+            algorithm_name=algorithm_name,
             algorithm_version="1.2.3",
             image_digest="sha256:abc",
             verify=True,
@@ -234,12 +237,11 @@ class TestRegisterAlgorithmImageCliHandler:
 
         algorithm_registration.register_algorithm_image_cli_handler(args)
 
-        expected_algorithm = ProcessingStepIdentifier("l1b-rad")
-        mock_resolve_session.assert_called_once_with(expected_algorithm, profile)
+        mock_session_class.assert_called_once_with(profile_name=profile)
         mock_put_event.assert_called_once_with(
-            expected_algorithm,
+            ProcessingStepIdentifier(algorithm_name),
             "1.2.3",
-            boto_session=mock_resolve_session.return_value,
+            boto_session=mock_session_class.return_value,
             image_digest="sha256:abc",
             verify=True,
             timeout=123.0,

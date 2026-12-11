@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+_Note:_ The breaking changes below ship in a minor release, with the libera_cdk deploy that lets each L2 team role
+send its requests as `processing-request.<team role name>` and removes the `LiberaUtils` role. L2 developers sign in
+to the CLI with their team-role profile from this release on.
+
+### Changed
+
+- **BREAKING:** Every command runs with the sign-in it is given, `--profile` or the default AWS credentials, and assumes no role: `s3-utils put`, `manual-processing`, `step-function-trigger` and their `--status`, `ecr-upload` and `register-algorithm-image`. An L2 developer signs in with their team-role profile (`source_profile` plus `role_arn`), whose credentials botocore renews, so a long `--verify` wait keeps working; an SDC developer signs in with their own profile. AWS, not the CLI, decides what a sign-in may do.
+- **BREAKING:** A manual processing request's source is `processing-request.` followed by the sign-in's role name exactly as its caller identity ARN gives it, case and SSO suffix kept, such as `processing-request.L2-Unfiltering` or `processing-request.AWSReservedSSO_Project-Power-User_<suffix>`, for any start steps. The CLI no longer sends a lowercased team source or `processing-request.admin`, and no longer checks the sign-in's role name or which team owns the start steps: the SDC runs an L2 team role's request only for steps the team owns. The request's `requester` is the sign-in's session name, recorded as given.
+- When AWS refuses a call, any command ends with one message naming the operation, the role the user is signed in as and the next step, and exits with a non-zero status, instead of a traceback. When the refusal is the profile's own team role being assumed, the message names the profile and says to check its `role_arn` or ask the SDC team to be added to the team's allow list. A sign-in that is not through a role, such as an IAM user, is told to sign in with one.
+- **BREAKING:** `send_request` and `start_manual_processing` raise the `AccessDeniedException` `ClientError` AWS gives a refused request, instead of `PermissionError`.
+- `ecr-upload` logs a failure to get an ECR authorization token, or to push a tag, without a stack trace; the error itself propagates.
+
+### Removed
+
+- **BREAKING:** `get_l2_team_role_session`, `LIBERA_UTILS_ROLE_NAME` and `L2_DEVELOPER_ROLE_PATH` from `libera_utils.aws.utils`: the CLI assumes no role, and botocore renews a team-role profile's credentials.
+- **BREAKING:** `is_admin_login`, `get_team_for_steps`, `ADMIN_TEAM` and `L2_DEVELOPER_LOGIN_ROLES` from `libera_utils.aws.manual_processing`, and the `allow_admin` parameter of `start_manual_processing`.
+
 ## [5.34.0] - 2026-12-11
 
 ### Changed
