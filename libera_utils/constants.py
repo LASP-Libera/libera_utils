@@ -74,7 +74,7 @@ class DataLevel(StrEnum):
 
 
 class PartitionScheme(StrEnum):
-    """How a data product's files are partitioned, which decides how each file is named, archived and keyed.
+    """How a data product's files are partitioned: how each file is named and archived, and its partition key.
 
     A partition holds one logical file. A newer revision of that file, such as an L0 gap fill, is a new
     materialization of the same partition, not a second partition. Every data product filename class gives its
@@ -85,20 +85,17 @@ class PartitionScheme(StrEnum):
       (PDS-CR) holds no packets: it has no partition key and is not a Dagster asset. A ground-test capture
       (LiberaGroundCcsdsFilename) is a file of its APID's L0 product, named by its two-hour bin start, which is its
       key.
-    - HOURLY: each file holds one UTC hour of data, keyed by the start of that hour. The CERES SSF and CLDPIX files
-      (CeresFilename) are hourly; they are still archived under the UTC day of that hour.
+    - HOURLY: each file holds one UTC hour of data, and its partition key is the start of that hour. The CERES SSF
+      and CLDPIX files (CeresFilename) are hourly; they are still archived under the UTC day of that hour.
     - DAILY: each file holds data for one applicable date, which is its key. Its filename carries the time range of
       its data, and it is archived under that date. A Libera product is named by LiberaDataProductFilename.
-    - EVENT: each file holds one calibration event, the TRIMMED or CAL product of a calibration ObsID, keyed by the
-      event's UTC start to the second. Named by LiberaDataProductFilename and archived under the UTC day of its
-      ``utc_start``. An ObsID that recurs within a day has one file, and one key, per occurrence.
+    - EVENT: each file holds one calibration event, the TRIMMED or CAL product of a calibration ObsID, and its
+      partition key is the event's UTC start to the second. Named by LiberaDataProductFilename and archived under the
+      UTC day of its ``utc_start``. An ObsID that recurs within a day has one file, and one partition key, per
+      occurrence.
     - VERSION: each file is valid over more than one day (indefinitely until the next version update). Its filename
       carries no time range, it is archived once under its product ID and version, and its key is its version in
-      PEP 440 form. A Libera product is named by LiberaVersionPartitionedDataProductFilename. An external ancillary
-      product with this scheme (IGBP and the land/ocean mask) is named by AncillaryVersionArchiveFilename: one
-      SDC-named zip per version, whose files keep their providers' names. IGBP is keyed by the year its map describes,
-      archived under its collection and that year, and covers that year; the mask is keyed and archived by its
-      version.
+      PEP 440 form. A Libera product is named by LiberaVersionPartitionedDataProductFilename.
 
     A new scheme needs:
 

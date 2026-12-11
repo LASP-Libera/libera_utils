@@ -216,8 +216,8 @@ NSIDC_LAND_OCEAN_MASK_REGEX = re.compile(
     r"\.(?P<columns>[0-9]+)x(?P<rows>[0-9]+)"
     r"\.bin$"
 )
-# A mask grid's name carries no version, and NSIDC-0609 has had only version 1, so every grid parses as "1". A grid of
-# a later version would still parse as "1"; its version archive is keyed by the version in the zip's name.
+# NSIDC-0609's dataset version, from its landing page at NSIDC: no grid's name or contents carries it, so the SDC sets
+# it here, and a new NSIDC-0609 version means changing this constant.
 NSIDC_LAND_OCEAN_MASK_VERSION = "1"
 
 # The version-partitioned ancillary products (IGBP and the land/ocean mask) are each ingested as one zip archive
@@ -1856,12 +1856,9 @@ class AncillaryDataProductFilename(AbstractDataProductFilename):
 
     @property
     def version(self) -> str | None:
-        """The file's version, as its name gives it.
+        """The file's version as its name gives it, or None where the name carries none.
 
-        - Most products: the provider's version in the name.
-        - An IGBP archive: the year its map describes.
-        - The land/ocean mask: the NSIDC-0609 dataset version, which the SDC records because no file carries it.
-        - NISE and VIIRS SDR: None. The name carries no version; the file does.
+        Each class documents its value.
 
         Returns
         -------
