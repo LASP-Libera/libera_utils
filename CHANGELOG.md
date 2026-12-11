@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.34.0] - 2026-12-11
+
 ### Changed
 
 - `manual-processing`, `step-function-trigger` and their `--status` treat any role sign-in that is not an L2 developer login as an admin sign-in: it sends `processing-request.admin` with that sign-in, for any start steps, and AWS decides whether it may. `is_admin_login` returns True for such a sign-in instead of raising `ValueError` ("not supported yet"). When AWS refuses the request, `start_manual_processing` raises `PermissionError` naming the signed-in role, the source it tried to send and what to do next.
@@ -1332,7 +1334,8 @@ _Note:_ NOM-HK L1A changes the shape and dtype of five variables (replacing per-
 - Stub out project structure
 - Switch to Poetry for project dependency configuration and build management
 
-[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.33.0...HEAD
+[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.34.0...HEAD
+[5.34.0]: https://github.com/LASP-Libera/libera_utils/compare/5.33.0...5.34.0
 [5.33.0]: https://github.com/LASP-Libera/libera_utils/compare/5.32.0...5.33.0
 [5.32.0]: https://github.com/LASP-Libera/libera_utils/compare/5.31.1...5.32.0
 [5.31.1]: https://github.com/LASP-Libera/libera_utils/compare/5.31.0...5.31.1
