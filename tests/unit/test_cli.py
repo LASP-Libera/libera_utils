@@ -92,6 +92,19 @@ def test_scene_id_parse_cli_args(cli_args, parsed):
             ),
         ),
         (
+            ["step-function-trigger", "l1b-rad", "2030-01-01"],
+            argparse.Namespace(
+                func=mp.step_function_trigger_cli_handler,
+                algorithm_name="l1b-rad",
+                applicable_day="2030-01-01",
+                status=None,
+                yes=False,
+                verify=False,
+                wait_time=None,
+                profile=None,
+            ),
+        ),
+        (
             [
                 "step-function-trigger",
                 "l2-unf-rad-cam",
@@ -547,7 +560,6 @@ def test_l1a_processing_parse_cli_args(cli_args, parsed):
         ["s3-utils", "ls", "NOT-A-PRODUCT"],
         ["ecr-upload", "not-an-alg", "test-image"],
         ["step-function-trigger", "not-an-alg", "2030-01-01"],
-        ["step-function-trigger", "l1b-rad", "2030-01-01"],
         ["manual-processing", "--applicable-dates", "2026-06-01", "--start-steps", "not-a-step"],
         ["manual-processing", "--status", "01KB8Z5W7Q2R3S4T5V6W7X8Y9Z", "--applicable-dates", "2026-06-01"],
         ["manual-processing-status", "01KB8Z5W7Q2R3S4T5V6W7X8Y9Z"],
