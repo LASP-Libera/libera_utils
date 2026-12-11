@@ -66,10 +66,10 @@ def _to_product_id(value: object) -> DataProductIdentifier:
     try:
         return DataProductIdentifier(value)
     except ValueError:
+        problem = "ProductID is missing" if value is None else f"ProductID {value!r} is not a DataProductIdentifier"
         raise InvalidProductIDError(
-            f"ProductID {value!r} is not a DataProductIdentifier. Set ProductID in the product definition to one of: "
-            f"{', '.join(e.value for e in DataProductIdentifier)}. A new product must first be added to "
-            "DataProductIdentifier in libera_utils.constants."
+            f"{problem}. Set ProductID to one of: {', '.join(e.value for e in DataProductIdentifier)}. A new product "
+            "must first be added to DataProductIdentifier in libera_utils.constants."
         ) from None
 
 
