@@ -1839,11 +1839,13 @@ def test_version_archive_named_out_of_form_is_told_its_form(name, product):
     Each case breaks the form in one field: a collection that is not three digits, a full date or a two-digit year
     where IGBP's map year goes, and a bare year where the mask's publication date goes. Both the archive class and
     ``AbstractValidFilename.from_file_path``, the lookup that tries every class, must raise ``ValueError`` whose
-    message contains the product's archive name form.
+    message contains the product's archive name form, and the class's message must not also tell the reader to
+    correct a field, since the form is the fix.
     """
     with pytest.raises(ValueError, match="Name it") as excinfo:
         filenaming.AncillaryVersionArchiveFilename(name)
     assert VERSION_ARCHIVE_FORMS[product] in str(excinfo.value)
+    assert "Correct the field in the name" not in str(excinfo.value)
 
     with pytest.raises(ValueError, match="Name it") as excinfo:
         filenaming.AbstractValidFilename.from_file_path(name)

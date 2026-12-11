@@ -828,14 +828,7 @@ class _RejectedNameError(ValueError):
     """A name in a filename class's form that the class rejects for a field's value; its message states the fix.
 
     ``AbstractValidFilename.from_file_path`` re-raises it rather than trying the other forms, since no other class
-    accepts a name in this form.
-    """
-
-
-class _RejectedFormError(_NamedFormError, _RejectedNameError):
-    """A name only one class can accept, rejected for its form with a message that states the form to use.
-
-    ``AbstractValidFilename.from_file_path`` re-raises it, so the caller is told the form.
+    accepts a name in this form, and the ancillary path setter adds no "Correct the field in the name." suffix to it.
     """
 
 
@@ -1795,7 +1788,9 @@ class AncillaryDataProductFilename(AbstractDataProductFilename):
         try:
             self._parse_match(parts)
         except ValueError as err:
-            next_action = "" if isinstance(err, _NamedFormError) else " Correct the field in the name."
+            next_action = (
+                "" if isinstance(err, (_NamedFormError, _RejectedNameError)) else " Correct the field in the name."
+            )
             error_type = _RejectedNameError if isinstance(err, _RejectedNameError) else ValueError
             raise error_type(
                 f"Proposed path {_new_path} is not a valid {type(self).__name__}: {err}.{next_action}"
@@ -2407,12 +2402,12 @@ class AncillaryVersionArchiveFilename(AncillaryDataProductFilename):
         form = _version_archive_form(data_product_id)
         if data_product_id is DataProductIdentifier.anc_modis_igbp:
             if re.fullmatch(r"[0-9]{3}", d["named_version"]) is None:
-                raise _RejectedFormError(
+                raise _RejectedNameError(
                     f"an IGBP archive names its three-digit MCD12Q1 collection (e.g. 061), not {d['named_version']}. "
                     f"Name it {form}"
                 )
             if len(d["named_date"]) != 4:
-                raise _RejectedFormError(
+                raise _RejectedNameError(
                     f"an IGBP archive names the four-digit year its map describes (e.g. 2024), not {d['named_date']}. "
                     f"Name it {form}"
                 )
@@ -2428,7 +2423,7 @@ class AncillaryVersionArchiveFilename(AncillaryDataProductFilename):
                 utc_end=datetime(map_year + 1, 1, 1, tzinfo=UTC),
             )
         if len(d["named_date"]) != 8:
-            raise _RejectedFormError(
+            raise _RejectedNameError(
                 f"a {data_product_id} archive names its publication date as YYYYMMDD (e.g. 20000101), not "
                 f"{d['named_date']}. Name it {form}"
             )
