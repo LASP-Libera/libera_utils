@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `InvalidProductIDError` in `libera_utils.io.product_definition`, a `ValueError` subclass for a `ProductID` that is missing or is not a `DataProductIdentifier` value. Its message names the value and lists the valid values. (#128)
+
+### Changed
+
+- `write_libera_data_product` raises `InvalidProductIDError` for a bad `ProductID` under both `strict=True` and `strict=False`, instead of the generic conformance error or the bare `DataProductIdentifier` error from filename generation. `check_dataset_conformance` raises it under `strict=True` in place of the generic "Errors detected during dataset conformance check" `ValueError` when the `ProductID` is bad, and `generate_data_product_filename` raises it in place of the bare enum error or, for an absent `ProductID`, `KeyError`. Loading a product definition with a missing or unknown `ProductID` still raises `pydantic_core.ValidationError`, now with the same message. (#128)
+
 ## [5.33.0] - 2026-12-08
 
 _Note:_ The breaking changes below to `manual-processing`, `step-function-trigger` and
