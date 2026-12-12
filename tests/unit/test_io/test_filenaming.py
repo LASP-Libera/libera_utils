@@ -1350,24 +1350,6 @@ ANCILLARY_SAMPLES = [
         id="aod",
     ),
     pytest.param(
-        "IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops_subset.h5",
-        filenaming.ViirsSdrFilename,
-        DataProductIdentifier.anc_viirs_noaa20_m4_sdr,
-        "20241004192414197049",
-        dt.date(2024, 10, 2),
-        "VIIRS-NOAA20-M4-SDR/2024/10/02",
-        id="sdr-radiance",
-    ),
-    pytest.param(
-        "ICDBG_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops_subset.h5",
-        filenaming.ViirsSdrFilename,
-        DataProductIdentifier.anc_viirs_noaa20_m4_sdr,
-        "20241004192414197049",
-        dt.date(2024, 10, 2),
-        "VIIRS-NOAA20-M4-SDR/2024/10/02",
-        id="sdr-geolocation",
-    ),
-    pytest.param(
         "NISE_AMSR2_20260611_subset.HDFEOS",
         filenaming.NsidcNiseFilename,
         DataProductIdentifier.anc_nsidc_ice_snow,
@@ -1410,7 +1392,6 @@ ALL_FILENAME_CLASSES = (
     filenaming.CeresFilename,
     filenaming.ModisViirsDailyFilename,
     filenaming.ModisIgbpFilename,
-    filenaming.ViirsSdrFilename,
     filenaming.NsidcNiseFilename,
     filenaming.NsidcLandOceanMaskFilename,
     filenaming.Era5Filename,
@@ -1533,12 +1514,6 @@ def test_era5_name_built_from_sample_round_trips(fmatch_real_data_path, sample, 
             id="modis-viirs-day",
         ),
         pytest.param(
-            "IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5",
-            dt.datetime(2024, 10, 2, 12, 44, 58, 700000, tzinfo=dt.UTC),
-            dt.datetime(2024, 10, 2, 12, 46, 22, 900000, tzinfo=dt.UTC),
-            id="sdr-granule",
-        ),
-        pytest.param(
             "NISE_AMSR2_20260610.HDFEOS",
             dt.datetime(2026, 6, 10, tzinfo=dt.UTC),
             dt.datetime(2026, 6, 11, tzinfo=dt.UTC),
@@ -1591,25 +1566,6 @@ def test_ancillary_names_give_their_coverage(name, utc_start, utc_end):
             filenaming.CeresFilename,
             {"data_product_id": DataProductIdentifier.anc_ceres_noaa20_ssf, "version": "Edition1C"},
             id="ceres-ssf-edition",
-        ),
-        pytest.param(
-            "ICDBG_j01_d20240201_t0107372_e0113176_b63541_c20240201023927745000_oeac_ops.h5",
-            filenaming.ViirsSdrFilename,
-            {
-                "utc_start": dt.datetime(2024, 2, 1, 1, 7, 37, 200000, tzinfo=dt.UTC),
-                "utc_end": dt.datetime(2024, 2, 1, 1, 13, 17, 600000, tzinfo=dt.UTC),
-                "applicable_date": dt.date(2024, 2, 1),
-            },
-            id="sdr-aggregate",
-        ),
-        pytest.param(
-            "IVCDB_j01_d20241231_t2359372_e0001014_b71000_c20250101064435679611_oebc_ops.h5",
-            filenaming.ViirsSdrFilename,
-            {
-                "utc_end": dt.datetime(2025, 1, 1, 0, 1, 1, 400000, tzinfo=dt.UTC),
-                "applicable_date": dt.date(2024, 12, 31),
-            },
-            id="sdr-crossing-midnight",
         ),
         pytest.param(
             "ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250102T000000_R20251028T120000000000.nc",
@@ -1696,21 +1652,6 @@ def test_ancillary_names_beyond_the_samples(name, filename_class, expected):
         pytest.param("MCD12Q1.A2024001.h21v07.061.2025205222320.nc", filenaming.ModisIgbpFilename, id="igbp-extension"),
         pytest.param(
             "MCD12Q1.A2024001.h21v07.061.2025366222320.hdf", filenaming.ModisIgbpFilename, id="igbp-production-doy-366"
-        ),
-        pytest.param(
-            "IVCDB_npp_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5",
-            filenaming.ViirsSdrFilename,
-            id="sdr-npp",
-        ),
-        pytest.param(
-            "IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_dev.h5",
-            filenaming.ViirsSdrFilename,
-            id="sdr-domain",
-        ),
-        pytest.param(
-            "ICDBG_j01_d20240231_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5",
-            filenaming.ViirsSdrFilename,
-            id="sdr-date",
         ),
         pytest.param("NISE_SSMISF18_20260610.HDFEOS", filenaming.NsidcNiseFilename, id="nise-sensor"),
         pytest.param("NISE_AMSR2_20260231.HDFEOS", filenaming.NsidcNiseFilename, id="nise-date"),
@@ -2212,12 +2153,6 @@ def test_L0Filename_has_no_partition_key_or_version(name):
             "AERDB_D3_VIIRS_NOAA20.A2026270.021.2026274001051.nc",
             "2026-09-27",
             dt.datetime(2026, 10, 1, 0, 10, 51, tzinfo=dt.UTC),
-        ),
-        (
-            filenaming.ViirsSdrFilename,
-            "IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5",
-            "2024-10-02",
-            None,
         ),
         (filenaming.NsidcNiseFilename, "NISE_AMSR2_20260610.HDFEOS", "2026-06-10", None),
         (

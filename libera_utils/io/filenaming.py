@@ -185,19 +185,6 @@ MODIS_VIIRS_REGEX = re.compile(
     r"\.(?P<extension>nc|h5|hdf)$"
 )
 
-# NOAA-20 (j01) unaggregated VIIRS M-band SDR files from NOAA CLASS, in JPSS IDPS HDF5 naming (as described in the
-# JPSS VIIRS SDR Data Dictionary): radiances (IVCDB) and geolocation (ICDBG), operational (ops) domain only.
-VIIRS_SDR_REGEX = re.compile(
-    r"^(?P<kind>IVCDB|ICDBG)_j01"
-    r"_d(?P<start_date>[0-9]{8})"
-    r"_t(?P<start_time>[0-9]{7})"
-    r"_e(?P<end_time>[0-9]{7})"
-    r"_b(?P<orbit>[0-9]{5})"
-    r"_c(?P<creation_time>[0-9]{20})"
-    r"_(?P<origin>[a-z]{4})_ops"
-    r"\.h5$"
-)
-
 # NSIDC Near-real-time Ice and Snow Extent from AMSR2 (NISE_A2). The name carries no version or revision; both are
 # in the file's core metadata.
 NSIDC_NISE_REGEX = re.compile(r"^NISE_AMSR2_(?P<date>[0-9]{8})\.HDFEOS$")
@@ -312,7 +299,6 @@ class AbstractValidFilename(ABC):
             ManifestFilename,
             CeresFilename,
             ModisViirsDailyFilename,
-            ViirsSdrFilename,
             NsidcNiseFilename,
             Era5Filename,
             ModisIgbpZippedFilename,
@@ -796,20 +782,6 @@ def _parse_doy_datetime(year: int, doy: int, hour: int = 0, minute: int = 0, sec
     if instant.year != year:
         raise ValueError(f"Day of year {doy} does not exist in {year}")
     return _ensure_utc_timezone(instant)
-
-
-def _parse_sdr_time_of_day(hhmmss_tenths: str) -> timedelta:
-    """Convert a JPSS IDPS ``HHMMSSs`` time field (tenths of a second) to an offset from midnight.
-
-    Raises
-    ------
-    ValueError
-        If the hour, minute or second is out of range.
-    """
-    clock = datetime.strptime(hhmmss_tenths[:6], "%H%M%S")
-    return timedelta(
-        hours=clock.hour, minutes=clock.minute, seconds=clock.second, milliseconds=100 * int(hhmmss_tenths[6])
-    )
 
 
 class _NamedFormError(ValueError):
@@ -1906,14 +1878,14 @@ class DailyAncillaryDataProductFilename(AncillaryDataProductFilename):
 
     The file is archived under ``<ProductID>/YYYY/MM/DD`` for that day, keeping its upstream name. ``utc_start`` /
     ``utc_end`` are the period the file is used for: the applicable day where the name carries no span (VIIRS L3,
-    NISE), and the span the name carries otherwise (the CERES hour, the VIIRS SDR granule, the ERA5 steps).
+    NISE), and the span the name carries otherwise (the CERES hour, the ERA5 steps).
     """
 
     @property
     def applicable_date(self) -> date:
         """The UTC date the file's data apply to, as named in the filename.
 
-        A granule shorter than a day (hourly CERES, an ~85 s VIIRS SDR granule) or computed from more than a day
+        A granule shorter than a day (hourly CERES) or computed from more than a day
         (the VIIRS BRDF composite) takes the date its name gives: the start date, or the BRDF composite's ``A``
         (acquisition) date.
         """
@@ -2167,66 +2139,6 @@ class ModisIgbpFilename(AncillaryZippedMemberFilename):
         parts.utc_start = None
         parts.utc_end = None
         return parts
-
-
-class ViirsSdrFilename(DailyAncillaryDataProductFilename):
-    """Filename class for NOAA-20 unaggregated VIIRS M-band SDR files from NOAA CLASS.
-
-    Form (JPSS IDPS HDF5 naming):
-    ``<kind>_j01_d<YYYYMMDD>_t<HHMMSSs>_e<HHMMSSs>_b<orbit>_c<YYYYMMDDHHMMSSffffff>_<origin>_ops.h5``,
-    e.g. ``IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5``.
-
-    The fields, per the JPSS Common Data Format Control Book - External (CDFCB-X) Vol. I, Rev F, Table 3.4.1-1:
-    ``d`` is the granule's start date, ``t`` its start time and ``e`` its stop time (UTC, to tenths of a second);
-    ``b`` is the orbit number; ``c`` is the creation time (UTC, to the microsecond); and the origin, e.g. ``oebc``, is
-    the IDPS Operational Environment B plus a compression flag (``c`` for compressed).
-
-    - ``kind`` is ``IVCDB`` (radiances, VIIRS-DualGain-Cal-IP) or ``ICDBG`` (geolocation, VIIRS-MOD-UNAGG-GEO).
-      Both are the one product ``VIIRS-NOAA20-M4-SDR``, as single granules or aggregates.
-    - ``utc_start`` and ``utc_end`` are the ``t`` and ``e`` times on the ``d`` date; an end earlier than the start is
-      on the next day.
-    - ``applicable_date`` is the ``d`` (start) date.
-    - ``version`` is the ``c`` creation time, as its 20 digits.
-    """
-
-    _regex = VIIRS_SDR_REGEX
-
-    @staticmethod
-    def _parse_match(d: dict[str, Any]) -> SimpleNamespace:
-        """Parse regex matched filename parts into objects
-
-        Parameters
-        ----------
-        d : dict
-            Named groups from matching the filename regex
-
-        Returns
-        -------
-        : types.SimpleNamespace
-            namespace object containing filename parts as parsed objects
-
-        Raises
-        ------
-        ValueError
-            If a date or time field is not a real UTC instant.
-        """
-        start_date = datetime.strptime(d["start_date"], "%Y%m%d").replace(tzinfo=UTC)
-        utc_start = start_date + _parse_sdr_time_of_day(d["start_time"])
-        utc_end = start_date + _parse_sdr_time_of_day(d["end_time"])
-        if utc_end < utc_start:
-            utc_end += timedelta(days=1)
-        return SimpleNamespace(
-            kind=d["kind"],
-            data_product_id=DataProductIdentifier.anc_viirs_noaa20_m4_sdr,
-            version=d["creation_time"],
-            revision=None,
-            utc_start=utc_start,
-            utc_end=utc_end,
-            applicable_date=start_date.date(),
-            orbit=int(d["orbit"]),
-            creation_time=datetime.strptime(d["creation_time"], "%Y%m%d%H%M%S%f").replace(tzinfo=UTC),
-            origin=d["origin"],
-        )
 
 
 class NsidcNiseFilename(DailyAncillaryDataProductFilename):

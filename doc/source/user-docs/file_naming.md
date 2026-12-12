@@ -56,15 +56,14 @@ External ancillary products (`DataLevel.ANC`) are ingested under the names their
 their classes parse those names and do not build them. ERA5 is the exception: the SDC names its CDS downloads.
 `AbstractValidFilename.from_file_path` recognizes every form below.
 
-| Class                              | Products                                                                 | Form                                                                                           | `version`                                       | `revision`                                 | Partition key                | Coverage (`utc_start` / `utc_end`)               |
-| ---------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------ | ---------------------------- | ------------------------------------------------ |
-| `CeresFilename`                    | `CERES-NOAA20-SSF`, `CERES-NOAA20-CLDPIX`                                | `CER_SSF_NOAA20-FM6-VIIRS_Edition1C_101103.2023010100.nc`                                      | Production strategy (`Edition1C`, `1P9test`)    | None: the production time is in the file   | The granule's start hour     | The hour                                         |
-| `ModisViirsDailyFilename`          | `VIIRS-NOAA20-AOD`, `VIIRS-NOAA20-CLOUD-PROPERTIES`, `VIIRS-NOAA20-BRDF` | `AERDB_D3_VIIRS_NOAA20.A2026270.021.2026274001051.nc`                                          | Collection (`021`)                              | The production time (`2026274001051`)      | The `A` (acquisition) date   | The applicable day                               |
-| `ViirsSdrFilename`                 | `VIIRS-NOAA20-M4-SDR` (`IVCDB_`, `ICDBG_`)                               | `IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5` (or `ICDBG_`) | Creation time (`c` field)                       | None                                       | The `d` (start) date         | The start and stop times (`t`, `e`)              |
-| `NsidcNiseFilename`                | `NSIDC-ICE-SNOW`                                                         | `NISE_AMSR2_20260610.HDFEOS`                                                                   | None: `VERSIONID` is in the file                | None: `PRODUCTIONDATETIME` is in the file  | The date in the name         | The applicable day                               |
-| `ModisIgbpZippedFilename`          | `MODIS-IGBP`                                                             | `MODIS-IGBP_061_2025_R20261020T120000000000.zip`                                               | Collection (`061`)                              | The `R` field, when the SDC built the zip  | The applicable year (`2026`) | The applicable year                              |
-| `NsidcLandOceanMaskZippedFilename` | `NSIDC-LAND-OCEAN-MASK`                                                  | `NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip`                                           | Its version (`1`)                               | The `R` field, when the SDC built the zip  | The version                  | None                                             |
-| `Era5Filename`                     | `ERA5-PRESSURE-LEVEL`, `ERA5-SINGLE-LEVEL`                               | `ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250102T000000_R20251028T120000000000.nc`      | Stream: `ERA5` (final) or `ERA5T` (preliminary) | The `R` field, when the SDC named the file | Date of `utc_start`          | The first hourly step to one hour after the last |
+| Class                              | Products                                                                 | Form                                                                                      | `version`                                       | `revision`                                 | Partition key                | Coverage (`utc_start` / `utc_end`)               |
+| ---------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------ | ---------------------------- | ------------------------------------------------ |
+| `CeresFilename`                    | `CERES-NOAA20-SSF`, `CERES-NOAA20-CLDPIX`                                | `CER_SSF_NOAA20-FM6-VIIRS_Edition1C_101103.2023010100.nc`                                 | Production strategy (`Edition1C`, `1P9test`)    | None: the production time is in the file   | The granule's start hour     | The hour                                         |
+| `ModisViirsDailyFilename`          | `VIIRS-NOAA20-AOD`, `VIIRS-NOAA20-CLOUD-PROPERTIES`, `VIIRS-NOAA20-BRDF` | `AERDB_D3_VIIRS_NOAA20.A2026270.021.2026274001051.nc`                                     | Collection (`021`)                              | The production time (`2026274001051`)      | The `A` (acquisition) date   | The applicable day                               |
+| `NsidcNiseFilename`                | `NSIDC-ICE-SNOW`                                                         | `NISE_AMSR2_20260610.HDFEOS`                                                              | None: `VERSIONID` is in the file                | None: `PRODUCTIONDATETIME` is in the file  | The date in the name         | The applicable day                               |
+| `ModisIgbpZippedFilename`          | `MODIS-IGBP`                                                             | `MODIS-IGBP_061_2025_R20261020T120000000000.zip`                                          | Collection (`061`)                              | The `R` field, when the SDC built the zip  | The applicable year (`2026`) | The applicable year                              |
+| `NsidcLandOceanMaskZippedFilename` | `NSIDC-LAND-OCEAN-MASK`                                                  | `NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip`                                      | Its version (`1`)                               | The `R` field, when the SDC built the zip  | The version                  | None                                             |
+| `Era5Filename`                     | `ERA5-PRESSURE-LEVEL`, `ERA5-SINGLE-LEVEL`                               | `ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250102T000000_R20251028T120000000000.nc` | Stream: `ERA5` (final) or `ERA5T` (preliminary) | The `R` field, when the SDC named the file | Date of `utc_start`          | The first hourly step to one hour after the last |
 
 The CERES and VIIRS forms fix the NOAA-20 platform their products name: other platforms' files are rejected.
 
@@ -78,7 +77,6 @@ several days of data. Every class ends that period exclusively, at the first ins
 | VIIRS AOD, cloud properties | The `A` (acquisition) date, 00:00 UTC, to the next day                                              | Exclusive |
 | VJ143C1 BRDF                | Its `A` (acquisition) date, 00:00 UTC, to the next day                                              | Exclusive |
 | NISE                        | The date in the name, to the next day                                                               | Exclusive |
-| VIIRS M4 SDR granule        | Its start and stop times (`t`, `e`); a stop before the start is on the next day                     | Exclusive |
 | ERA5                        | The first hourly step to one hour after the last, such as 00:00 to the next day                     | Exclusive |
 | IGBP zip                    | Its applicable year, the year after its data year, from 1 January, 00:00 UTC, to the next 1 January | Exclusive |
 | Land/ocean mask zip         | None: valid for all time                                                                            | None      |
@@ -154,9 +152,9 @@ gives three properties, and its `filename_parts` give its coverage:
   Dagster partition key, so libera_cdk's partitions definitions take their formats from `key_format`. Times are UTC.
 - `version`: in PEP 440 form for a Libera product (`V1-2-3RC1` becomes `1.2.3rc1`). An external product's version is
   the provider's version as parsed, in the provider's own form: the CERES production strategy (`Edition1C`), the
-  MODIS or VIIRS collection (`021`, and `061` for an IGBP zip), the ERA5 stream (`ERA5` or `ERA5T`), the VIIRS SDR
-  creation time. The land/ocean mask's is the NSIDC-0609 dataset version `1`, which the SDC records because no file
-  carries it. It is `None` for NISE, whose `VERSIONID` is in the file and recorded by the Data Ingester.
+  MODIS or VIIRS collection (`021`, and `061` for an IGBP zip) and the ERA5 stream (`ERA5` or `ERA5T`). The
+  land/ocean mask's is the NSIDC-0609 dataset version `1`, which the SDC records because no file carries it. It is
+  `None` for NISE, whose `VERSIONID` is in the file and recorded by the Data Ingester.
   `filename_parts.version` keeps the form in the name.
 - `revision`: the UTC time this revision of the file was made, or `None` where the name carries none. For a Libera
   product it is the `R` time; for an external product, the production or creation time its name carries; for L0, the
@@ -240,9 +238,9 @@ names their query. The filename classes supply what those records hold:
 | `filename_parts.utc_start` / `utc_end`             | `coverage-start` / `coverage-end`, and the `COVERAGE#<coverage start>` sort key (`format_coverage_key`) |
 | `archive_prefix`, through `generate_prefixed_path` | The archived path                                                                                       |
 
-Where the name does not carry a value, it comes from elsewhere: a CERES or NISE file's revision, and a NISE or VIIRS
-SDR file's version, from the file itself (`read_ancillary_file_metadata`), and an L0 file's partition key and coverage
-from its Construction Record. `libera_utils.constants.format_coverage_key` writes every `COVERAGE#` timestamp in the one
+Where the name does not carry a value, it comes from elsewhere: a CERES or NISE file's revision, and a NISE file's
+version, from the file itself (`read_ancillary_file_metadata`), and an L0 file's partition key and coverage from its
+Construction Record. `libera_utils.constants.format_coverage_key` writes every `COVERAGE#` timestamp in the one
 string form whose order is time order.
 
 Every file but a Construction Record gets a `PARTITION#` record. A Libera product gets a `VERSION#` record, and a

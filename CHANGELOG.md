@@ -24,6 +24,10 @@ _Note:_ The breaking changes below ship in a minor release.
 - **BREAKING:** An ERA5 name's `utc_end` (`Era5Filename`) is one hour after its last hourly step, end exclusive, as every other class ends its coverage: a file of a day's steps 00:00 to 23:00 is named `…_20250101T000000_20250102T000000_…` and ends at the next day's 00:00. A name whose end is not after its start is rejected. (#121)
 - The File Naming page gives each ancillary class's revision, partition key and coverage, and how a filename's attributes fill a File Metadata record. (#121)
 
+### Removed
+
+- **BREAKING:** The `VIIRS-NOAA20-M4-SDR` product (`DataProductIdentifier.anc_viirs_noaa20_m4_sdr`), its filename class `ViirsSdrFilename` and `VIIRS_SDR_REGEX`. `AbstractValidFilename.from_file_path` no longer accepts NOAA CLASS VIIRS M-band SDR (`IVCDB_`) or geolocation (`ICDBG_`) names. (#121)
+
 ## [5.34.0] - 2026-12-11
 
 ### Changed
