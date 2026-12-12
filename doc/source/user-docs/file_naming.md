@@ -65,7 +65,7 @@ their classes parse those names and do not build them. ERA5 is the exception: th
 | `NsidcLandOceanMaskZippedFilename` | `NSIDC-LAND-OCEAN-MASK`                                                  | `NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip`                                      | Its version (`1`)                               | The `R` field, when the SDC built the zip  | The version                  | None                                             |
 | `Era5Filename`                     | `ERA5-PRESSURE-LEVEL`, `ERA5-SINGLE-LEVEL`                               | `ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250102T000000_R20251028T120000000000.nc` | Stream: `ERA5` (final) or `ERA5T` (preliminary) | The `R` field, when the SDC named the file | Date of `utc_start`          | The first hourly step to one hour after the last |
 
-The CERES and VIIRS forms fix the NOAA-20 platform their products name: other platforms' files are rejected.
+The CERES and VIIRS forms fix the NOAA-20 platform their products name.
 
 A file's coverage is the start and end times for which the file applies, regardless of its filename. A `COVERAGE#`
 File Metadata search record is for a file whose partition does not give enough to find the files covering a time
@@ -104,8 +104,8 @@ For example, `MODIS-IGBP_061_2025_R20261020T120000000000.zip` applies to 2026 an
 `NSIDC-LAND-OCEAN-MASK/1`.
 
 The files inside a zip keep their providers' names, in any directory of the zip. Their classes parse those names so
-a reader can pick out the files it reads, but a tile or grid is ingested only inside its zip: `from_file_path`
-rejects one with a message giving the zip's name form, and its `archive_prefix` and `partition_key` raise
+a reader can pick out the files it reads.`from_file_path`
+rejects non-zipped file with a message giving the zip's name form, and its `archive_prefix` and `partition_key` raise
 `TypeError`. A zip class's `member_filename` parses a file's name with its product's class, gives `None` for a file
 not in that form, such as a README or a browse image, and raises `ValueError` for a name in that form whose fields
 do not parse.
@@ -243,7 +243,7 @@ Construction Record. `libera_utils.constants.format_coverage_key` writes every `
 string form whose order is time order.
 
 Every file but a Construction Record gets a `PARTITION#` record. A Libera product gets a `VERSION#` record, and a
-Libera file with a time span (daily or event) and an L0 file get a `COVERAGE#` record. The classes give an external
+Libera file with a time span (daily or event) get a `COVERAGE#` record. The classes give an external
 file's partition key, version, revision and coverage; libera_cdk decides which searchable records it gets.
 
 ## Working With Paths
