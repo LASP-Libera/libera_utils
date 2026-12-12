@@ -105,6 +105,7 @@ class TestPartitionScheme:
             (PartitionScheme.HOURLY, "%Y-%m-%d-%H:%M"),
             (PartitionScheme.DAILY, "%Y-%m-%d"),
             (PartitionScheme.EVENT, "%Y%m%dT%H%M%S"),
+            (PartitionScheme.YEARLY, "%Y"),
             (PartitionScheme.VERSION, None),
         ],
     )
@@ -157,7 +158,7 @@ class TestDataProductIdentifier:
         """Test that the data product identifiers keep their member names and their order.
 
         Other packages refer to a product by its member name, such as
-        ``DataProductIdentifier.anc_viirs_noaa20_mod_geo``, so renaming or dropping one breaks their code without
+        ``DataProductIdentifier.anc_modis_igbp``, so renaming or dropping one breaks their code without
         any error here. The list below is that contract written out.
 
         Every member's name is listed in order and compared with the enum's own members, so adding, removing or
@@ -334,7 +335,6 @@ class TestDataProductIdentifier:
             "anc_viirs_noaa20_brdf",
             "anc_viirs_noaa20_cloud_properties",
             "anc_viirs_noaa20_m4_sdr",
-            "anc_viirs_noaa20_mod_geo",
         ]
         actual_names = [member.name for member in DataProductIdentifier]
         assert actual_names == expected_names
@@ -360,12 +360,12 @@ class TestDataProductIdentifier:
             assert level in DataLevel
 
     def test_partition_scheme_property(self):
-        """L0 is two-hour, CERES hourly, TRIMMED and CAL event, four products version, and the rest daily"""
+        """L0 is two-hour, CERES hourly, TRIMMED and CAL event, IGBP yearly, three products version, and the rest
+        daily"""
         hourly = {DataProductIdentifier.anc_ceres_noaa20_ssf, DataProductIdentifier.anc_ceres_noaa20_cldpix}
         version = {
             DataProductIdentifier.aux_adm_cam,
             DataProductIdentifier.aux_adm_imager,
-            DataProductIdentifier.anc_modis_igbp,
             DataProductIdentifier.anc_nsidc_land_ocean_mask,
         }
         for product in DataProductIdentifier:
@@ -375,6 +375,8 @@ class TestDataProductIdentifier:
                 expected = PartitionScheme.EVENT
             elif product in hourly:
                 expected = PartitionScheme.HOURLY
+            elif product is DataProductIdentifier.anc_modis_igbp:
+                expected = PartitionScheme.YEARLY
             elif product in version:
                 expected = PartitionScheme.VERSION
             else:
@@ -449,7 +451,6 @@ class TestDataProductIdentifier:
             DataProductIdentifier.anc_viirs_noaa20_brdf: "VIIRS-NOAA20-BRDF",
             DataProductIdentifier.anc_viirs_noaa20_cloud_properties: "VIIRS-NOAA20-CLOUD-PROPERTIES",
             DataProductIdentifier.anc_viirs_noaa20_m4_sdr: "VIIRS-NOAA20-M4-SDR",
-            DataProductIdentifier.anc_viirs_noaa20_mod_geo: "VIIRS-NOAA20-MOD-GEO",
         }
 
         assert set(expected_products) == {p for p in DataProductIdentifier if p.data_level is DataLevel.ANC}

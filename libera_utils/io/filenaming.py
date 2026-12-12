@@ -185,16 +185,10 @@ MODIS_VIIRS_REGEX = re.compile(
     r"\.(?P<extension>nc|h5|hdf)$"
 )
 
-# The product of each VIIRS SDR file kind, the leading field of its name: radiances (IVCDB) and geolocation (ICDBG).
-_VIIRS_SDR_PRODUCT_BY_KIND = {
-    "IVCDB": DataProductIdentifier.anc_viirs_noaa20_m4_sdr,
-    "ICDBG": DataProductIdentifier.anc_viirs_noaa20_mod_geo,
-}
-
 # NOAA-20 (j01) unaggregated VIIRS M-band SDR files from NOAA CLASS, in JPSS IDPS HDF5 naming (as described in the
-# JPSS VIIRS SDR Data Dictionary), operational (ops) domain only.
+# JPSS VIIRS SDR Data Dictionary): radiances (IVCDB) and geolocation (ICDBG), operational (ops) domain only.
 VIIRS_SDR_REGEX = re.compile(
-    rf"^(?P<kind>{'|'.join(_VIIRS_SDR_PRODUCT_BY_KIND)})_j01"
+    r"^(?P<kind>IVCDB|ICDBG)_j01"
     r"_d(?P<start_date>[0-9]{8})"
     r"_t(?P<start_time>[0-9]{7})"
     r"_e(?P<end_time>[0-9]{7})"
@@ -220,21 +214,21 @@ NSIDC_LAND_OCEAN_MASK_REGEX = re.compile(
 # it here, and a new NSIDC-0609 version means changing this constant.
 NSIDC_LAND_OCEAN_MASK_VERSION = "1"
 
-# The version-partitioned ancillary products (IGBP and the land/ocean mask) are each ingested as one zip archive
-# holding every file of one version, named by the SDC: ``MODIS-IGBP_<collection>_<map YYYY>_<revision>.zip`` archived
-# under ``<ProductID>/<collection>/<map YYYY>``, and
-# ``NSIDC-LAND-OCEAN-MASK_<version>_<publication YYYYMMDD>_<revision>.zip`` archived under ``<ProductID>/<version>``.
-# The products are the DataProductIdentifier members at DataLevel.ANC partitioned by PartitionScheme.VERSION.
-_ANCILLARY_ARCHIVE_PRODUCTS = tuple(
-    product
-    for product in DataProductIdentifier
-    if product.data_level is DataLevel.ANC and product.partition_scheme is PartitionScheme.VERSION
+# The SDC zips the files of IGBP and of the land/ocean mask, each many files with no file per day, into one file and
+# names it. An IGBP zip holds the MCD12Q1 tiles of one year's map; its collection and data year are checked when it is
+# parsed, so that a name with a malformed field is told the form to use.
+MODIS_IGBP_ZIPPED_REGEX = re.compile(
+    rf"^(?P<product_name>{re.escape(str(DataProductIdentifier.anc_modis_igbp))})"
+    r"_(?P<collection>[A-Za-z0-9]+)"
+    r"_(?P<data_year>[0-9]+)"
+    rf"_(?P<revision>{_REVISION_REGEX})"
+    r"\.zip$"
 )
 
-ANCILLARY_VERSION_ARCHIVE_REGEX = re.compile(
-    rf"^(?P<product_name>{'|'.join(re.escape(str(product)) for product in _ANCILLARY_ARCHIVE_PRODUCTS)})"
-    r"_(?P<named_version>[A-Za-z0-9]+)"
-    r"_(?P<named_date>[0-9]+)"
+# A land/ocean mask zip holds the NSIDC-0609 grids of one dataset version.
+NSIDC_LAND_OCEAN_MASK_ZIPPED_REGEX = re.compile(
+    rf"^(?P<product_name>{re.escape(str(DataProductIdentifier.anc_nsidc_land_ocean_mask))})"
+    r"_(?P<version>[A-Za-z0-9]+)"
     rf"_(?P<revision>{_REVISION_REGEX})"
     r"\.zip$"
 )
@@ -306,9 +300,9 @@ class AbstractValidFilename(ABC):
         ValueError
             If no filename class accepts the path. A ground-test capture or Libera data product name that is in its
             class's form but has a field the class rejects, such as a capture time that is not a two-hour bin start,
-            is rejected with that class's message. So is a version archive name whose collection, map year or
-            publication date is not in its form, with the form to use. A file that is ingested only inside a
-            version archive (an MCD12Q1 tile or an NSIDC-0609 grid) is rejected with a message naming that archive.
+            is rejected with that class's message. So is an IGBP zip name whose collection or data year is not in
+            its form, with the form to use. A file that is ingested only inside a zip (an MCD12Q1 tile or an
+            NSIDC-0609 grid) is rejected with a message naming that zip's form.
         """
         for CandidateClass in (
             L0Filename,
@@ -321,7 +315,8 @@ class AbstractValidFilename(ABC):
             ViirsSdrFilename,
             NsidcNiseFilename,
             Era5Filename,
-            AncillaryVersionArchiveFilename,
+            ModisIgbpZippedFilename,
+            NsidcLandOceanMaskZippedFilename,
         ):
             try:
                 filename = CandidateClass(*args, **kwargs)
@@ -331,14 +326,14 @@ class AbstractValidFilename(ABC):
             except ValueError:
                 continue
 
-        for product, member_class in ANCILLARY_ARCHIVE_MEMBER_CLASSES.items():
+        for product, member_class in ANCILLARY_ZIPPED_MEMBER_CLASSES.items():
             try:
                 member = member_class(*args, **kwargs)
             except ValueError:
                 continue
             raise ValueError(
-                f"{member.path.name} is a {product} file, ingested only inside its version archive "
-                f"{_version_archive_form(product)}; zip the version's files and ingest the archive."
+                f"{member.path.name} is a {product} file, ingested only inside a zip named "
+                f"{_zipped_form(product)}; zip the files and ingest the zip."
             )
 
         raise ValueError(
@@ -832,23 +827,23 @@ class _RejectedNameError(ValueError):
     """
 
 
-def _version_archive_form(product: DataProductIdentifier) -> str:
-    """The name form of a version-partitioned ancillary product's version archive, for error messages.
+def _zipped_form(product: DataProductIdentifier) -> str:
+    """The name form of the zip an ancillary product's files are ingested in, for error messages.
 
     Parameters
     ----------
     product : DataProductIdentifier
-        A version-partitioned ancillary product.
+        A product in ``ANCILLARY_ZIPPED_MEMBER_CLASSES``.
 
     Returns
     -------
     : str
-        The archive name form: ``MODIS-IGBP_<collection>_<map YYYY>_<revision>.zip`` for IGBP, and
-        ``NSIDC-LAND-OCEAN-MASK_<version>_<publication YYYYMMDD>_<revision>.zip`` for the land/ocean mask.
+        The zip's name form: ``MODIS-IGBP_<collection>_<data YYYY>_<revision>.zip`` for IGBP, and
+        ``NSIDC-LAND-OCEAN-MASK_<version>_<revision>.zip`` for the land/ocean mask.
     """
     if product is DataProductIdentifier.anc_modis_igbp:
-        return f"{product}_<collection>_<map YYYY>_<revision>.zip"
-    return f"{product}_<version>_<publication YYYYMMDD>_<revision>.zip"
+        return f"{product}_<collection>_<data YYYY>_<revision>.zip"
+    return f"{product}_<version>_<revision>.zip"
 
 
 def _validate_two_hour_bin_start(bin_start: datetime) -> datetime:
@@ -1108,7 +1103,7 @@ class LiberaDataProductFilename(AbstractDataProductFilename):
         ------
         ValueError
             If the path does not match the filename regex, a time field is not a real UTC time, or it names a product
-            whose partition scheme is not DAILY or EVENT.
+            that is ingested only as a zip or whose partition scheme is not DAILY or EVENT.
         """
         if isinstance(new_path, str):
             _new_path: PathType = cast(PathType, AnyPath(new_path))
@@ -1123,15 +1118,16 @@ class LiberaDataProductFilename(AbstractDataProductFilename):
                 f"{err}. Correct that field."
             ) from err
         product_id = DataProductIdentifier(parsed.product_name)
-        if product_id.partition_scheme is PartitionScheme.VERSION:
-            name_it = (
-                f"Ingest it inside its version archive, {_version_archive_form(product_id)}."
-                if product_id.data_level is DataLevel.ANC
-                else "Name it with LiberaVersionPartitionedDataProductFilename."
+        if product_id in ANCILLARY_ZIPPED_MEMBER_CLASSES:
+            raise _RejectedNameError(
+                f"{product_id} is ingested only as a zip, so {_new_path.name} is not a valid filename for it. Zip its "
+                f"files and name the zip {_zipped_form(product_id)}."
             )
+        if product_id.partition_scheme is PartitionScheme.VERSION:
             raise _RejectedNameError(
                 f"{product_id} has partition scheme {product_id.partition_scheme}, so {_new_path.name} is not a valid "
-                f"filename for it: its filename carries no time range. {name_it}"
+                "filename for it: its filename carries no time range. Name it with "
+                "LiberaVersionPartitionedDataProductFilename."
             )
         if product_id.partition_scheme not in (PartitionScheme.DAILY, PartitionScheme.EVENT):
             raise _RejectedNameError(
@@ -1421,8 +1417,9 @@ class LiberaVersionPartitionedDataProductFilename(AbstractDataProductFilename):
     A version-partitioned product, such as an ADM, is valid over more than one day (indefinitely until the next version
     update). Its filename carries no time range, so it has no applicable date. The period it covers is recorded in
     the file's variables and metadata. Only a DataProductIdentifier whose ``partition_scheme`` is
-    ``PartitionScheme.VERSION`` is accepted, and not an external ancillary (``DataLevel.ANC``) one, whose versions
-    are named by :class:`~libera_utils.io.filenaming.AncillaryVersionArchiveFilename`. A daily product is named by :class:`~libera_utils.io.filenaming.LiberaDataProductFilename`.
+    ``PartitionScheme.VERSION`` is accepted, and not the land/ocean mask, which is ingested as a zip named by
+    :class:`~libera_utils.io.filenaming.NsidcLandOceanMaskZippedFilename`. A daily product is named by
+    :class:`~libera_utils.io.filenaming.LiberaDataProductFilename`.
 
     Version-partitioned data product filenames follow the convention::
 
@@ -1444,7 +1441,7 @@ class LiberaVersionPartitionedDataProductFilename(AbstractDataProductFilename):
     @AbstractValidFilename.path.setter
     def path(self, new_path: str | PathType):
         """Set the path, rejecting a revision that is not a real UTC time, a product whose partition scheme is not
-        VERSION, an external ancillary product, or a data level that is not the product's.
+        VERSION, a product ingested only as a zip, or a data level that is not the product's.
 
         The regex admits any digits in the revision, every product name, and every data level, so the name is parsed
         and its product and level checked before it is assigned.
@@ -1458,8 +1455,8 @@ class LiberaVersionPartitionedDataProductFilename(AbstractDataProductFilename):
         ------
         ValueError
             If the path does not match the filename regex, its revision is not a real UTC time, it names a product
-            whose partition scheme is not VERSION or whose data level is ANC, or its data level is not the data level
-            of its product.
+            that is ingested only as a zip or whose partition scheme is not VERSION, or its data level is not the
+            data level of its product.
         """
         if isinstance(new_path, str):
             _new_path: PathType = cast(PathType, AnyPath(new_path))
@@ -1473,17 +1470,16 @@ class LiberaVersionPartitionedDataProductFilename(AbstractDataProductFilename):
                 f"Proposed path {_new_path} has a revision that is not a real UTC time: {err}. Correct that field."
             ) from err
         product_id = DataProductIdentifier(parsed.product_name)
+        if product_id in ANCILLARY_ZIPPED_MEMBER_CLASSES:
+            raise ValueError(
+                f"{product_id} is ingested only as a zip, so {_new_path.name} is not a valid filename for it. Zip its "
+                f"files and name the zip {_zipped_form(product_id)}."
+            )
         if product_id.partition_scheme is not PartitionScheme.VERSION:
             raise ValueError(
                 f"{product_id} has partition scheme {product_id.partition_scheme}, so {_new_path.name} is not a "
                 "valid version-partitioned filename. Name it with LiberaDataProductFilename, which carries the time "
                 "range of its data."
-            )
-        if product_id.data_level is DataLevel.ANC:
-            raise ValueError(
-                f"{product_id} is an external ancillary product, so {_new_path.name} is not a valid filename for it: "
-                "each version is ingested as one zip named by AncillaryVersionArchiveFilename. Name it "
-                f"{_version_archive_form(product_id)}"
             )
         if DataLevel(parsed.data_level) != product_id.data_level:
             raise ValueError(
@@ -1840,7 +1836,8 @@ class AncillaryDataProductFilename(AbstractDataProductFilename):
         """The file's partition key in its product's scheme.
 
         A DAILY file's key is its applicable date, ``YYYY-MM-DD``; an HOURLY file's the start of its hour,
-        ``YYYY-MM-DD-HH:MM`` UTC; a VERSION file's its upstream version.
+        ``YYYY-MM-DD-HH:MM`` UTC; a YEARLY file's the year it applies to, ``YYYY``; a VERSION file's its upstream
+        version.
 
         Returns
         -------
@@ -2073,8 +2070,8 @@ class ModisViirsDailyFilename(DailyAncillaryDataProductFilename):
         if parts.data_product_id is DataProductIdentifier.anc_modis_igbp:
             raise _NamedFormError(
                 f"{parts.short_name} is the yearly IGBP land cover map, which has no applicable date. Parse a tile "
-                "with ModisIgbpFilename, and ingest the version's tiles in its version archive, "
-                f"{_version_archive_form(parts.data_product_id)} (AncillaryVersionArchiveFilename)"
+                "with ModisIgbpFilename, and ingest a year's tiles in one zip named "
+                f"{_zipped_form(parts.data_product_id)} (ModisIgbpZippedFilename)"
             )
         parts.applicable_date = parts.acquisition_date
         parts.utc_start = datetime(
@@ -2084,19 +2081,20 @@ class ModisViirsDailyFilename(DailyAncillaryDataProductFilename):
         return parts
 
 
-class AncillaryArchiveMemberFilename(AncillaryDataProductFilename):
-    """Abstract base for the files of a version-partitioned ancillary product, held in its version archive.
+class AncillaryZippedMemberFilename(AncillaryDataProductFilename):
+    """Abstract base for the files of an ancillary product that is ingested only as a zip.
 
-    IGBP and the land/ocean mask are ingested and archived as one zip per version, named by
-    :class:`~libera_utils.io.filenaming.AncillaryVersionArchiveFilename`. These classes parse the provider's name of
-    a file inside that zip, so a reader can pick out the files it reads; a file of this kind is not ingested on its
-    own, so :meth:`~libera_utils.io.filenaming.AbstractValidFilename.from_file_path` does not return one.
-    ``utc_start`` / ``utc_end`` are ``None``: the name gives no coverage.
+    IGBP's tiles and the land/ocean mask's grids are ingested inside a zip the SDC names, parsed by
+    :class:`~libera_utils.io.filenaming.ModisIgbpZippedFilename` and
+    :class:`~libera_utils.io.filenaming.NsidcLandOceanMaskZippedFilename`. These classes parse the provider's name of
+    a file inside that zip, so a reader can pick out the files it reads. A file of this kind is not ingested on its
+    own, so :meth:`~libera_utils.io.filenaming.AbstractValidFilename.from_file_path` does not return one, and it has
+    no archive prefix or partition key. ``utc_start`` / ``utc_end`` are ``None``: the name gives no coverage.
     """
 
     @property
     def archive_prefix(self) -> NoReturn:
-        """Not supported, since the file is archived inside its version archive, not on its own.
+        """Not supported, since the file is archived inside its zip, not on its own.
 
         Raises
         ------
@@ -2104,19 +2102,33 @@ class AncillaryArchiveMemberFilename(AncillaryDataProductFilename):
             Always.
         """
         raise TypeError(
-            f"{type(self).__name__} names a file inside a version archive, which is archived as a whole. Use the "
-            "archive_prefix of the AncillaryVersionArchiveFilename that holds it."
+            f"{type(self).__name__} names a file inside a zip, which is archived as a whole. Use the archive_prefix "
+            "of the zip's filename class."
+        )
+
+    @property
+    def partition_key(self) -> NoReturn:
+        """Not supported, since the file is partitioned inside its zip, not on its own.
+
+        Raises
+        ------
+        TypeError
+            Always.
+        """
+        raise TypeError(
+            f"{type(self).__name__} names a file inside a zip, which is partitioned as a whole. Use the "
+            "partition_key of the zip's filename class."
         )
 
 
-class ModisIgbpFilename(AncillaryArchiveMemberFilename):
+class ModisIgbpFilename(AncillaryZippedMemberFilename):
     """Filename class for a tile of the MODIS land cover type map (MCD12Q1) from NASA LP DAAC, the IGBP source.
 
     Form (EOSDIS short name): ``MCD12Q1.A<YYYYDDD>.<tile>.<collection>.<production YYYYDDDHHMMSS>.hdf``,
     e.g. ``MCD12Q1.A2024001.h21v07.061.2025205222320.hdf``, one sinusoidal tile of the yearly map.
 
-    The map is yearly, not daily, so the product is version-partitioned (``PartitionScheme.VERSION``): its tiles are
-    ingested in one version archive, and a tile has no applicable date.
+    The map is yearly, not daily: a year's tiles are ingested in one zip, named by
+    :class:`~libera_utils.io.filenaming.ModisIgbpZippedFilename`, and a tile has no applicable date.
 
     - ``acquisition_date`` is the ``A`` date, 1 January of the year the map describes.
     - ``tile`` is the sinusoidal tile, e.g. ``h21v07``.
@@ -2169,19 +2181,12 @@ class ViirsSdrFilename(DailyAncillaryDataProductFilename):
     ``b`` is the orbit number; ``c`` is the creation time (UTC, to the microsecond); and the origin, e.g. ``oebc``, is
     the IDPS Operational Environment B plus a compression flag (``c`` for compressed).
 
-    - ``kind`` is ``IVCDB`` (radiances, VIIRS-DualGain-Cal-IP) or ``ICDBG`` (geolocation, VIIRS-MOD-UNAGG-GEO), as
-      single granules or aggregates.
-    - ``data_product_id`` follows the kind: ``VIIRS-NOAA20-M4-SDR`` for radiances and ``VIIRS-NOAA20-MOD-GEO`` for
-      geolocation.
+    - ``kind`` is ``IVCDB`` (radiances, VIIRS-DualGain-Cal-IP) or ``ICDBG`` (geolocation, VIIRS-MOD-UNAGG-GEO).
+      Both are the one product ``VIIRS-NOAA20-M4-SDR``, as single granules or aggregates.
     - ``utc_start`` and ``utc_end`` are the ``t`` and ``e`` times on the ``d`` date; an end earlier than the start is
-      on the next day. The ``e`` stop time ends the granule, so the end is exclusive.
+      on the next day.
     - ``applicable_date`` is the ``d`` (start) date.
-    - ``revision`` is the ``c`` creation time, UTC to the microsecond. ``version`` is ``None``: the name carries no
-      provider version. The file holds one, which
-      :func:`~libera_utils.io.ancillary_metadata.read_ancillary_file_metadata` reads.
-
-    Each granule is decompressed and ingested on its own under the name NOAA CLASS gives it; VIIRS M4 granules are
-    not zipped.
+    - ``version`` is the ``c`` creation time, as its 20 digits.
     """
 
     _regex = VIIRS_SDR_REGEX
@@ -2212,13 +2217,14 @@ class ViirsSdrFilename(DailyAncillaryDataProductFilename):
             utc_end += timedelta(days=1)
         return SimpleNamespace(
             kind=d["kind"],
-            data_product_id=_VIIRS_SDR_PRODUCT_BY_KIND[d["kind"]],
-            version=None,
-            revision=datetime.strptime(d["creation_time"], "%Y%m%d%H%M%S%f").replace(tzinfo=UTC),
+            data_product_id=DataProductIdentifier.anc_viirs_noaa20_m4_sdr,
+            version=d["creation_time"],
+            revision=None,
             utc_start=utc_start,
             utc_end=utc_end,
             applicable_date=start_date.date(),
             orbit=int(d["orbit"]),
+            creation_time=datetime.strptime(d["creation_time"], "%Y%m%d%H%M%S%f").replace(tzinfo=UTC),
             origin=d["origin"],
         )
 
@@ -2266,15 +2272,15 @@ class NsidcNiseFilename(DailyAncillaryDataProductFilename):
         )
 
 
-class NsidcLandOceanMaskFilename(AncillaryArchiveMemberFilename):
+class NsidcLandOceanMaskFilename(AncillaryZippedMemberFilename):
     """Filename class for a grid of the NSIDC EASE-Grid 2.0 Land-Ocean-Coastline-Ice Masks (NSIDC-0609).
 
     Form: ``EASE2_M<resolution>km.LOCImask_land50_coast0km.<columns>x<rows>.bin``, a global (``M``) grid at
     3, 6.25, 9, 12.5, 25 or 36 km, e.g. ``EASE2_M36km.LOCImask_land50_coast0km.964x406.bin``. The browse images
     (``.png``) and the temperate (``T``) grids are not accepted.
 
-    The mask is version-partitioned (``PartitionScheme.VERSION``): its grids are ingested in one version archive,
-    and a grid has no applicable date. The name carries no version, so ``version`` is the NSIDC-0609 dataset
+    A version's grids are ingested in one zip, named by
+    :class:`~libera_utils.io.filenaming.NsidcLandOceanMaskZippedFilename`, and a grid has no applicable date. The name carries no version, so ``version`` is the NSIDC-0609 dataset
     version, ``"1"``.
     """
 
@@ -2306,74 +2312,83 @@ class NsidcLandOceanMaskFilename(AncillaryArchiveMemberFilename):
         )
 
 
-class AncillaryVersionArchiveFilename(AncillaryDataProductFilename):
-    """Filename class for the zip archive that holds every file of one version of a version-partitioned product.
+def _zipped_member_filename(product: DataProductIdentifier, name: str) -> AncillaryZippedMemberFilename | None:
+    """Parse the name of a file in a zip as one of the product's files.
 
-    IGBP (MCD12Q1 tiles) and the land/ocean mask (NSIDC-0609 grids) have no file per day, and one version is many
-    files, so the SDC zips each version into one file in data acquisition and names it
-    ``MODIS-IGBP_<collection>_<map YYYY>_<revision>.zip``, e.g. ``MODIS-IGBP_061_2024_R20261020T120000000000.zip``,
-    or ``NSIDC-LAND-OCEAN-MASK_<version>_<publication YYYYMMDD>_<revision>.zip``, e.g.
-    ``NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip``.
+    Parameters
+    ----------
+    product : DataProductIdentifier
+        A product in ``ANCILLARY_ZIPPED_MEMBER_CLASSES``.
+    name : str
+        The file's name inside the zip. Only its last path component is parsed, so a file in a directory of the zip
+        is matched by its own name.
 
-    - ``data_product_id`` is the product, one of the ``DataLevel.ANC`` products partitioned by
-      ``PartitionScheme.VERSION``.
-    - ``collection`` is IGBP's three-digit MCD12Q1 collection (``061``), and ``None`` for the mask.
-    - ``map_year`` is the year an IGBP archive's map describes, the year of its tiles' ``A`` date, and ``None`` for
-      the mask. An archive holds one map year.
-    - ``publication_date`` is NSIDC-0609's publication date, the date in a mask archive's name, and ``None`` for
-      IGBP.
-    - ``version`` is the archive's version, and so its partition key: for IGBP the map year, ``YYYY``; for the mask
-      the version in the name, which the SDC sets to ``1`` because NSIDC-0609's version is in its catalog only,
-      never in a downloaded file.
-    - ``revision`` is the UTC time the SDC built the archive, ``R`` followed by ``YYYYMMDDTHHMMSSffffff``. A map
-      year the provider produces again is archived as a newer revision of the same version.
-    - ``utc_start`` / ``utc_end``: for IGBP, the map year, from 1 January at 00:00 UTC to the next 1 January, end
-      exclusive. The map is yearly and describes the land cover of that year, so it is used for that year's
-      observations whenever it was produced. ``None`` for the mask, which is used at every time.
+    Returns
+    -------
+    : AncillaryZippedMemberFilename | None
+        The parsed name, or ``None`` if the name is not in the form of the product's files (a browse image, a README
+        the provider ships alongside them, or another product's file).
 
-    An IGBP archive is stored under ``<ProductID>/<collection>/<map YYYY>`` and a mask archive under
-    ``<ProductID>/<version>``. The files inside an archive keep their providers' names;
-    :meth:`member_filename` parses one with the product's
-    :class:`~libera_utils.io.filenaming.AncillaryArchiveMemberFilename` class.
+    Raises
+    ------
+    ValueError
+        If the name is in the form of the product's files but a field does not parse, such as a day of year that
+        does not exist.
+    """
+    member_class = ANCILLARY_ZIPPED_MEMBER_CLASSES[product]
+    member_name = PurePosixPath(name).name
+    if member_class._regex.match(member_name) is None:
+        return None
+    return member_class(member_name)
+
+
+class ModisIgbpZippedFilename(AncillaryDataProductFilename):
+    """Filename class for the zip of one year's IGBP land cover map, the MCD12Q1 tiles from NASA LP DAAC.
+
+    The SDC zips the tiles of one map into one file and names it
+    ``MODIS-IGBP_<collection>_<data YYYY>_<revision>.zip``, e.g. ``MODIS-IGBP_061_2025_R20261020T120000000000.zip``.
+
+    - ``version`` is the three-digit MCD12Q1 collection, e.g. ``061``, the version of the tiles the zip holds.
+    - ``data_year`` is the year the map describes, the year of its tiles' ``A`` date.
+    - ``applicable_year`` is the year the map is used for, the year after ``data_year``: observations in a year use
+      the map of the year before.
+    - ``partition_key`` is the applicable year, ``YYYY`` (``PartitionScheme.YEARLY``).
+    - ``utc_start`` / ``utc_end`` span the applicable year, from 1 January at 00:00 UTC to the next 1 January, end
+      exclusive, so the zip of data year 2025 covers 2026-01-01 to 2027-01-01.
+    - ``revision`` is the UTC time the SDC built the zip, ``R`` followed by ``YYYYMMDDTHHMMSSffffff``. A map the
+      provider produces again is zipped as a newer revision of the same partition.
+
+    The zip is archived under ``<ProductID>/<collection>``, e.g. ``MODIS-IGBP/061``. The tiles inside keep their
+    provider's names; :meth:`member_filename` parses one with
+    :class:`~libera_utils.io.filenaming.ModisIgbpFilename`.
     """
 
-    _regex = ANCILLARY_VERSION_ARCHIVE_REGEX
+    _regex = MODIS_IGBP_ZIPPED_REGEX
 
     @property
     def archive_prefix(self) -> str:
-        """Archive prefix ``<ProductID>/<collection>/<map YYYY>`` when the name carries a collection (IGBP),
-        ``<ProductID>/<version>`` otherwise (the mask)"""
-        parts = self.filename_parts
-        if parts.collection is not None:
-            return f"{self.data_product_id}/{parts.collection}/{parts.version}"
-        return f"{self.data_product_id}/{parts.version}"
+        """Archive prefix ``<ProductID>/<collection>``"""
+        return f"{self.data_product_id}/{self.version}"
 
-    def member_filename(self, name: str) -> AncillaryArchiveMemberFilename | None:
-        """Parse the name of a file in the archive as one of the product's files.
+    def member_filename(self, name: str) -> AncillaryZippedMemberFilename | None:
+        """Parse the name of a file in the zip as an MCD12Q1 tile.
 
         Parameters
         ----------
         name : str
-            The file's name inside the archive. Only its last path component is parsed, so a file in a directory
-            of the archive is matched by its own name.
+            The file's name inside the zip. Only its last path component is parsed.
 
         Returns
         -------
-        : AncillaryArchiveMemberFilename | None
-            The parsed name, or ``None`` if the name is not in the form of the product's files (a browse image, a
-            README the provider ships alongside them, or another product's file).
+        : AncillaryZippedMemberFilename | None
+            The parsed name, or ``None`` if the name is not an MCD12Q1 tile's.
 
         Raises
         ------
         ValueError
-            If the name is in the form of the product's files but a field does not parse, such as a day of year
-            that does not exist.
+            If the name is in the tile form but a field does not parse, such as a day of year that does not exist.
         """
-        member_class = ANCILLARY_ARCHIVE_MEMBER_CLASSES[self.data_product_id]
-        member_name = PurePosixPath(name).name
-        if member_class._regex.match(member_name) is None:
-            return None
-        return member_class(member_name)
+        return _zipped_member_filename(self.data_product_id, name)
 
     @staticmethod
     def _parse_match(d: dict[str, Any]) -> SimpleNamespace:
@@ -2392,52 +2407,108 @@ class AncillaryVersionArchiveFilename(AncillaryDataProductFilename):
         Raises
         ------
         ValueError
-            If an IGBP archive's collection is not three digits or its map year is not four, a mask archive's
-            publication date is not a real date in ``YYYYMMDD``, or the revision is not a real UTC time.
+            If the collection is not three digits, the data year is not four, or the revision is not a real UTC
+            time.
         """
-        data_product_id = DataProductIdentifier(d["product_name"])
-        form = _version_archive_form(data_product_id)
-        if data_product_id is DataProductIdentifier.anc_modis_igbp:
-            if re.fullmatch(r"[0-9]{3}", d["named_version"]) is None:
-                raise _RejectedNameError(
-                    f"an IGBP archive names its three-digit MCD12Q1 collection (e.g. 061), not {d['named_version']}. "
-                    f"Name it {form}"
-                )
-            if len(d["named_date"]) != 4:
-                raise _RejectedNameError(
-                    f"an IGBP archive names the four-digit year its map describes (e.g. 2024), not {d['named_date']}. "
-                    f"Name it {form}"
-                )
-            map_year = int(d["named_date"])
-            return SimpleNamespace(
-                data_product_id=data_product_id,
-                collection=d["named_version"],
-                map_year=map_year,
-                publication_date=None,
-                version=d["named_date"],
-                revision=_parse_revision(d["revision"]),
-                utc_start=datetime(map_year, 1, 1, tzinfo=UTC),
-                utc_end=datetime(map_year + 1, 1, 1, tzinfo=UTC),
-            )
-        if len(d["named_date"]) != 8:
+        form = _zipped_form(DataProductIdentifier.anc_modis_igbp)
+        if re.fullmatch(r"[0-9]{3}", d["collection"]) is None:
             raise _RejectedNameError(
-                f"a {data_product_id} archive names its publication date as YYYYMMDD (e.g. 20000101), not "
-                f"{d['named_date']}. Name it {form}"
+                f"an IGBP zip names its three-digit MCD12Q1 collection (e.g. 061), not {d['collection']}. "
+                f"Name it {form}"
             )
+        if len(d["data_year"]) != 4:
+            raise _RejectedNameError(
+                f"an IGBP zip names the four-digit year its map describes (e.g. 2025), not {d['data_year']}. "
+                f"Name it {form}"
+            )
+        data_year = int(d["data_year"])
+        applicable_year = data_year + 1
         return SimpleNamespace(
-            data_product_id=data_product_id,
-            collection=None,
-            map_year=None,
-            publication_date=datetime.strptime(d["named_date"], "%Y%m%d").date(),
-            version=d["named_version"],
+            data_product_id=DataProductIdentifier.anc_modis_igbp,
+            version=d["collection"],
+            data_year=data_year,
+            applicable_year=applicable_year,
+            revision=_parse_revision(d["revision"]),
+            utc_start=datetime(applicable_year, 1, 1, tzinfo=UTC),
+            utc_end=datetime(applicable_year + 1, 1, 1, tzinfo=UTC),
+        )
+
+
+class AncillaryVersionPartitionedFilename(AncillaryDataProductFilename):
+    """Abstract base for the filenames of ancillary products partitioned by version (``PartitionScheme.VERSION``).
+
+    A file of such a product is used at every time until its next version, so ``utc_start`` / ``utc_end`` are
+    ``None``. Its partition key is its version, and it is archived under ``<ProductID>/<version>``.
+    """
+
+    @property
+    def archive_prefix(self) -> str:
+        """Archive prefix ``<ProductID>/<version>``"""
+        return f"{self.data_product_id}/{self.version}"
+
+
+class NsidcLandOceanMaskZippedFilename(AncillaryVersionPartitionedFilename):
+    """Filename class for the zip of one version of the NSIDC EASE-Grid 2.0 Land-Ocean-Coastline-Ice Masks
+    (NSIDC-0609).
+
+    The SDC zips the grids of one dataset version into one file and names it
+    ``NSIDC-LAND-OCEAN-MASK_<version>_<revision>.zip``, e.g. ``NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip``.
+
+    - ``version`` is the version in the name. NSIDC gives NSIDC-0609's version, ``1``, in its catalog only, never
+      in a downloaded file, so the SDC sets it when it names the zip.
+    - ``revision`` is the UTC time the SDC built the zip, ``R`` followed by ``YYYYMMDDTHHMMSSffffff``.
+
+    The grids inside keep their provider's names; :meth:`member_filename` parses one with
+    :class:`~libera_utils.io.filenaming.NsidcLandOceanMaskFilename`.
+    """
+
+    _regex = NSIDC_LAND_OCEAN_MASK_ZIPPED_REGEX
+
+    def member_filename(self, name: str) -> AncillaryZippedMemberFilename | None:
+        """Parse the name of a file in the zip as an NSIDC-0609 grid.
+
+        Parameters
+        ----------
+        name : str
+            The file's name inside the zip. Only its last path component is parsed.
+
+        Returns
+        -------
+        : AncillaryZippedMemberFilename | None
+            The parsed name, or ``None`` if the name is not a global grid's (a browse image, or a temperate grid).
+        """
+        return _zipped_member_filename(self.data_product_id, name)
+
+    @staticmethod
+    def _parse_match(d: dict[str, Any]) -> SimpleNamespace:
+        """Parse regex matched filename parts into objects
+
+        Parameters
+        ----------
+        d : dict
+            Named groups from matching the filename regex
+
+        Returns
+        -------
+        : types.SimpleNamespace
+            namespace object containing filename parts as parsed objects
+
+        Raises
+        ------
+        ValueError
+            If the revision is not a real UTC time.
+        """
+        return SimpleNamespace(
+            data_product_id=DataProductIdentifier.anc_nsidc_land_ocean_mask,
+            version=d["version"],
             revision=_parse_revision(d["revision"]),
             utc_start=None,
             utc_end=None,
         )
 
 
-# The filename class of the files each version-partitioned ancillary product's archive holds, keyed by product.
-ANCILLARY_ARCHIVE_MEMBER_CLASSES: dict[DataProductIdentifier, type[AncillaryArchiveMemberFilename]] = {
+# The filename class of the files inside each zipped ancillary product, keyed by product.
+ANCILLARY_ZIPPED_MEMBER_CLASSES: dict[DataProductIdentifier, type[AncillaryZippedMemberFilename]] = {
     DataProductIdentifier.anc_modis_igbp: ModisIgbpFilename,
     DataProductIdentifier.anc_nsidc_land_ocean_mask: NsidcLandOceanMaskFilename,
 }

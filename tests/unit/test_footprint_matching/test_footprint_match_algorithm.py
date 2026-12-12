@@ -294,7 +294,7 @@ def _write_zip(path: Path, entries: dict[str, bytes]) -> Path:
 
 
 class TestUnpackVersionArchives:
-    """A version archive is replaced by the product's files it holds, unpacked once to local disk."""
+    """A zipped product is replaced by the product's files it holds, unpacked once to local disk."""
 
     @pytest.fixture
     def igbp_tile(self, fmatch_real_ancillary_granules) -> tuple[str, bytes]:
@@ -439,8 +439,8 @@ class TestManifestFilesByProductId:
         with pytest.raises(FmatchInputError, match=f"lists {re.escape(name)}, whose name does not parse"):
             manifest_files_by_product_id(self._manifest(f"s3://bucket/{name}"))
 
-    def test_loose_igbp_tile_raises_naming_its_archive(self):
-        with pytest.raises(FmatchInputError, match="ingested only inside its version archive"):
+    def test_loose_igbp_tile_raises_naming_its_zip(self):
+        with pytest.raises(FmatchInputError, match="ingested only inside a zip named"):
             manifest_files_by_product_id(self._manifest(f"s3://bucket/{FMATCH_STAGED_IGBP_TILE_NAME}"))
 
     def test_file_that_is_not_a_data_product_raises(self):
@@ -523,7 +523,7 @@ class TestRunAlgorithm:
         with xr.open_dataset(product_path) as written:
             granules = written.attrs["InputGranules"].split(",")
         assert granules[: len(manifest_files)] == [path.name for path in manifest_files]
-        # The ancillary granules follow under their manifest names, IGBP's version archive rather than its tile.
+        # The ancillary granules follow under their manifest names, IGBP's zip rather than its tile.
         assert granules[len(manifest_files) :] == [
             FMATCH_STAGED_GRANULE_NAMES[ReaderRegistry.get(reader_key).PRODUCT_ID]
             for reader_key in sorted(ReaderRegistry.get_readers_for_mode(config.mode))

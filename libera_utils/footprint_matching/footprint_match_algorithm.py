@@ -21,7 +21,7 @@ import zipfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import xarray as xr
@@ -47,11 +47,12 @@ from libera_utils.footprint_matching.product import (
 from libera_utils.footprint_matching.readers.registry import ReaderRegistry
 from libera_utils.footprint_matching.types import OperationalMode
 from libera_utils.io.filenaming import (
-    ANCILLARY_ARCHIVE_MEMBER_CLASSES,
+    ANCILLARY_ZIPPED_MEMBER_CLASSES,
     AbstractDataProductFilename,
     AbstractValidFilename,
-    AncillaryVersionArchiveFilename,
     LiberaDataProductFilename,
+    ModisIgbpZippedFilename,
+    NsidcLandOceanMaskZippedFilename,
 )
 from libera_utils.io.manifest import Manifest, resolve_processing_step_id
 from libera_utils.io.smart_open import is_s3, smart_copy_file, smart_open
@@ -444,7 +445,7 @@ def run_algorithm(
     FmatchInputError
         If a file in the manifest has a name that does not parse as a data product filename; if the manifest lists
         no file of the runner's input product; if a FMATCH-CAM manifest lists no CF-CAM input; if it lists no granule
-        of the product of a reader the mode uses; if a version archive is not its reader's only granule or does not
+        of the product of a reader the mode uses; if a zip is not its reader's only granule or does not
         hold one release of its product's files; if an ancillary granule is dated outside its reader's window; if a
         CF-CAM or CF-CAM-CAMTIME input lacks a variable FMATCH reads from it; or if a CF-CAM or CF-CAM-CAMTIME input's
         ``cam_cloud_fraction`` does not state ``units`` ``"1"``.
@@ -646,45 +647,45 @@ def ancillary_inputs_by_reader(
 def _materialize_ancillary_inputs(
     ancillary_inputs: dict[str, list[Path | S3Path]], local_dir: Path
 ) -> dict[str, list[Path]]:
-    """Copy every S3 ancillary granule to local disk, and unpack every version archive, where the readers can open
+    """Copy every S3 ancillary granule to local disk, and unpack every zipped product, where the readers can open
     them.
 
     Local granules are passed through unchanged; each S3 granule is copied to ``local_dir/<reader key>/<name>``. A
-    version archive (:class:`~libera_utils.io.filenaming.AncillaryVersionArchiveFilename`, the zip holding every
-    file of one version of IGBP) is replaced by the product's files it holds, unpacked to ``local_dir/<reader key>/``
-    (see :func:`_unpack_version_archive`); the local copy of an S3 archive is deleted once unpacked. An archive must
-    be its reader's only granule, which is checked for every reader before any granule is copied.
+    zipped product (:class:`~libera_utils.io.filenaming.ModisIgbpZippedFilename`, the zip of one IGBP map's tiles,
+    or :class:`~libera_utils.io.filenaming.NsidcLandOceanMaskZippedFilename`) is replaced by the product's files it
+    holds, unpacked to ``local_dir/<reader key>/`` (see :func:`_unpack_zip`); the local copy of an S3 zip is deleted
+    once unpacked. A zip must be its reader's only granule, which is checked for every reader before any granule is
+    copied.
 
     Parameters
     ----------
     ancillary_inputs : dict[str, list[pathlib.Path | cloudpathlib.S3Path]]
         Reader key to its granules, from :func:`ancillary_inputs_by_reader`.
     local_dir : pathlib.Path
-        Directory the S3 granules are copied and the archives unpacked under. It must outlive every use of the
+        Directory the S3 granules are copied and the zips unpacked under. It must outlive every use of the
         returned paths.
 
     Returns
     -------
     dict[str, list[pathlib.Path]]
-        The same mapping with every granule a local path, and each archive replaced by the files it holds.
+        The same mapping with every granule a local path, and each zip replaced by the files it holds.
 
     Raises
     ------
     FmatchInputError
-        If a reader is given a version archive alongside any other granule, or an archive cannot be unpacked to one
-        version's files (see :func:`_unpack_version_archive`).
+        If a reader is given a zip alongside any other granule, or a zip cannot be unpacked to one release's files
+        (see :func:`_unpack_zip`).
     """
-    archive_readers: set[str] = set()
+    zip_readers: set[str] = set()
     for reader_key, granules in ancillary_inputs.items():
-        archives = [archive.path.name for archive in map(_version_archive, granules) if archive is not None]
-        if archives and len(granules) > 1:
+        zips = [zipped.path.name for zipped in map(_zipped_product, granules) if zipped is not None]
+        if zips and len(granules) > 1:
             raise FmatchInputError(
-                f"Ancillary source {reader_key!r} is given version archive(s) {archives} among {len(granules)} "
-                "granules, but an archive holds every file of one version and must be the reader's only granule. List "
-                "one archive for it."
+                f"Ancillary source {reader_key!r} is given zip(s) {zips} among {len(granules)} granules, but a zip "
+                "holds every file the reader needs and must be the reader's only granule. List one zip for it."
             )
-        if archives:
-            archive_readers.add(reader_key)
+        if zips:
+            zip_readers.add(reader_key)
 
     local_inputs: dict[str, list[Path]] = {}
     for reader_key, granules in ancillary_inputs.items():
@@ -698,17 +699,15 @@ def _materialize_ancillary_inputs(
             else:
                 local_granule = Path(str(granule))
             local_granules.append(local_granule)
-        if reader_key in archive_readers:
-            local_inputs[reader_key] = _unpack_version_archive(
-                local_granules[0], reader_dir, delete_after=is_s3(granules[0])
-            )
+        if reader_key in zip_readers:
+            local_inputs[reader_key] = _unpack_zip(local_granules[0], reader_dir, delete_after=is_s3(granules[0]))
         else:
             local_inputs[reader_key] = local_granules
     return local_inputs
 
 
-def _version_archive(granule: Path | S3Path) -> AncillaryVersionArchiveFilename | None:
-    """Return the granule's name parsed as a version archive, or ``None`` if it is not one.
+def _zipped_product(granule: Path | S3Path) -> ModisIgbpZippedFilename | NsidcLandOceanMaskZippedFilename | None:
+    """Return the granule's name parsed as a zipped product, or ``None`` if it is not one.
 
     Parameters
     ----------
@@ -717,32 +716,34 @@ def _version_archive(granule: Path | S3Path) -> AncillaryVersionArchiveFilename 
 
     Returns
     -------
-    libera_utils.io.filenaming.AncillaryVersionArchiveFilename | None
-        The parsed archive name, or ``None`` for any other granule.
+    libera_utils.io.filenaming.ModisIgbpZippedFilename | libera_utils.io.filenaming.NsidcLandOceanMaskZippedFilename | None
+        The parsed zip name, or ``None`` for any other granule.
     """
-    try:
-        return AncillaryVersionArchiveFilename(granule)
-    except ValueError:
-        return None
+    for zipped_class in (ModisIgbpZippedFilename, NsidcLandOceanMaskZippedFilename):
+        try:
+            return zipped_class(granule)
+        except ValueError:
+            continue
+    return None
 
 
-def _unpack_version_archive(local_archive: Path, out_dir: Path, *, delete_after: bool) -> list[Path]:
-    """Unpack the product's files from a local version archive into one directory.
+def _unpack_zip(local_zip: Path, out_dir: Path, *, delete_after: bool) -> list[Path]:
+    """Unpack the product's files from a local zipped product into one directory.
 
-    A file in the archive is unpacked when its name, wherever it sits in the zip, is one of the product's
-    (:meth:`~libera_utils.io.filenaming.AncillaryVersionArchiveFilename.member_filename`), and is written under
+    A file in the zip is unpacked when its name, wherever it sits in the zip, is one of the product's
+    (the zip filename class's ``member_filename``), and is written under
     that name alone, never its path in the zip. Any other file, such as a README or a browse image, is skipped.
 
     Parameters
     ----------
-    local_archive : pathlib.Path
-        The archive on local disk, named as
-        :class:`~libera_utils.io.filenaming.AncillaryVersionArchiveFilename` accepts.
+    local_zip : pathlib.Path
+        The zip on local disk, named as :class:`~libera_utils.io.filenaming.ModisIgbpZippedFilename` or
+        :class:`~libera_utils.io.filenaming.NsidcLandOceanMaskZippedFilename` accepts.
     out_dir : pathlib.Path
         Directory the files are unpacked into. It is created if missing.
     delete_after : bool
-        Whether to delete ``local_archive`` once it is unpacked, or fails to unpack: true for the run's own copy of an
-        S3 archive, so the run holds one local copy of the files, and false for an archive the run was given locally.
+        Whether to delete ``local_zip`` once it is unpacked, or fails to unpack: true for the run's own copy of an
+        S3 zip, so the run holds one local copy of the files, and false for a zip the run was given locally.
 
     Returns
     -------
@@ -752,39 +753,39 @@ def _unpack_version_archive(local_archive: Path, out_dir: Path, *, delete_after:
     Raises
     ------
     FmatchInputError
-        If the archive is not a zip, holds none of the product's files, holds a file in the product's form whose
+        If the file is not a readable zip, holds none of the product's files, holds a file in the product's form whose
         fields do not parse, holds two of the product's files with one name, or holds files of more than one release
         (collection and map date).
     """
-    archive = AncillaryVersionArchiveFilename(local_archive)
+    zipped = cast(ModisIgbpZippedFilename | NsidcLandOceanMaskZippedFilename, _zipped_product(local_zip))
     out_dir.mkdir(parents=True, exist_ok=True)
     try:
-        with zipfile.ZipFile(local_archive) as zip_file:
+        with zipfile.ZipFile(local_zip) as zip_file:
             members = {}
             for info in zip_file.infolist():
                 if info.is_dir():
                     continue
                 try:
-                    member = archive.member_filename(info.filename)
+                    member = zipped.member_filename(info.filename)
                 except ValueError as err:
                     raise FmatchInputError(
-                        f"Version archive {archive.path.name} holds {info.filename}, named as a "
-                        f"{archive.data_product_id} file but with a field that does not parse ({err}). Rebuild the "
-                        "archive from the provider's files as named upstream."
+                        f"Zip {zipped.path.name} holds {info.filename}, named as a "
+                        f"{zipped.data_product_id} file but with a field that does not parse ({err}). Rebuild the "
+                        "zip from the provider's files as named upstream."
                     ) from err
                 if member is None:
                     continue
                 name = member.path.name
                 if name in members:
                     raise FmatchInputError(
-                        f"Version archive {archive.path.name} holds {name} twice. Rebuild it with one copy of each "
-                        f"{archive.data_product_id} file."
+                        f"Zip {zipped.path.name} holds {name} twice. Rebuild it with one copy of each "
+                        f"{zipped.data_product_id} file."
                     )
                 members[name] = (info, member)
             if not members:
                 raise FmatchInputError(
-                    f"Version archive {archive.path.name} holds no {archive.data_product_id} file named as "
-                    f"{ANCILLARY_ARCHIVE_MEMBER_CLASSES[archive.data_product_id].__name__} accepts. Rebuild it from "
+                    f"Zip {zipped.path.name} holds no {zipped.data_product_id} file named as "
+                    f"{ANCILLARY_ZIPPED_MEMBER_CLASSES[zipped.data_product_id].__name__} accepts. Rebuild it from "
                     "the provider's files."
                 )
             releases = {
@@ -793,7 +794,7 @@ def _unpack_version_archive(local_archive: Path, out_dir: Path, *, delete_after:
             }
             if len(releases) > 1:
                 raise FmatchInputError(
-                    f"Version archive {archive.path.name} holds {archive.data_product_id} files of more than one "
+                    f"Zip {zipped.path.name} holds {zipped.data_product_id} files of more than one "
                     f"release (collection and map date): {sorted(releases, key=str)}. Rebuild it from one release."
                 )
             unpacked = []
@@ -805,16 +806,15 @@ def _unpack_version_archive(local_archive: Path, out_dir: Path, *, delete_after:
             skipped = len(zip_file.infolist()) - len(unpacked)
     except zipfile.BadZipFile as err:
         raise FmatchInputError(
-            f"Version archive {archive.path.name} is not a readable zip file ({err}). Replace it with the archive "
-            "as ingested."
+            f"Zip {zipped.path.name} is not a readable zip file ({err}). Replace it with the zip as ingested."
         ) from err
     finally:
         if delete_after:
-            local_archive.unlink(missing_ok=True)
+            local_zip.unlink(missing_ok=True)
     logger.info(
         {
-            "msg": "Unpacked version archive",
-            "archive": archive.path.name,
+            "msg": "Unpacked zip",
+            "zip": zipped.path.name,
             "files": len(unpacked),
             "skipped": skipped,
         }
@@ -959,14 +959,14 @@ def create_and_write_data_product(
     config : FmatchRunnerConfig
         Runner parameters supplying the mode and input products.
     ancillary_inputs : dict[str, list[pathlib.Path]]
-        Reader key to its local granules, with any S3 granule copied to local disk and any version archive unpacked:
+        Reader key to its local granules, with any S3 granule copied to local disk and any zip unpacked:
         at least one granule for every reader active for the mode.
     cloud_fraction : RadiometerCloudFraction, optional
         The CF-CAM cloud fraction from :func:`load_cf_cam_cloud_fraction`. Required when
         ``config.cloud_fraction_product_id`` is set (FMATCH-CAM), and must be ``None`` otherwise; the
         camera-timescale modes read their cloud fraction from ``input_file_path`` instead.
     ancillary_granule_names : list[str]
-        Names of the ancillary granules as the input manifest lists them, a version archive under its own name rather
+        Names of the ancillary granules as the input manifest lists them, a zip under its own name rather
         than the files unpacked from it. A radiometer-timescale product records them in its provenance after the input
         file names; a camera-timescale product, which does not read them, does not.
 
@@ -1076,7 +1076,7 @@ def manifest_files_by_product_id(manifest: Manifest) -> dict[DataProductIdentifi
     ------
     FmatchInputError
         If a file's name does not parse as a data product filename, Libera or ancillary, such as a loose MCD12Q1
-        tile rather than its version archive.
+        tile rather than its zip.
     """
     files_by_product: dict[DataProductIdentifier, list[str]] = {}
     for filename in manifest.files:

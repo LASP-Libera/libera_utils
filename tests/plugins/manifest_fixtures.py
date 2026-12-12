@@ -37,7 +37,7 @@ def libera_product_filename(product_id: DataProductIdentifier) -> str:
 # The name a granule of each FMATCH reader's product is staged under for a run: a name in the product's ingested form,
 # which the runner selects the granule by. The test data's upstream names carry a "_subset" suffix and its ERA5 files are
 # not in the SDC's ERA5 form, so neither parses. CLDPIX is named for L1B_DAY, onto which it is dated, and IGBP is staged
-# as its version archive, holding the tile under FMATCH_STAGED_IGBP_TILE_NAME.
+# as its zip, holding the tile under FMATCH_STAGED_IGBP_TILE_NAME.
 FMATCH_STAGED_GRANULE_NAMES: dict[DataProductIdentifier, str] = {
     DataProductIdentifier.anc_ceres_noaa20_cldpix: "CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2026061115.nc",
     DataProductIdentifier.anc_era5_pressure_level: (
@@ -60,7 +60,7 @@ def stage_fmatch_ancillary_granules(tmp_path_factory, fmatch_real_ancillary_gran
 
     The returned function takes the directory to stage in (local or S3), the mode, and a keyword-only ``empty``. For
     the product of each active reader it writes one granule, the reader's real sample or an empty file when ``empty``
-    is true, under the product's name in ``FMATCH_STAGED_GRANULE_NAMES``; IGBP's is a version archive holding the
+    is true, under the product's name in ``FMATCH_STAGED_GRANULE_NAMES``; IGBP's is a zip holding the
     tile, and the real CLDPIX sample is dated onto ``L1B_DAY`` with ``cldpix_on_day_file_factory``. Every real granule then
     covers the synthetic L1B input's day, so a run on it passes the granule date check. It returns the staged path by
     product.

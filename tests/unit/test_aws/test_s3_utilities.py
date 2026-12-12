@@ -89,7 +89,7 @@ class TestManualIngestPut:
             # Version-partitioned data product
             (["LIBERA_AUX_ADM-CAM_V3-14-159_R20270102T112233000000.nc"], 1),
             # External ancillary products, under their upstream names (ERA5 under the SDC's scheme), and the
-            # version archives of IGBP and the land/ocean mask
+            # zips of IGBP and the land/ocean mask
             (
                 [
                     "CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2020041015.nc",
@@ -100,7 +100,7 @@ class TestManualIngestPut:
                     "IVCDB_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5",
                     "ICDBG_j01_d20241002_t1244587_e1246229_b67009_c20241004192414197049_oebc_ops.h5",
                     "NISE_AMSR2_20260610.HDFEOS",
-                    "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip",
+                    "NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip",
                     "MODIS-IGBP_061_2024_R20261020T120000000000.zip",
                     "ECMWF_ERA5-SINGLE-LEVEL_ERA5T_20250101T000000_20250102T000000_R20251028T120000000000.nc",
                     "ECMWF_ERA5-PRESSURE-LEVEL_ERA5_20250101T000000_20250102T000000_R20251028T120000000000.nc",
@@ -273,16 +273,16 @@ class TestManualIngestPut:
         assert not S3Path(f"s3://{make_ingest_dropbox_bucket}/{good_name}").exists()
         assert "entries" not in captured
 
-    def test_loose_archive_member_rejected_naming_its_archive(
+    def test_loose_zipped_member_rejected_naming_its_zip(
         self, tmp_path, make_ingest_dropbox_bucket, make_sdc_event_bus, make_event_capturing_session
     ):
-        """A single IGBP tile cannot be ingested by hand; the error says to ingest its version archive.
+        """A single IGBP tile cannot be ingested by hand; the error says to ingest it in a zip.
 
-        IGBP is stored as one zip per map year. A tile uploaded on its own would be a fragment of a map that nothing
-        can use, so the command refuses it before anything is uploaded and tells the person the archive name form.
+        IGBP is stored as one zip per map. A tile uploaded on its own would be a fragment of a map that nothing can
+        use, so the command refuses it before anything is uploaded and tells the person the zip's name form.
 
         An empty file named as a real tile is given to ``manual_ingest_data_products`` against mocked AWS. It must
-        raise ``ValueError`` naming the archive form, the dropbox must not hold the tile, and no event may have been
+        raise ``ValueError`` naming the zip's form, the dropbox must not hold the tile, and no event may have been
         sent.
         """
         tile_name = "MCD12Q1.A2024001.h21v07.061.2025205222320.hdf"
@@ -291,8 +291,8 @@ class TestManualIngestPut:
         session, captured = make_event_capturing_session()
         with pytest.raises(
             ValueError,
-            match="cannot be manually ingested: .* ingested only inside its version archive "
-            r"MODIS-IGBP_<collection>_<map YYYY>_<revision>\.zip",
+            match="cannot be manually ingested: .* ingested only inside a zip named "
+            r"MODIS-IGBP_<collection>_<data YYYY>_<revision>\.zip",
         ):
             s3_utilities.manual_ingest_data_products([tmp_path / tile_name], boto_session=session)
 
@@ -366,7 +366,7 @@ class TestManualIngestPut:
             filenaming.LiberaVersionPartitionedDataProductFilename(
                 "some/dir/LIBERA_AUX_ADM-CAM_V3-14-159_R20270102T112233000000.nc"
             ),
-            filenaming.AncillaryVersionArchiveFilename("NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip"),
+            filenaming.NsidcLandOceanMaskZippedFilename("NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip"),
         ]
         mock_manual_ingest.return_value = filenames
         args = argparse.Namespace(
@@ -427,10 +427,8 @@ class TestVerifyIngestion:
             ),
             pytest.param(filenaming.NsidcNiseFilename("NISE_AMSR2_20260610.HDFEOS"), id="nise"),
             pytest.param(
-                filenaming.AncillaryVersionArchiveFilename(
-                    "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip"
-                ),
-                id="version-archive",
+                filenaming.NsidcLandOceanMaskZippedFilename("NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip"),
+                id="zipped-mask",
             ),
             pytest.param(filenaming.L0Filename("P1590011SOMESCIENCEAAA99030231459001.PDS"), id="l0-pds"),
             pytest.param(filenaming.L0Filename("P1590011SOMESCIENCEAAA99030231459000.PDS"), id="l0-cr"),

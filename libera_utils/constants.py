@@ -93,6 +93,9 @@ class PartitionScheme(StrEnum):
       partition key is the event's UTC start to the second. Named by LiberaDataProductFilename and archived under the
       UTC day of its ``utc_start``. An ObsID that recurs within a day has one file, and one partition key, per
       occurrence.
+    - YEARLY: each file applies to one UTC calendar year, and its partition key is that year, ``YYYY``. A yearly
+      file can apply to a different year from the one its data describe: an IGBP land cover map with data for one
+      year applies to the next (ModisIgbpZippedFilename).
     - VERSION: each file is valid over more than one day (indefinitely until the next version update). Its filename
       carries no time range, it is archived once under its product ID and version, and its key is its version in
       PEP 440 form. A Libera product is named by LiberaVersionPartitionedDataProductFilename.
@@ -112,6 +115,7 @@ class PartitionScheme(StrEnum):
     HOURLY = "HOURLY"
     DAILY = "DAILY"
     EVENT = "EVENT"
+    YEARLY = "YEARLY"
     VERSION = "VERSION"
 
     @property
@@ -119,9 +123,10 @@ class PartitionScheme(StrEnum):
         """The ``strftime`` format of a partition key in this scheme, which is the Dagster partition key.
 
         DAILY and HOURLY are the defaults of Dagster's ``DailyPartitionsDefinition`` (``%Y-%m-%d``) and
-        ``HourlyPartitionsDefinition`` (``%Y-%m-%d-%H:%M``). Dagster has no two-hour definition, so a libera_cdk
-        ``TimeWindowPartitionsDefinition`` for TWO_HOUR passes this format. EVENT is the ``utc_start`` format of a
-        Libera data product filename, ``libera_utils.time.PRINTABLE_TS_FORMAT``. All key times are UTC.
+        ``HourlyPartitionsDefinition`` (``%Y-%m-%d-%H:%M``). Dagster has no two-hour or yearly definition, so a
+        libera_cdk ``TimeWindowPartitionsDefinition`` for TWO_HOUR or YEARLY passes this format. EVENT is the
+        ``utc_start`` format of a Libera data product filename, ``libera_utils.time.PRINTABLE_TS_FORMAT``. All key
+        times are UTC.
 
         Returns
         -------
@@ -136,6 +141,7 @@ _PARTITION_KEY_FORMATS: dict[PartitionScheme, str | None] = {
     PartitionScheme.HOURLY: "%Y-%m-%d-%H:%M",
     PartitionScheme.DAILY: "%Y-%m-%d",
     PartitionScheme.EVENT: "%Y%m%dT%H%M%S",
+    PartitionScheme.YEARLY: "%Y",
     PartitionScheme.VERSION: None,
 }
 
@@ -539,7 +545,7 @@ class DataProductIdentifier(StrEnum):
     # NSIDC, Near-real-time Ice and Snow Extent from AMSR2 (NISE_A2)
     anc_nsidc_ice_snow = ("NSIDC-ICE-SNOW", DataLevel.ANC)
     # LP DAAC, MODIS land cover type with the IGBP classification (MCD12Q1)
-    anc_modis_igbp = ("MODIS-IGBP", DataLevel.ANC, PartitionScheme.VERSION)
+    anc_modis_igbp = ("MODIS-IGBP", DataLevel.ANC, PartitionScheme.YEARLY)
     # ECMWF Copernicus Climate Data Store, ERA5 hourly data on pressure levels, ERA5T preliminary data included
     # (reanalysis-era5-pressure-levels)
     anc_era5_pressure_level = ("ERA5-PRESSURE-LEVEL", DataLevel.ANC)
@@ -552,10 +558,9 @@ class DataProductIdentifier(StrEnum):
     anc_viirs_noaa20_brdf = ("VIIRS-NOAA20-BRDF", DataLevel.ANC)
     # LAADS DAAC, NOAA-20 VIIRS L3 daily cloud properties (CLDPROP_D3_VIIRS_NOAA20)
     anc_viirs_noaa20_cloud_properties = ("VIIRS-NOAA20-CLOUD-PROPERTIES", DataLevel.ANC)
-    # NOAA CLASS, unaggregated NOAA-20 VIIRS M-band SDR radiances (IVCDB, VIIRS-DualGain-Cal-IP)
+    # NOAA CLASS, unaggregated NOAA-20 VIIRS M-band SDR radiances (IVCDB, VIIRS-DualGain-Cal-IP) with their
+    # unaggregated geolocation (ICDBG, VIIRS-MOD-UNAGG-GEO)
     anc_viirs_noaa20_m4_sdr = ("VIIRS-NOAA20-M4-SDR", DataLevel.ANC)
-    # NOAA CLASS, unaggregated NOAA-20 VIIRS M-band geolocation (ICDBG, VIIRS-MOD-UNAGG-GEO)
-    anc_viirs_noaa20_mod_geo = ("VIIRS-NOAA20-MOD-GEO", DataLevel.ANC)
 
     @property
     def product_name(self) -> str:
