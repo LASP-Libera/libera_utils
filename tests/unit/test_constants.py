@@ -105,6 +105,7 @@ class TestPartitionScheme:
             (PartitionScheme.HOURLY, "%Y-%m-%d-%H:%M"),
             (PartitionScheme.DAILY, "%Y-%m-%d"),
             (PartitionScheme.EVENT, "%Y%m%dT%H%M%S"),
+            (PartitionScheme.YEARLY, "%Y"),
             (PartitionScheme.VERSION, None),
         ],
     )
@@ -154,9 +155,14 @@ class TestDataProductIdentifier:
     """Tests for DataProductIdentifier enum"""
 
     def test_enum_member_names(self):
-        """Test that enum member names remain consistent.
+        """Test that the data product identifiers keep their member names and their order.
 
-        This ensures API compatibility - the names are part of the contract.
+        Other packages refer to a product by its member name, such as
+        ``DataProductIdentifier.anc_modis_igbp``, so renaming or dropping one breaks their code without
+        any error here. The list below is that contract written out.
+
+        Every member's name is listed in order and compared with the enum's own members, so adding, removing or
+        renaming a product fails until the list is changed on purpose.
         """
         expected_names = [
             # L0 PDS Products
@@ -328,7 +334,6 @@ class TestDataProductIdentifier:
             "anc_viirs_noaa20_aod",
             "anc_viirs_noaa20_brdf",
             "anc_viirs_noaa20_cloud_properties",
-            "anc_viirs_noaa20_m4_sdr",
         ]
         actual_names = [member.name for member in DataProductIdentifier]
         assert actual_names == expected_names
@@ -354,12 +359,12 @@ class TestDataProductIdentifier:
             assert level in DataLevel
 
     def test_partition_scheme_property(self):
-        """L0 is two-hour, CERES hourly, TRIMMED and CAL event, four products version, and the rest daily"""
+        """L0 is two-hour, CERES hourly, TRIMMED and CAL event, IGBP yearly, three products version, and the rest
+        daily"""
         hourly = {DataProductIdentifier.anc_ceres_noaa20_ssf, DataProductIdentifier.anc_ceres_noaa20_cldpix}
         version = {
             DataProductIdentifier.aux_adm_cam,
             DataProductIdentifier.aux_adm_imager,
-            DataProductIdentifier.anc_modis_igbp,
             DataProductIdentifier.anc_nsidc_land_ocean_mask,
         }
         for product in DataProductIdentifier:
@@ -369,6 +374,8 @@ class TestDataProductIdentifier:
                 expected = PartitionScheme.EVENT
             elif product in hourly:
                 expected = PartitionScheme.HOURLY
+            elif product is DataProductIdentifier.anc_modis_igbp:
+                expected = PartitionScheme.YEARLY
             elif product in version:
                 expected = PartitionScheme.VERSION
             else:
@@ -421,7 +428,16 @@ class TestDataProductIdentifier:
             assert product.data_level.archive_bucket_name == DataLevel.CAL.archive_bucket_name
 
     def test_ancillary_products_metadata(self):
-        """Test that each ancillary product has its ProductID, the ANC level and no producing processing step."""
+        """Test that each external ancillary product is described the way the rest of the SDC relies on.
+
+        An ancillary product comes from another data provider, not from a Libera instrument or algorithm. Its
+        ProductID names it in filenames and records, its level decides which bucket it is archived in, and it must
+        not claim a telemetry packet or a processing step, or the SDC would try to produce it.
+
+        Each ancillary identifier is listed with its ProductID. The list must be exactly the identifiers at the
+        ANC level, and each must have that ProductID, no APID, no processing step, and the ancillary archive
+        bucket.
+        """
         expected_products = {
             DataProductIdentifier.anc_ceres_noaa20_cldpix: "CERES-NOAA20-CLDPIX",
             DataProductIdentifier.anc_ceres_noaa20_ssf: "CERES-NOAA20-SSF",
@@ -433,7 +449,6 @@ class TestDataProductIdentifier:
             DataProductIdentifier.anc_viirs_noaa20_aod: "VIIRS-NOAA20-AOD",
             DataProductIdentifier.anc_viirs_noaa20_brdf: "VIIRS-NOAA20-BRDF",
             DataProductIdentifier.anc_viirs_noaa20_cloud_properties: "VIIRS-NOAA20-CLOUD-PROPERTIES",
-            DataProductIdentifier.anc_viirs_noaa20_m4_sdr: "VIIRS-NOAA20-M4-SDR",
         }
 
         assert set(expected_products) == {p for p in DataProductIdentifier if p.data_level is DataLevel.ANC}

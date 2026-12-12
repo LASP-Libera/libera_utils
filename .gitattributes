@@ -24,6 +24,7 @@
 **/test_data/tier1_geo/*.csv filter=lfs diff=lfs merge=lfs -text
 # Compressed files
 **/test_data/**/*.gz filter=lfs diff=lfs merge=lfs -text
+**/test_data/**/*.zip filter=lfs diff=lfs merge=lfs -text
 # Exclude documentation and small text files from LFS
 **/test_data/**/*.md !filter !diff !merge text
 **/test_data/**/*.txt !filter !diff !merge text

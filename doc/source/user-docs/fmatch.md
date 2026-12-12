@@ -65,7 +65,7 @@ The manifest (see [Manifest Files](manifest_files.md)) lists every file the run 
   "files": [
     "s3://dropbox/LIBERA_L1B_RAD-4CH_V1-0-0_20260611T000000_20260611T235959_R...nc",
     "s3://dropbox/LIBERA_L2_CF-CAM_V1-0-0_20260611T000000_20260611T235959_R...nc",
-    "s3://ancillary/MODIS-IGBP_061_20250724_R20261020T120000000000.zip"
+    "s3://ancillary/MODIS-IGBP_061_2025_R20261020T120000000000.zip"
   ],
   "configuration": {
     "processing_step_id": "aux-fmatch-cam"
@@ -82,7 +82,7 @@ The runner parses every name in `files` once, as a Libera product or an external
 Naming page), and picks its inputs by product ID: L1B `RAD-4CH` or `CF-CAM-CAMTIME` as the Libera input, CF-CAM for
 FMATCH-CAM, and for each reader the product uses, every granule of that reader's product (see
 [Ancillary inputs](#ancillary-inputs)). A file of a product the run does not read is not used. A name that does not
-parse, such as a loose MCD12Q1 tile rather than its version archive, raises `FmatchInputError`, as does a manifest
+parse, such as a loose MCD12Q1 tile rather than its zip, raises `FmatchInputError`, as does a manifest
 that lists no granule of a reader's product.
 
 A missing or unusable input in the manifest, or an input without a variable FMATCH reads, raises `FmatchInputError`,
@@ -114,7 +114,7 @@ When it runs in a forked pool, the PSF aggregation's result is identical to the 
 3. Selects the Libera inputs from the manifest by product ID. For FMATCH-CAM it also reads every CF-CAM file once
    and matches each L1B footprint to its CF-CAM row by time.
 4. Copies any S3 ancillary granule to a temporary local directory, because the readers open real files, and
-   unpacks each version archive there (see [Version archives](#version-archives)), then writes the product
+   unpacks each zipped product there (see [Zipped inputs](#zipped-inputs)), then writes the product
    `processing_step_id` selects, one file per Libera input.
 5. Builds the output manifest from the input manifest.
 6. Adds the written products to it.
@@ -155,23 +155,20 @@ granule whose own time span, read from its metadata (`AncillaryReader.granule_sp
 times widened by its reader's `GRANULE_DATE_WINDOW` raises `FmatchInputError`, naming the granule, its reader and
 the range it had to overlap. The NISE and VIIRS AOD readers read one daily granule, so their window is zero and only
 the granule of the input's own day is accepted. Every remaining reader except IGBP has a window of one day either
-side, so a granule from the input's previous or next day is accepted. IGBP has none, since MCD12Q1 is an annual map whose
-newest year is applied to later dates.
+side, so a granule from the input's previous or next day is accepted. IGBP has none, since MCD12Q1 is an annual map applied
+to the year after the one it describes.
 
-### Version archives
+### Zipped inputs
 
-IGBP is version-partitioned: every tile of one map year of an MCD12Q1 collection is ingested as one zip, named
-`<ProductID>_<version>_<production YYYYMMDD>_<revision>.zip`, where the version is the three-digit collection
-(`AncillaryVersionArchiveFilename`; see the File Naming page). A manifest lists that one archive for `IGBP`, not its
-tiles. The runner unpacks the archive once per run into the temporary local directory, keeping only the files named
-as MCD12Q1 tiles, wherever they sit in the zip, and hands those tiles to the reader. An S3 archive is copied first and
-its copy deleted once unpacked. One map year is about 1.5 GB of tiles, so the task needs that much free local
-storage, and twice that while an S3 archive is copied.
+The tiles of one year's IGBP map are ingested as one zip, named `MODIS-IGBP_<collection>_<data YYYY>_<revision>.zip`
+(`ModisIgbpZippedFilename`; see the File Naming page). A manifest lists that one zip for `IGBP`, not its tiles. The
+runner unpacks the zip once per run into the temporary local directory, keeping only the files named as MCD12Q1 tiles,
+wherever they sit in the zip, and hands those tiles to the reader.
 
-The run raises `FmatchInputError` when a reader is given an archive alongside any other granule, or when an archive
-is not a zip, holds no file of its product, holds a file in its product's form whose fields do not parse, holds two
-files with one name, or holds files of more than one release (collection, or map year). A loose MCD12Q1 tile in
-`files` does not parse as an ingested product name, so even a local or development run lists the archive.
+The run raises `FmatchInputError` when a reader is given a zip alongside any other granule, or when a zip is not a
+readable zip file, holds no file of its product, holds a file in its product's form whose fields do not parse, holds
+two files with one name, or holds files of more than one release (collection and map date). A loose MCD12Q1 tile in
+`files` does not parse as an ingested product name, so even a local or development run lists the zip.
 
 ## Inputs by time axis
 
@@ -229,7 +226,7 @@ flagged rather than discarded: coverage from 75% to below 95% sets
 
 The product's `InputGranules` attribute names the L1B `RAD-4CH` or `CF-CAM-CAMTIME` input, FMATCH-CAM's CF-CAM input,
 and, for a radiometer-timescale product, every ancillary granule under the name the input manifest lists it by, so
-IGBP's version archive rather than the tiles unpacked from it. FMATCH builds that attribute itself until `write_libera_data_product` sets `InputGranules` from
+IGBP's zip rather than the tiles unpacked from it. FMATCH builds that attribute itself until `write_libera_data_product` sets `InputGranules` from
 the input granules it is given (LIBSDC-869).
 
 ### Unmatched camera-timescale products

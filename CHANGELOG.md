@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.35.0] - 2026-12-12
+
+_Note:_ The breaking changes below ship in a minor release.
+
+### Added
+
+- `PartitionScheme.YEARLY`: each file applies to one UTC calendar year, and its partition key is that year (`key_format` `%Y`). (#121)
+- `AncillaryVersionPartitionedFilename`, the abstract base of the ancillary products partitioned by version, archived under `<ProductID>/<version>`. (#121)
+
+### Changed
+
+- **BREAKING:** `MODIS-IGBP` (`DataProductIdentifier.anc_modis_igbp`) is partitioned by `PartitionScheme.YEARLY` instead of `PartitionScheme.VERSION`. (#121)
+- **BREAKING:** `AncillaryVersionArchiveFilename` and `ANCILLARY_VERSION_ARCHIVE_REGEX` are replaced by one class and one regex per product. An IGBP zip (`ModisIgbpZippedFilename`, `MODIS_IGBP_ZIPPED_REGEX`) is named `MODIS-IGBP_<collection>_<data YYYY>_<revision>.zip` (`MODIS-IGBP_061_2025_R20261020T120000000000.zip`), where the name gave a production date (`YYYYMMDD`). Its `version` is the MCD12Q1 collection (`061`), and `filename_parts` gives its `data_year` and its `applicable_year`, the year after: observations in a year use the map of the year before. Its `partition_key` is the applicable year (`2026`), its `utc_start` and `utc_end` span that year, end exclusive, and it is stored under `<ProductID>/<collection>`. A name whose collection or data year is not in that form is rejected, by the class and by `AbstractValidFilename.from_file_path` alike, with the form to use. A land/ocean mask zip (`NsidcLandOceanMaskZippedFilename`, `NSIDC_LAND_OCEAN_MASK_ZIPPED_REGEX`) is named `NSIDC-LAND-OCEAN-MASK_<version>_<revision>.zip`, with no date, and stored under `<ProductID>/<version>`. (#121)
+- **BREAKING:** `AncillaryArchiveMemberFilename` is renamed `AncillaryZippedMemberFilename`, and `ANCILLARY_ARCHIVE_MEMBER_CLASSES` is renamed `ANCILLARY_ZIPPED_MEMBER_CLASSES`. An MCD12Q1 tile's or NSIDC-0609 grid's `partition_key` raises `TypeError`, as its `archive_prefix` does: it is partitioned and archived only inside its zip. (#121)
+- **BREAKING:** An ERA5 name's `utc_end` (`Era5Filename`) is one hour after its last hourly step, end exclusive, as every other class ends its coverage: a file of a day's steps 00:00 to 23:00 is named `…_20250101T000000_20250102T000000_…` and ends at the next day's 00:00. A name whose end is not after its start is rejected. (#121)
+- The File Naming page gives each ancillary class's revision, partition key and coverage, and how a filename's attributes fill a File Metadata record. (#121)
+
+### Removed
+
+- **BREAKING:** The `VIIRS-NOAA20-M4-SDR` product (`DataProductIdentifier.anc_viirs_noaa20_m4_sdr`), its filename class `ViirsSdrFilename` and `VIIRS_SDR_REGEX`. `AbstractValidFilename.from_file_path` no longer accepts NOAA CLASS VIIRS M-band SDR (`IVCDB_`) or geolocation (`ICDBG_`) names. (#121)
+
 ## [5.34.0] - 2026-12-11
 
 ### Changed
@@ -1334,7 +1355,8 @@ _Note:_ NOM-HK L1A changes the shape and dtype of five variables (replacing per-
 - Stub out project structure
 - Switch to Poetry for project dependency configuration and build management
 
-[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.34.0...HEAD
+[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.35.0...HEAD
+[5.35.0]: https://github.com/LASP-Libera/libera_utils/compare/5.34.0...5.35.0
 [5.34.0]: https://github.com/LASP-Libera/libera_utils/compare/5.33.0...5.34.0
 [5.33.0]: https://github.com/LASP-Libera/libera_utils/compare/5.32.0...5.33.0
 [5.32.0]: https://github.com/LASP-Libera/libera_utils/compare/5.31.1...5.32.0

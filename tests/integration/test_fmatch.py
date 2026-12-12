@@ -113,7 +113,7 @@ def test_radiometer_timescale_run_writes_product_and_output_manifest(
     local_product = smart_copy_file(product_path, tmp_path / Path(product_path).name)
     with xr.open_dataset(local_product) as product, xr.open_dataset(l1b_file) as l1b:
         # Provenance names the L1B input and any CF-CAM input, then every listed granule under its manifest name, so
-        # each active reader was handed its file. IGBP's is its version archive, not the tile unpacked from it.
+        # each active reader was handed its file. IGBP's is its zip, not the tile unpacked from it.
         input_granules = product.attrs["InputGranules"].split(",")
         assert input_granules[: len(input_files)] == [path.name for path in input_files]
         assert sorted(input_granules[len(input_files) :]) == sorted(
