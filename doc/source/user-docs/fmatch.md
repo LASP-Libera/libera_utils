@@ -163,7 +163,7 @@ to the year after the one it describes.
 The tiles of one year's IGBP map are ingested as one zip, named `MODIS-IGBP_<collection>_<data YYYY>_<revision>.zip`
 (`ModisIgbpZippedFilename`; see the File Naming page). A manifest lists that one zip for `IGBP`, not its tiles. The
 runner unpacks the zip once per run into the temporary local directory, keeping only the files named as MCD12Q1 tiles,
-wherever they sit in the zip, and hands those tiles to the reader. 
+wherever they sit in the zip, and hands those tiles to the reader.
 
 The run raises `FmatchInputError` when a reader is given a zip alongside any other granule, or when a zip is not a
 readable zip file, holds no file of its product, holds a file in its product's form whose fields do not parse, holds
