@@ -67,9 +67,7 @@ their classes parse those names and do not build them. ERA5 is the exception: th
 
 The CERES and VIIRS forms fix the NOAA-20 platform their products name: other platforms' files are rejected.
 
-A file's coverage, `filename_parts.utc_start` and `utc_end`, is the UTC period the file can be used for, not the
-span of the data that went into it, so the BRDF composite covers one day, its `A` date, although it is computed from
-several days of data. Every class ends that period exclusively, at the first instant after it:
+A files' coverage is the start and end times for which the file applies. A COVERAGE# file metadata search record is designed to support the case where a file's partition does not supply enough information to make a time range query for the products covering a time range.  Every class ends the coverage period exclusively, at the first instant after it:
 
 | Product                     | Coverage                                                                                            | End       |
 | --------------------------- | --------------------------------------------------------------------------------------------------- | --------- |
@@ -85,8 +83,8 @@ A daily product is archived under `<ProductID>/YYYY/MM/DD` for its applicable da
 
 ### Zipped ancillary products
 
-IGBP and the land/ocean mask have no file per day, and each is many files, so data acquisition zips them before
-ingest; neither `s3-utils put` nor the Data Ingester zips or renames a file. How each zip is partitioned is under
+Data acquisition zips the IGBP and NSIDC land/ocean mask before
+ingest. How each zip is partitioned is under
 Partition Schemes.
 
 - An IGBP zip holds the MCD12Q1 tiles of one year's map and is named
