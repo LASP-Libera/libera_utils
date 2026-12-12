@@ -282,7 +282,7 @@ class TestMaterializeAncillaryInputs:
         assert (local_dir / "IGBP" / "tile.hdf").read_bytes() == b"igbp granule"
 
 
-IGBP_ARCHIVE_NAME = "MODIS-IGBP_061_2025_R20261020T120000000000.zip"
+IGBP_ZIP_NAME = "MODIS-IGBP_061_2025_R20261020T120000000000.zip"
 
 
 def _write_zip(path: Path, entries: dict[str, bytes]) -> Path:
@@ -293,7 +293,7 @@ def _write_zip(path: Path, entries: dict[str, bytes]) -> Path:
     return path
 
 
-class TestUnpackVersionArchives:
+class TestUnpackZips:
     """A zipped product is replaced by the product's files it holds, unpacked once to local disk."""
 
     @pytest.fixture
@@ -302,76 +302,76 @@ class TestUnpackVersionArchives:
         sample = fmatch_real_ancillary_granules["IGBP"]
         return sample.name.replace("_subset", ""), sample.read_bytes()
 
-    def test_local_archive_unpacks_only_the_products_files(self, tmp_path, igbp_tile):
+    def test_local_zip_unpacks_only_the_products_files(self, tmp_path, igbp_tile):
         tile_name, tile_bytes = igbp_tile
-        archive = _write_zip(
-            tmp_path / IGBP_ARCHIVE_NAME,
+        zip_path = _write_zip(
+            tmp_path / IGBP_ZIP_NAME,
             {f"2025/{tile_name}": tile_bytes, "2025/00README.txt": b"readme", "2025/browse.png": b"png"},
         )
         local_dir = tmp_path / "local"
 
-        local = _materialize_ancillary_inputs({"IGBP": [archive]}, local_dir)
+        local = _materialize_ancillary_inputs({"IGBP": [zip_path]}, local_dir)
 
         assert local == {"IGBP": [local_dir / "IGBP" / tile_name]}
         assert (local_dir / "IGBP" / tile_name).read_bytes() == tile_bytes
         assert sorted(p.name for p in (local_dir / "IGBP").iterdir()) == [tile_name]
 
-    def test_local_archive_is_not_deleted(self, tmp_path, igbp_tile):
+    def test_local_zip_is_not_deleted(self, tmp_path, igbp_tile):
         tile_name, tile_bytes = igbp_tile
-        archive = _write_zip(tmp_path / IGBP_ARCHIVE_NAME, {tile_name: tile_bytes})
+        zip_path = _write_zip(tmp_path / IGBP_ZIP_NAME, {tile_name: tile_bytes})
 
-        _materialize_ancillary_inputs({"IGBP": [archive]}, tmp_path / "local")
+        _materialize_ancillary_inputs({"IGBP": [zip_path]}, tmp_path / "local")
 
-        with zipfile.ZipFile(archive) as zip_file:
+        with zipfile.ZipFile(zip_path) as zip_file:
             assert zip_file.namelist() == [tile_name]
 
     def test_unpacked_tile_reads_as_the_sample(self, tmp_path, igbp_tile, fmatch_real_ancillary_granules):
         tile_name, tile_bytes = igbp_tile
-        archive = _write_zip(tmp_path / IGBP_ARCHIVE_NAME, {tile_name: tile_bytes})
+        zip_path = _write_zip(tmp_path / IGBP_ZIP_NAME, {tile_name: tile_bytes})
         reader = ReaderRegistry.get("IGBP")
 
-        local = _materialize_ancillary_inputs({"IGBP": [archive]}, tmp_path / "local")
+        local = _materialize_ancillary_inputs({"IGBP": [zip_path]}, tmp_path / "local")
 
         unpacked = reader(local["IGBP"])._load_native()
         sample = reader([fmatch_real_ancillary_granules["IGBP"]])._load_native()
         np.testing.assert_array_equal(unpacked.data, sample.data)
 
-    def test_s3_archive_is_copied_unpacked_and_its_copy_deleted(
+    def test_s3_zip_is_copied_unpacked_and_its_copy_deleted(
         self, tmp_path, igbp_tile, create_mock_bucket, write_file_to_s3
     ):
         tile_name, tile_bytes = igbp_tile
         bucket = create_mock_bucket()
-        s3_archive = S3Path(f"s3://{bucket.name}/MODIS-IGBP/2025/{IGBP_ARCHIVE_NAME}")
-        write_file_to_s3(_write_zip(tmp_path / IGBP_ARCHIVE_NAME, {tile_name: tile_bytes}), s3_archive)
+        s3_zip = S3Path(f"s3://{bucket.name}/MODIS-IGBP/061/{IGBP_ZIP_NAME}")
+        write_file_to_s3(_write_zip(tmp_path / IGBP_ZIP_NAME, {tile_name: tile_bytes}), s3_zip)
         local_dir = tmp_path / "local"
 
-        local = _materialize_ancillary_inputs({"IGBP": [s3_archive]}, local_dir)
+        local = _materialize_ancillary_inputs({"IGBP": [s3_zip]}, local_dir)
 
         assert local == {"IGBP": [local_dir / "IGBP" / tile_name]}
         assert (local_dir / "IGBP" / tile_name).read_bytes() == tile_bytes
-        assert not (local_dir / "IGBP" / IGBP_ARCHIVE_NAME).exists()
+        assert not (local_dir / "IGBP" / IGBP_ZIP_NAME).exists()
 
-    def test_archive_among_other_granules_raises(self, tmp_path, igbp_tile):
+    def test_zip_among_other_granules_raises(self, tmp_path, igbp_tile):
         tile_name, tile_bytes = igbp_tile
-        archive = _write_zip(tmp_path / IGBP_ARCHIVE_NAME, {tile_name: tile_bytes})
+        zip_path = _write_zip(tmp_path / IGBP_ZIP_NAME, {tile_name: tile_bytes})
         loose_tile = tmp_path / tile_name
         loose_tile.write_bytes(tile_bytes)
 
         with pytest.raises(FmatchInputError, match="must be the reader's only granule"):
-            _materialize_ancillary_inputs({"IGBP": [archive, loose_tile]}, tmp_path / "local")
+            _materialize_ancillary_inputs({"IGBP": [zip_path, loose_tile]}, tmp_path / "local")
 
-    def test_archive_without_the_products_files_raises(self, tmp_path):
-        archive = _write_zip(tmp_path / IGBP_ARCHIVE_NAME, {"00README.txt": b"readme"})
+    def test_zip_without_the_products_files_raises(self, tmp_path):
+        zip_path = _write_zip(tmp_path / IGBP_ZIP_NAME, {"00README.txt": b"readme"})
 
         with pytest.raises(FmatchInputError, match="holds no MODIS-IGBP file"):
-            _materialize_ancillary_inputs({"IGBP": [archive]}, tmp_path / "local")
+            _materialize_ancillary_inputs({"IGBP": [zip_path]}, tmp_path / "local")
 
-    def test_archive_holding_one_name_twice_raises(self, tmp_path, igbp_tile):
+    def test_zip_holding_one_name_twice_raises(self, tmp_path, igbp_tile):
         tile_name, tile_bytes = igbp_tile
-        archive = _write_zip(tmp_path / IGBP_ARCHIVE_NAME, {f"a/{tile_name}": tile_bytes, f"b/{tile_name}": tile_bytes})
+        zip_path = _write_zip(tmp_path / IGBP_ZIP_NAME, {f"a/{tile_name}": tile_bytes, f"b/{tile_name}": tile_bytes})
 
         with pytest.raises(FmatchInputError, match="twice"):
-            _materialize_ancillary_inputs({"IGBP": [archive]}, tmp_path / "local")
+            _materialize_ancillary_inputs({"IGBP": [zip_path]}, tmp_path / "local")
 
     @pytest.mark.parametrize(
         "other_tile",
@@ -380,34 +380,34 @@ class TestUnpackVersionArchives:
             pytest.param("MCD12Q1.A2025001.h21v08.062.2026293135651.hdf", id="other-collection"),
         ],
     )
-    def test_archive_of_more_than_one_release_raises(self, tmp_path, other_tile):
-        archive = _write_zip(
-            tmp_path / IGBP_ARCHIVE_NAME,
+    def test_zip_of_more_than_one_release_raises(self, tmp_path, other_tile):
+        zip_path = _write_zip(
+            tmp_path / IGBP_ZIP_NAME,
             {"MCD12Q1.A2025001.h21v07.061.2026293135651.hdf": b"tile", other_tile: b"tile"},
         )
 
         with pytest.raises(FmatchInputError, match="more than one release"):
-            _materialize_ancillary_inputs({"IGBP": [archive]}, tmp_path / "local")
+            _materialize_ancillary_inputs({"IGBP": [zip_path]}, tmp_path / "local")
 
-    def test_archive_member_in_the_tile_form_that_does_not_parse_raises(self, tmp_path):
-        archive = _write_zip(tmp_path / IGBP_ARCHIVE_NAME, {"MCD12Q1.A2025400.h21v07.061.2026293135651.hdf": b"tile"})
+    def test_zip_member_in_the_tile_form_that_does_not_parse_raises(self, tmp_path):
+        zip_path = _write_zip(tmp_path / IGBP_ZIP_NAME, {"MCD12Q1.A2025400.h21v07.061.2026293135651.hdf": b"tile"})
 
         with pytest.raises(FmatchInputError, match=r"MCD12Q1\.A2025400.*does not parse"):
-            _materialize_ancillary_inputs({"IGBP": [archive]}, tmp_path / "local")
+            _materialize_ancillary_inputs({"IGBP": [zip_path]}, tmp_path / "local")
 
-    def test_archive_that_is_not_a_zip_raises(self, tmp_path):
-        archive = tmp_path / IGBP_ARCHIVE_NAME
-        archive.write_bytes(b"not a zip")
+    def test_file_that_is_not_a_zip_raises(self, tmp_path):
+        zip_path = tmp_path / IGBP_ZIP_NAME
+        zip_path.write_bytes(b"not a zip")
 
         with pytest.raises(FmatchInputError, match="not a readable zip"):
-            _materialize_ancillary_inputs({"IGBP": [archive]}, tmp_path / "local")
+            _materialize_ancillary_inputs({"IGBP": [zip_path]}, tmp_path / "local")
 
     def test_member_path_in_the_zip_is_not_used_for_the_unpacked_file(self, tmp_path, igbp_tile):
         tile_name, tile_bytes = igbp_tile
-        archive = _write_zip(tmp_path / IGBP_ARCHIVE_NAME, {f"../../{tile_name}": tile_bytes})
+        zip_path = _write_zip(tmp_path / IGBP_ZIP_NAME, {f"../../{tile_name}": tile_bytes})
         local_dir = tmp_path / "local"
 
-        local = _materialize_ancillary_inputs({"IGBP": [archive]}, local_dir)
+        local = _materialize_ancillary_inputs({"IGBP": [zip_path]}, local_dir)
 
         assert local == {"IGBP": [local_dir / "IGBP" / tile_name]}
         assert not (tmp_path / tile_name).exists()
