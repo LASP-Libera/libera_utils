@@ -41,6 +41,23 @@ The land/ocean mask has no reader yet.
 The filename tests parse each file's upstream name, which is its name here without
 `_subset`.
 
+## Zipped ancillary products
+
+The SDC ingests IGBP and the land/ocean mask only as zips it builds and names. Each zip
+here holds one of the shortened files above, byte for byte, under its upstream name (its
+name here without `_subset`), so the tests run on the zip as ingested. The
+`fmatch_real_ancillary_zips` fixture returns them, and the FMATCH runner tests stage the
+IGBP zip as the run's IGBP input.
+
+| Zip                                                  | Holds                                                     |
+| ---------------------------------------------------- | --------------------------------------------------------- |
+| `MODIS-IGBP_061_2025_R20261020T120000000000.zip`     | `MCD12Q1.A2025001.h21v07.061.2026293135651_subset.hdf`    |
+| `NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip` | `EASE2_M36km.LOCImask_land50_coast0km.964x406_subset.bin` |
+
+Each zip holds its one file at the top level, deflated, dated 2026-10-20 12:00:00 (the
+zip's revision time) with mode 0644, so rebuilding it from the loose file gives the same
+bytes. A test checks that each zip still holds its loose file unchanged.
+
 ## Libera product inputs
 
 | File                                                                             | Read by                      | Source granule                                                                                                                                         | Kept                                                                                                                                                                                                                                                                                                                                                                                                                                             |

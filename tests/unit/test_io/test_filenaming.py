@@ -3,6 +3,7 @@
 import datetime as dt
 import re
 import warnings
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -20,6 +21,7 @@ from libera_utils.constants import (
     ProcessingStepIdentifier,
 )
 from libera_utils.io import filenaming
+from tests.plugins.data_path_fixtures import FMATCH_REAL_ZIP_MEMBER_SAMPLES, FMATCH_REAL_ZIP_NAMES
 
 
 @pytest.mark.parametrize(
@@ -1862,20 +1864,20 @@ def test_zipped_member_classes_cover_the_ancillary_products_with_no_file_per_day
     assert set(filenaming.ANCILLARY_ZIPPED_MEMBER_CLASSES) == no_file_per_day
 
 
-# Each zipped member sample in tests/test_data/footprint_matching, with the zip that holds it, its member class,
-# product and version.
+# Each zipped member sample in tests/test_data/footprint_matching, with the zip there that holds it, its member
+# class, product and version.
 ARCHIVE_MEMBER_SAMPLES = [
     pytest.param(
-        "MCD12Q1.A2025001.h21v07.061.2026293135651_subset.hdf",
-        "MODIS-IGBP_061_2025_R20261020T120000000000.zip",
+        FMATCH_REAL_ZIP_MEMBER_SAMPLES[DataProductIdentifier.anc_modis_igbp],
+        FMATCH_REAL_ZIP_NAMES[DataProductIdentifier.anc_modis_igbp],
         filenaming.ModisIgbpFilename,
         DataProductIdentifier.anc_modis_igbp,
         "061",
         id="igbp",
     ),
     pytest.param(
-        "EASE2_M36km.LOCImask_land50_coast0km.964x406_subset.bin",
-        "NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip",
+        FMATCH_REAL_ZIP_MEMBER_SAMPLES[DataProductIdentifier.anc_nsidc_land_ocean_mask],
+        FMATCH_REAL_ZIP_NAMES[DataProductIdentifier.anc_nsidc_land_ocean_mask],
         filenaming.NsidcLandOceanMaskFilename,
         DataProductIdentifier.anc_nsidc_land_ocean_mask,
         "1",
@@ -1920,6 +1922,33 @@ def test_zipped_member_sample_names_parse_only_inside_their_zip(
     with pytest.raises(ValueError, match="ingested only inside a zip named") as excinfo:
         filenaming.AbstractValidFilename.from_file_path(upstream_name)
     assert ZIPPED_FORMS[product] in str(excinfo.value)
+
+
+@pytest.mark.parametrize(("sample", "archive_name", "member_class", "product", "version"), ARCHIVE_MEMBER_SAMPLES)
+def test_zip_sample_parses_and_holds_its_member_sample(
+    fmatch_real_data_path, sample, archive_name, member_class, product, version
+):
+    """A zip from the test data parses as its product's zip, and holds the real member sample under its upstream name.
+
+    The SDC ingests IGBP and the land/ocean mask only as zips it builds, so the zip itself, not only its name, must
+    be what the filename classes accept: a zip whose path parses but whose files do not would pass ingest and fail
+    the first run that unpacks it.
+
+    The zip's path must parse with ``from_file_path`` as the product's zip, of the sample's version. Every file in
+    it must parse through ``member_filename`` as the product's member class, and the zip must hold exactly the
+    loose sample, under the sample's name without ``_subset``, byte for byte, so the zip and the loose file cannot
+    drift apart.
+    """
+    archive_path = fmatch_real_data_path / archive_name
+    archive = filenaming.AbstractValidFilename.from_file_path(archive_path)
+
+    assert archive.data_product_id is product
+    assert archive.filename_parts.version == version
+    with zipfile.ZipFile(archive_path) as zip_file:
+        members = {name: zip_file.read(name) for name in zip_file.namelist()}
+    assert members == {sample.replace("_subset", ""): (fmatch_real_data_path / sample).read_bytes()}
+    for name in members:
+        assert type(archive.member_filename(name)) is member_class
 
 
 @pytest.mark.parametrize(

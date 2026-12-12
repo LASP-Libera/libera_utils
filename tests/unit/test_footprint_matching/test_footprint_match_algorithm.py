@@ -41,6 +41,7 @@ from libera_utils.io.manifest import (
     ManifestType,
     ProcessingStepIdMismatchError,
 )
+from tests.plugins.data_path_fixtures import FMATCH_REAL_ZIP_MEMBER_SAMPLES
 from tests.plugins.manifest_fixtures import FMATCH_STAGED_GRANULE_NAMES, FMATCH_STAGED_IGBP_TILE_NAME
 
 # The shortened real CF-CAM granule under tests/test_data/footprint_matching; its README says what was kept.
@@ -1008,3 +1009,43 @@ class TestCreateAndWriteCloudFractionInput:
                 cloud_fraction=cloud_fraction,
                 ancillary_granule_names=[],
             )
+
+
+class TestUnpackZipSamples:
+    """The test data's SDC-named zips unpack to the real files they hold, as a run unpacks them."""
+
+    def test_igbp_zip_unpacks_to_a_tile_read_as_the_sample(
+        self, tmp_path, fmatch_real_ancillary_zips, fmatch_real_ancillary_granules
+    ):
+        """The IGBP zip, given to the IGBP reader, unpacks to its tile, which reads pixel for pixel as the sample.
+
+        A run is given IGBP only as this zip. If the tile it unpacks were renamed, skipped or altered, every run
+        would classify its footprints' surface wrongly or fail. The unpacked tile must keep its upstream name, and
+        ``IGBPReader`` must load the same ``LC_Type1`` codes from it as from the loose sample.
+        """
+        reader = ReaderRegistry.get("IGBP")
+        sample = fmatch_real_ancillary_granules["IGBP"]
+        local_dir = tmp_path / "local"
+
+        local = _materialize_ancillary_inputs(
+            {"IGBP": [fmatch_real_ancillary_zips[DataProductIdentifier.anc_modis_igbp]]}, local_dir
+        )
+
+        assert local == {"IGBP": [local_dir / "IGBP" / sample.name.replace("_subset", "")]}
+        np.testing.assert_array_equal(reader(local["IGBP"])._load_native().data, reader([sample])._load_native().data)
+
+    def test_land_ocean_mask_zip_unpacks_to_its_grid(self, tmp_path, fmatch_real_data_path, fmatch_real_ancillary_zips):
+        """The land/ocean mask zip unpacks to its grid, byte for byte, under the grid's upstream name.
+
+        No reader reads the mask, so the zip is unpacked directly, as a run unpacks any zipped product. The one file
+        unpacked must be the loose grid sample, renamed to its upstream name, and the zip, given locally, must be
+        kept.
+        """
+        archive = fmatch_real_ancillary_zips[DataProductIdentifier.anc_nsidc_land_ocean_mask]
+        sample = fmatch_real_data_path / FMATCH_REAL_ZIP_MEMBER_SAMPLES[DataProductIdentifier.anc_nsidc_land_ocean_mask]
+
+        unpacked = footprint_match_algorithm._unpack_zip(archive, tmp_path / "mask", delete_after=False)
+
+        assert unpacked == [tmp_path / "mask" / sample.name.replace("_subset", "")]
+        assert unpacked[0].read_bytes() == sample.read_bytes()
+        assert archive.exists()

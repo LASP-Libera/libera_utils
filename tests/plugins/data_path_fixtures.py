@@ -5,6 +5,21 @@ from pathlib import Path
 
 import pytest
 
+from libera_utils.constants import DataProductIdentifier
+
+# The SDC-named zip of each zipped ancillary product in tests/test_data/footprint_matching. Each holds one shortened
+# real file of its product, the one FMATCH_REAL_ZIP_MEMBER_SAMPLES names.
+FMATCH_REAL_ZIP_NAMES: dict[DataProductIdentifier, str] = {
+    DataProductIdentifier.anc_modis_igbp: "MODIS-IGBP_061_2025_R20261020T120000000000.zip",
+    DataProductIdentifier.anc_nsidc_land_ocean_mask: "NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip",
+}
+# The shortened real file each zip in FMATCH_REAL_ZIP_NAMES holds, as kept loose in the same directory. The zip holds
+# it under this name without "_subset".
+FMATCH_REAL_ZIP_MEMBER_SAMPLES: dict[DataProductIdentifier, str] = {
+    DataProductIdentifier.anc_modis_igbp: "MCD12Q1.A2025001.h21v07.061.2026293135651_subset.hdf",
+    DataProductIdentifier.anc_nsidc_land_ocean_mask: "EASE2_M36km.LOCImask_land50_coast0km.964x406_subset.bin",
+}
+
 
 # Paths to test data directories
 # ------------------------------
@@ -318,8 +333,8 @@ def test_l1a_product_definition_file(test_data_path: Path) -> Path:
 def fmatch_real_data_path(test_data_path):
     """Path to shortened real granules for footprint matching: the readers' ancillary inputs and a CF-CAM product.
 
-    Each file is cut from a real granule with its values unchanged; see the README.md
-    in that directory for each file's source granule and what was kept.
+    Each file is cut from a real granule with its values unchanged, or is an SDC-named zip holding such a file; see
+    the README.md in that directory for each file's source granule and what was kept.
     """
     return test_data_path / "footprint_matching"
 
@@ -336,11 +351,21 @@ def fmatch_real_ancillary_granules(fmatch_real_data_path) -> dict[str, Path]:
         "ERA5_Pressure": "era5_pressure_levels_20260611T00_subset.nc",
         "ERA5_Surface": "era5_single_levels_20260611T00_subset.nc",
         "CERES_SSF": "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.2026061100_subset.nc",
-        "IGBP": "MCD12Q1.A2025001.h21v07.061.2026293135651_subset.hdf",
+        "IGBP": FMATCH_REAL_ZIP_MEMBER_SAMPLES[DataProductIdentifier.anc_modis_igbp],
         "NISE": "NISE_AMSR2_20260611_subset.HDFEOS",
         "VIIRS_AOD": "AERDB_D3_VIIRS_NOAA20.A2026162.021.2026166001045_subset.nc",
     }
     return {reader_key: fmatch_real_data_path / name for reader_key, name in names.items()}
+
+
+@pytest.fixture(scope="session")
+def fmatch_real_ancillary_zips(fmatch_real_data_path) -> dict[DataProductIdentifier, Path]:
+    """The SDC-named zip of each zipped ancillary product, by product, in ``fmatch_real_data_path``.
+
+    Each zip holds one shortened real file of its product, the file named in ``FMATCH_REAL_ZIP_MEMBER_SAMPLES``, under
+    its upstream name. ``README.md`` in ``fmatch_real_data_path`` says how each zip was built.
+    """
+    return {product_id: fmatch_real_data_path / name for product_id, name in FMATCH_REAL_ZIP_NAMES.items()}
 
 
 @pytest.fixture
