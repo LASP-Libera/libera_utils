@@ -67,25 +67,25 @@ their classes parse those names and do not build them. ERA5 is the exception: th
 
 The CERES and VIIRS forms fix the NOAA-20 platform their products name: other platforms' files are rejected.
 
-A files' coverage is the start and end times for which the file applies. A COVERAGE# file metadata search record is designed to support the case where a file's partition does not supply enough information to make a time range query for the products covering a time range.  Every class ends the coverage period exclusively, at the first instant after it:
+A file's coverage is the start and end times for which the file applies, regardless of its filename. A `COVERAGE#`
+File Metadata search record is for a file whose partition does not give enough to find the files covering a time
+range. For most time-partitioned ancillary products the partition is enough: a CERES file covers the hour its key
+starts, a VIIRS, BRDF or NISE file the day of its key, and an IGBP zip the year of its key (see
+[Partition Schemes](#partition-schemes)), so they need no separate `COVERAGE#` record. The ancillary products below
+are the ones whose partition key does not give their coverage. Every class ends its coverage exclusively, at the
+first instant after it:
 
-| Product                     | Coverage                                                                                            | End       |
-| --------------------------- | --------------------------------------------------------------------------------------------------- | --------- |
-| CERES SSF, CLDPIX           | The hour, to the start of the next hour                                                             | Exclusive |
-| VIIRS AOD, cloud properties | The `A` (acquisition) date, 00:00 UTC, to the next day                                              | Exclusive |
-| VJ143C1 BRDF                | Its `A` (acquisition) date, 00:00 UTC, to the next day                                              | Exclusive |
-| NISE                        | The date in the name, to the next day                                                               | Exclusive |
-| ERA5                        | The first hourly step to one hour after the last, such as 00:00 to the next day                     | Exclusive |
-| IGBP zip                    | Its applicable year, the year after its data year, from 1 January, 00:00 UTC, to the next 1 January | Exclusive |
-| Land/ocean mask zip         | None: valid for all time                                                                            | None      |
+| Product             | Coverage                                                                                                                                              | End       |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| ERA5                | The first hourly step in the file to one hour after the last; a file may hold part of a day or run into the next, keyed by the date of its first step | Exclusive |
+| Land/ocean mask zip | None: valid for all time; its key is its version                                                                                                      | None      |
 
 A daily product is archived under `<ProductID>/YYYY/MM/DD` for its applicable date.
 
 ### Zipped ancillary products
 
-Data acquisition zips the IGBP and NSIDC land/ocean mask before
-ingest. How each zip is partitioned is under
-Partition Schemes.
+Data acquisition zips the IGBP and NSIDC land/ocean mask before ingest. How each zip is partitioned is under
+[Partition Schemes](#partition-schemes).
 
 - An IGBP zip holds the MCD12Q1 tiles of one year's map and is named
   `MODIS-IGBP_<collection>_<data YYYY>_<revision>.zip` (`ModisIgbpZippedFilename`). Its version is the three-digit
@@ -190,7 +190,8 @@ gives three properties, and its `filename_parts` give its coverage:
   `utc_start`, so two events of one ObsID on one day have different keys; it is archived under the UTC day of
   `utc_start`.
 - **YEARLY.** A file applies to one UTC calendar year, and that year is its key and its coverage. An IGBP zip applies
-  to the year after its data year (see Zipped ancillary products), so the zip of data year 2025 has key `2026`.
+  to the year after its data year (see [Zipped ancillary products](#zipped-ancillary-products)), so the zip of data
+  year 2025 has key `2026`.
 - **VERSION.** A version-partitioned product, such as an ADM, is valid over more than one day (indefinitely until the
   next version update). A Libera one is named by `LiberaVersionPartitionedDataProductFilename` with its data level
   and no time range, `LIBERA_<Level>_<ProductID>_V<Version>_R<Revision>.nc`, and archived once under
