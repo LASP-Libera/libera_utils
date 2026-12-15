@@ -83,8 +83,9 @@ def _validate_filename_for_ingest(path: PathType) -> ManualIngestFilename:
 
     Returns
     -------
-    L0Filename, LiberaGroundCcsdsFilename, LiberaDataProductFilename, LiberaVersionPartitionedDataProductFilename, or AbstractAncillaryDataProductFilename
-        The parsed filename object.
+    libera_utils.io.filenaming.AbstractValidFilename
+        The file's parsed filename, an instance of the concrete class that accepts its name; the File Naming page
+        lists the ingestable ones.
 
     Raises
     ------
@@ -175,8 +176,9 @@ def manual_ingest_data_products(
 
     Returns
     -------
-    list of L0Filename, LiberaGroundCcsdsFilename, LiberaDataProductFilename, LiberaVersionPartitionedDataProductFilename, or AbstractAncillaryDataProductFilename
-        The validated filename objects for the staged files (useful for subsequent verification).
+    list of libera_utils.io.filenaming.AbstractValidFilename
+        The parsed filename of each staged file, in the order given. Each is an instance of the concrete class that
+        accepts its name; the File Naming page lists them.
 
     Raises
     ------
