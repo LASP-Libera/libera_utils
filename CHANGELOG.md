@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `AbstractAncillaryHourlyDataProductFilename` and `AbstractAncillaryYearlyDataProductFilename`, the abstract bases of the hourly (CERES) and yearly (IGBP zip) ancillary products. Each ancillary base gives its scheme's `partition_key`: `YYYY-MM-DD-HH:MM` (hourly), `YYYY-MM-DD` (daily), `YYYY` (yearly) or the version.
+
+### Changed
+
+- **BREAKING:** The ancillary filename bases are renamed: `AncillaryDataProductFilename` to `AbstractAncillaryDataProductFilename`, `DailyAncillaryDataProductFilename` to `AbstractAncillaryDailyDataProductFilename`, `AncillaryVersionPartitionedFilename` to `AbstractAncillaryVersionPartitionedDataProductFilename` and `AncillaryZippedMemberFilename` to `AbstractAncillaryZippedMemberFilename`. The member classes are renamed `ModisIgbpZippedMemberFilename` (was `ModisIgbpFilename`) and `NsidcLandOceanMaskZippedMemberFilename` (was `NsidcLandOceanMaskFilename`).
+- **BREAKING:** `AbstractAncillaryDataProductFilename` derives from `AbstractValidFilename`, not `AbstractDataProductFilename`, so an ancillary filename is not an `AbstractDataProductFilename` and has no `processing_step_id`.
+- **BREAKING:** `AbstractAncillaryZippedMemberFilename` derives from `AbstractValidFilename`, not the ancillary data product base, and has no `partition_key`, where it raised `TypeError`.
+- **BREAKING:** `CeresFilename` derives from `AbstractAncillaryHourlyDataProductFilename` and has no `applicable_date`. It is still archived under the UTC day of its hour.
+- **BREAKING:** An IGBP zip (`ModisIgbpZippedFilename`) is stored under `<ProductID>/<collection>/<data YYYY>` (`MODIS-IGBP/061/2025`) instead of `<ProductID>/<collection>`, and has `applicable_year` as a property.
+
 ## [5.35.0] - 2026-12-12
 
 _Note:_ The breaking changes below ship in a minor release.

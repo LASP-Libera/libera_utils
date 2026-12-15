@@ -20,8 +20,8 @@ from libera_utils.aws.utils import (
 )
 from libera_utils.constants import DataProductIdentifier
 from libera_utils.io.filenaming import (
+    AbstractAncillaryDataProductFilename,
     AbstractValidFilename,
-    AncillaryDataProductFilename,
     L0Filename,
     LiberaDataProductFilename,
     LiberaGroundCcsdsFilename,
@@ -58,7 +58,7 @@ ManualIngestFilename = (
     | LiberaDataProductFilename
     | LiberaVersionPartitionedDataProductFilename
     | LiberaGroundCcsdsFilename
-    | AncillaryDataProductFilename
+    | AbstractAncillaryDataProductFilename
 )
 
 # The File Metadata base record of every ingested file (sort key "#") carries these attributes. The Data Ingester sets
@@ -83,7 +83,7 @@ def _validate_filename_for_ingest(path: PathType) -> ManualIngestFilename:
 
     Returns
     -------
-    L0Filename, LiberaGroundCcsdsFilename, LiberaDataProductFilename, LiberaVersionPartitionedDataProductFilename, or AncillaryDataProductFilename
+    L0Filename, LiberaGroundCcsdsFilename, LiberaDataProductFilename, LiberaVersionPartitionedDataProductFilename, or AbstractAncillaryDataProductFilename
         The parsed filename object.
 
     Raises
@@ -175,7 +175,7 @@ def manual_ingest_data_products(
 
     Returns
     -------
-    list of L0Filename, LiberaGroundCcsdsFilename, LiberaDataProductFilename, LiberaVersionPartitionedDataProductFilename, or AncillaryDataProductFilename
+    list of L0Filename, LiberaGroundCcsdsFilename, LiberaDataProductFilename, LiberaVersionPartitionedDataProductFilename, or AbstractAncillaryDataProductFilename
         The validated filename objects for the staged files (useful for subsequent verification).
 
     Raises
@@ -326,7 +326,7 @@ def verify_ingestion(
 
     Parameters
     ----------
-    libera_filenames : list of AbstractDataProductFilename
+    libera_filenames : list of AbstractDataProductFilename or AbstractAncillaryDataProductFilename
         The L0, ground CCSDS, Libera data product and external ancillary filenames staged for ingest, as returned by
         ``manual_ingest_data_products``.
     boto_session : boto3.Session

@@ -67,6 +67,13 @@ their classes parse those names and do not build them. ERA5 is the exception: th
 
 The CERES and VIIRS forms fix the NOAA-20 platform their products name.
 
+Each class derives from the abstract base of its partition scheme, which gives its `partition_key` and
+`archive_prefix`: `AbstractAncillaryHourlyDataProductFilename` (CERES), `AbstractAncillaryDailyDataProductFilename`
+(VIIRS, BRDF, NISE, ERA5), `AbstractAncillaryYearlyDataProductFilename` (the IGBP zip) and
+`AbstractAncillaryVersionPartitionedDataProductFilename` (the land/ocean mask zip). All four derive from
+`AbstractAncillaryDataProductFilename`, which derives from `AbstractValidFilename`, not from
+`AbstractDataProductFilename`, so an ancillary filename has no `processing_step_id`.
+
 A file's coverage is the start and end times for which the file applies, regardless of its filename. A `COVERAGE#`
 File Metadata search record is for a file whose partition does not give enough to find the files covering a time
 range. For most time-partitioned ancillary products the partition is enough: a CERES file covers the hour its key
@@ -91,8 +98,8 @@ Data acquisition zips the IGBP and NSIDC land/ocean mask before ingest. How each
   `MODIS-IGBP_<collection>_<data YYYY>_<revision>.zip` (`ModisIgbpZippedFilename`). Its version is the three-digit
   MCD12Q1 collection (`061`), the version of its tiles. The data year is the year the map describes, the year of its
   tiles' `A` date (`filename_parts.data_year`). Observations in a year use the map of the year before, so the zip
-  applies to the year after its data year (`filename_parts.applicable_year`). It is stored under
-  `<ProductID>/<collection>`.
+  applies to the year after its data year (`applicable_year`). It is stored under
+  `<ProductID>/<collection>/<data YYYY>`.
 - A land/ocean mask zip holds the NSIDC-0609 grids of one dataset version and is named
   `NSIDC-LAND-OCEAN-MASK_<version>_<revision>.zip` (`NsidcLandOceanMaskZippedFilename`). NSIDC gives the version,
   `1`, in its catalog only, never in a downloaded file, so the SDC sets it when it names the zip. It is stored under
@@ -100,20 +107,21 @@ Data acquisition zips the IGBP and NSIDC land/ocean mask before ingest. How each
 - `revision` is the time the SDC built the zip, `R` followed by `YYYYMMDDTHHMMSSffffff`, not any tile's time.
 
 For example, `MODIS-IGBP_061_2025_R20261020T120000000000.zip` applies to 2026 and is stored under
-`MODIS-IGBP/061`, and `NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip` is stored under
+`MODIS-IGBP/061/2025`, and `NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip` is stored under
 `NSIDC-LAND-OCEAN-MASK/1`.
 
 The files inside a zip keep their providers' names, in any directory of the zip. Their classes parse those names so
-a reader can pick out the files it reads.`from_file_path`
-rejects non-zipped file with a message giving the zip's name form, and its `archive_prefix` and `partition_key` raise
-`TypeError`. A zip class's `member_filename` parses a file's name with its product's class, gives `None` for a file
+a reader can pick out the files it reads. Their classes derive from `AbstractAncillaryZippedMemberFilename`, which
+derives from `AbstractValidFilename` and not from `AbstractAncillaryDataProductFilename`. `from_file_path` rejects
+such a file on its own with a message giving the zip's name form, its `archive_prefix` raises `TypeError`, and it has
+no `partition_key`. A zip class's `member_filename` parses a file's name with its product's class, gives `None` for a file
 not in that form, such as a README or a browse image, and raises `ValueError` for a name in that form whose fields
 do not parse.
 
-| Class                        | Product                 | Form                                               | `version`                        | `revision`          |
-| ---------------------------- | ----------------------- | -------------------------------------------------- | -------------------------------- | ------------------- |
-| `ModisIgbpFilename`          | `MODIS-IGBP`            | `MCD12Q1.A2024001.h21v07.061.2025205222320.hdf`    | Collection (`061`)               | The production time |
-| `NsidcLandOceanMaskFilename` | `NSIDC-LAND-OCEAN-MASK` | `EASE2_M36km.LOCImask_land50_coast0km.964x406.bin` | `1` (NSIDC-0609 dataset version) | None                |
+| Class                                    | Product                 | Form                                               | `version`                        | `revision`          |
+| ---------------------------------------- | ----------------------- | -------------------------------------------------- | -------------------------------- | ------------------- |
+| `ModisIgbpZippedMemberFilename`          | `MODIS-IGBP`            | `MCD12Q1.A2024001.h21v07.061.2025205222320.hdf`    | Collection (`061`)               | The production time |
+| `NsidcLandOceanMaskZippedMemberFilename` | `NSIDC-LAND-OCEAN-MASK` | `EASE2_M36km.LOCImask_land50_coast0km.964x406.bin` | `1` (NSIDC-0609 dataset version) | None                |
 
 Only the global (`M`) EASE-Grid 2.0 mask grids are accepted, as `.bin`.
 
@@ -191,7 +199,7 @@ gives three properties, and its `filename_parts` give its coverage:
   `utc_start`.
 - **YEARLY.** A file applies to one UTC calendar year, and that year is its key and its coverage. An IGBP zip applies
   to the year after its data year (see [Zipped ancillary products](#zipped-ancillary-products)), so the zip of data
-  year 2025 has key `2026`.
+  year 2025 has key `2026`. It is archived under `<ProductID>/<collection>/<data YYYY>`.
 - **VERSION.** A version-partitioned product, such as an ADM, is valid over more than one day (indefinitely until the
   next version update). A Libera one is named by `LiberaVersionPartitionedDataProductFilename` with its data level
   and no time range, `LIBERA_<Level>_<ProductID>_V<Version>_R<Revision>.nc`, and archived once under

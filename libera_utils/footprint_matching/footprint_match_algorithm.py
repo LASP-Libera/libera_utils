@@ -48,6 +48,7 @@ from libera_utils.footprint_matching.readers.registry import ReaderRegistry
 from libera_utils.footprint_matching.types import OperationalMode
 from libera_utils.io.filenaming import (
     ANCILLARY_ZIPPED_MEMBER_CLASSES,
+    AbstractAncillaryDataProductFilename,
     AbstractDataProductFilename,
     AbstractValidFilename,
     LiberaDataProductFilename,
@@ -1088,7 +1089,7 @@ def manifest_files_by_product_id(manifest: Manifest) -> dict[DataProductIdentifi
                 f"The input manifest lists {name}, whose name does not parse as a Libera or ancillary data product "
                 f"filename: {error} Rename the file to its product's form, or remove it from the manifest's files."
             ) from error
-        if not isinstance(parsed, AbstractDataProductFilename):
+        if not isinstance(parsed, (AbstractDataProductFilename, AbstractAncillaryDataProductFilename)):
             raise FmatchInputError(
                 f"The input manifest lists {name}, a {type(parsed).__name__}, which is not a data product FMATCH "
                 "reads. Remove it from the manifest's files."

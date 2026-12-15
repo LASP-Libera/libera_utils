@@ -1329,7 +1329,7 @@ ANCILLARY_SAMPLES = [
         filenaming.CeresFilename,
         DataProductIdentifier.anc_ceres_noaa20_cldpix,
         "1P9test",
-        dt.date(2020, 4, 10),
+        "2020-04-10-15:00",
         "CERES-NOAA20-CLDPIX/2020/04/10",
         id="cldpix",
     ),
@@ -1338,7 +1338,7 @@ ANCILLARY_SAMPLES = [
         filenaming.CeresFilename,
         DataProductIdentifier.anc_ceres_noaa20_ssf,
         "Edition1C",
-        dt.date(2026, 6, 11),
+        "2026-06-11-00:00",
         "CERES-NOAA20-SSF/2026/06/11",
         id="ssf",
     ),
@@ -1347,7 +1347,7 @@ ANCILLARY_SAMPLES = [
         filenaming.ModisViirsDailyFilename,
         DataProductIdentifier.anc_viirs_noaa20_aod,
         "021",
-        dt.date(2026, 6, 11),
+        "2026-06-11",
         "VIIRS-NOAA20-AOD/2026/06/11",
         id="aod",
     ),
@@ -1356,7 +1356,7 @@ ANCILLARY_SAMPLES = [
         filenaming.NsidcNiseFilename,
         DataProductIdentifier.anc_nsidc_ice_snow,
         None,
-        dt.date(2026, 6, 11),
+        "2026-06-11",
         "NSIDC-ICE-SNOW/2026/06/11",
         id="nise",
     ),
@@ -1370,7 +1370,7 @@ ANCILLARY_UPSTREAM_NAMES = [
         filenaming.ModisViirsDailyFilename,
         DataProductIdentifier.anc_viirs_noaa20_cloud_properties,
         "011",
-        dt.date(2026, 5, 27),
+        "2026-05-27",
         "VIIRS-NOAA20-CLOUD-PROPERTIES/2026/05/27",
         id="cloud-properties",
     ),
@@ -1379,7 +1379,7 @@ ANCILLARY_UPSTREAM_NAMES = [
         filenaming.ModisViirsDailyFilename,
         DataProductIdentifier.anc_viirs_noaa20_brdf,
         "002",
-        dt.date(2026, 6, 2),
+        "2026-06-02",
         "VIIRS-NOAA20-BRDF/2026/06/02",
         id="brdf",
     ),
@@ -1393,9 +1393,9 @@ ALL_FILENAME_CLASSES = (
     filenaming.ManifestFilename,
     filenaming.CeresFilename,
     filenaming.ModisViirsDailyFilename,
-    filenaming.ModisIgbpFilename,
+    filenaming.ModisIgbpZippedMemberFilename,
     filenaming.NsidcNiseFilename,
-    filenaming.NsidcLandOceanMaskFilename,
+    filenaming.NsidcLandOceanMaskZippedMemberFilename,
     filenaming.Era5Filename,
     filenaming.ModisIgbpZippedFilename,
     filenaming.NsidcLandOceanMaskZippedFilename,
@@ -1415,10 +1415,70 @@ def _accepting_classes(name):
 
 
 @pytest.mark.parametrize(
-    ("sample", "filename_class", "product", "version", "applicable_date", "archive_prefix"), ANCILLARY_SAMPLES
+    ("filename_class", "base"),
+    [
+        (filenaming.CeresFilename, filenaming.AbstractAncillaryHourlyDataProductFilename),
+        (filenaming.ModisViirsDailyFilename, filenaming.AbstractAncillaryDailyDataProductFilename),
+        (filenaming.NsidcNiseFilename, filenaming.AbstractAncillaryDailyDataProductFilename),
+        (filenaming.Era5Filename, filenaming.AbstractAncillaryDailyDataProductFilename),
+        (filenaming.ModisIgbpZippedFilename, filenaming.AbstractAncillaryYearlyDataProductFilename),
+        (
+            filenaming.NsidcLandOceanMaskZippedFilename,
+            filenaming.AbstractAncillaryVersionPartitionedDataProductFilename,
+        ),
+        (filenaming.ModisIgbpZippedMemberFilename, filenaming.AbstractAncillaryZippedMemberFilename),
+        (filenaming.NsidcLandOceanMaskZippedMemberFilename, filenaming.AbstractAncillaryZippedMemberFilename),
+    ],
+)
+def test_ancillary_class_bases(filename_class, base):
+    """Each ancillary class derives from the base of its partition scheme, and none is a Libera data product class.
+
+    A file inside a zip is not an ancillary data product on its own, so its class is not an
+    ``AbstractAncillaryDataProductFilename`` and has no partition key.
+    """
+    assert filename_class.__bases__ == (base,)
+    assert not issubclass(filename_class, filenaming.AbstractDataProductFilename)
+    is_member = base is filenaming.AbstractAncillaryZippedMemberFilename
+    assert issubclass(filename_class, filenaming.AbstractAncillaryDataProductFilename) is not is_member
+    assert hasattr(filename_class, "partition_key") is not is_member
+
+
+@pytest.mark.parametrize(
+    ("member_class", "name", "bad_name"),
+    [
+        pytest.param(
+            filenaming.ModisIgbpZippedMemberFilename,
+            "MCD12Q1.A2024001.h21v07.061.2025205222320.hdf",
+            "MCD12Q1.A2024400.h21v07.061.2025205222320.hdf",
+            id="igbp-tile",
+        ),
+        pytest.param(
+            filenaming.NsidcLandOceanMaskZippedMemberFilename,
+            "EASE2_M36km.LOCImask_land50_coast0km.964x406.bin",
+            "EASE2_M36km.LOCImask_land50_coast0km.964x406.png",
+            id="land-ocean-mask-grid",
+        ),
+    ],
+)
+def test_zipped_member_path_setter_keeps_previous_path_on_rejection(member_class, name, bad_name):
+    """Setting a zip member's path to a name its class rejects raises and leaves the previous path in place.
+
+    The member also cannot be built from parts, since its name is the provider's.
+    """
+    member = member_class(name)
+
+    with pytest.raises(ValueError, match=f"is not a valid {member_class.__name__}|failed validation"):
+        member.path = bad_name
+    assert member.path.name == name
+    with pytest.raises(NotImplementedError, match="cannot build one"):
+        member_class.from_filename_parts()
+
+
+@pytest.mark.parametrize(
+    ("sample", "filename_class", "product", "version", "partition_key", "archive_prefix"), ANCILLARY_SAMPLES
 )
 def test_ancillary_sample_upstream_names_parse(
-    fmatch_real_data_path, sample, filename_class, product, version, applicable_date, archive_prefix
+    fmatch_real_data_path, sample, filename_class, product, version, partition_key, archive_prefix
 ):
     """The name each provider gives a real file is recognised as exactly one product.
 
@@ -1427,34 +1487,36 @@ def test_ancillary_sample_upstream_names_parse(
     or date, would file the data in the wrong place.
 
     For each real sample file in the test data, the provider's name (the sample's name without ``_subset``) is
-    parsed, and the test checks that only one class accepts it and that its product, version, applicable date (the
-    UTC day the file's data is for) and archive prefix (the folder it is stored under in its bucket) are the
-    expected ones.
+    parsed, and the test checks that only one class accepts it and that its product, version, partition key (the
+    UTC day, or for CERES the UTC hour, the file's data is for) and archive prefix (the folder it is stored under in
+    its bucket) are the expected ones.
     """
     sample_path = fmatch_real_data_path / sample
     assert sample_path.exists()
     _assert_upstream_name_parses(
-        sample.replace("_subset", ""), filename_class, product, version, applicable_date, archive_prefix
+        sample.replace("_subset", ""), filename_class, product, version, partition_key, archive_prefix
     )
 
 
 @pytest.mark.parametrize(
-    ("name", "filename_class", "product", "version", "applicable_date", "archive_prefix"), ANCILLARY_UPSTREAM_NAMES
+    ("name", "filename_class", "product", "version", "partition_key", "archive_prefix"), ANCILLARY_UPSTREAM_NAMES
 )
-def test_ancillary_upstream_names_parse(name, filename_class, product, version, applicable_date, archive_prefix):
-    """Each upstream name with no sample resolves to its one class, product, version, date and archive prefix."""
-    _assert_upstream_name_parses(name, filename_class, product, version, applicable_date, archive_prefix)
+def test_ancillary_upstream_names_parse(name, filename_class, product, version, partition_key, archive_prefix):
+    """Each upstream name with no sample resolves to its one class, product, version, partition key and archive
+    prefix."""
+    _assert_upstream_name_parses(name, filename_class, product, version, partition_key, archive_prefix)
 
 
-def _assert_upstream_name_parses(name, filename_class, product, version, applicable_date, archive_prefix):
-    """Assert the upstream name parses to exactly the given class, product, version, date and archive prefix."""
+def _assert_upstream_name_parses(name, filename_class, product, version, partition_key, archive_prefix):
+    """Assert the upstream name parses to exactly the given class, product, version, partition key and archive
+    prefix."""
     fn = filenaming.AbstractValidFilename.from_file_path(Path(name))
 
     assert type(fn) is filename_class
     assert _accepting_classes(name) == [filename_class]
     assert fn.data_product_id is product
     assert fn.filename_parts.version == version
-    assert getattr(fn, "applicable_date", None) == applicable_date
+    assert fn.partition_key == partition_key
     assert fn.archive_prefix == archive_prefix
 
 
@@ -1583,7 +1645,7 @@ def test_ancillary_names_give_their_coverage(name, utc_start, utc_end):
         ),
         pytest.param(
             "MCD12Q1.A2024001.h21v07.061.2025205222320.hdf",
-            filenaming.ModisIgbpFilename,
+            filenaming.ModisIgbpZippedMemberFilename,
             {
                 "tile": "h21v07",
                 "acquisition_date": dt.date(2024, 1, 1),
@@ -1593,7 +1655,7 @@ def test_ancillary_names_give_their_coverage(name, utc_start, utc_end):
         ),
         pytest.param(
             "EASE2_M03km.LOCImask_land50_coast0km.11568x4872.bin",
-            filenaming.NsidcLandOceanMaskFilename,
+            filenaming.NsidcLandOceanMaskZippedMemberFilename,
             {"resolution_km": 3.0, "columns": 11568, "rows": 4872},
             id="mask-3km",
         ),
@@ -1650,21 +1712,29 @@ def test_ancillary_names_beyond_the_samples(name, filename_class, expected):
             filenaming.ModisViirsDailyFilename,
             id="viirs-l3-tile-on-global-grid",
         ),
-        pytest.param("MCD12Q1.A2024001.061.2025205222320.hdf", filenaming.ModisIgbpFilename, id="igbp-no-tile"),
-        pytest.param("MCD12Q1.A2024001.h21v07.061.2025205222320.nc", filenaming.ModisIgbpFilename, id="igbp-extension"),
         pytest.param(
-            "MCD12Q1.A2024001.h21v07.061.2025366222320.hdf", filenaming.ModisIgbpFilename, id="igbp-production-doy-366"
+            "MCD12Q1.A2024001.061.2025205222320.hdf", filenaming.ModisIgbpZippedMemberFilename, id="igbp-no-tile"
+        ),
+        pytest.param(
+            "MCD12Q1.A2024001.h21v07.061.2025205222320.nc",
+            filenaming.ModisIgbpZippedMemberFilename,
+            id="igbp-extension",
+        ),
+        pytest.param(
+            "MCD12Q1.A2024001.h21v07.061.2025366222320.hdf",
+            filenaming.ModisIgbpZippedMemberFilename,
+            id="igbp-production-doy-366",
         ),
         pytest.param("NISE_SSMISF18_20260610.HDFEOS", filenaming.NsidcNiseFilename, id="nise-sensor"),
         pytest.param("NISE_AMSR2_20260231.HDFEOS", filenaming.NsidcNiseFilename, id="nise-date"),
         pytest.param(
             "EASE2_T6.25km.LOCImask_land50_coast0km.5552x2160.bin",
-            filenaming.NsidcLandOceanMaskFilename,
+            filenaming.NsidcLandOceanMaskZippedMemberFilename,
             id="mask-temperate-grid",
         ),
         pytest.param(
             "EASE2_M36km.LOCImask_land50_coast0km.964x406.png",
-            filenaming.NsidcLandOceanMaskFilename,
+            filenaming.NsidcLandOceanMaskZippedMemberFilename,
             id="mask-browse-image",
         ),
         pytest.param(
@@ -1785,7 +1855,7 @@ def test_igbp_zip_named_out_of_form_is_told_its_form(name):
             "2026",
             dt.datetime(2026, 1, 1, tzinfo=dt.UTC),
             dt.datetime(2027, 1, 1, tzinfo=dt.UTC),
-            "MODIS-IGBP/061",
+            "MODIS-IGBP/061/2025",
             id="igbp",
         ),
         pytest.param(
@@ -1826,7 +1896,7 @@ def test_zipped_name_parses(name, filename_class, product, version, partition_ke
     assert fn.filename_parts.utc_end == utc_end
     assert fn.archive_prefix == archive_prefix
     assert fn.generate_prefixed_path("s3://bucket") == S3Path(f"s3://bucket/{archive_prefix}/{name}")
-    assert not isinstance(fn, filenaming.DailyAncillaryDataProductFilename)
+    assert not isinstance(fn, filenaming.AbstractAncillaryDailyDataProductFilename)
 
 
 def test_igbp_zip_applies_to_the_year_after_its_data():
@@ -1870,7 +1940,7 @@ ARCHIVE_MEMBER_SAMPLES = [
     pytest.param(
         FMATCH_REAL_ZIP_MEMBER_SAMPLES[DataProductIdentifier.anc_modis_igbp],
         FMATCH_REAL_ZIP_NAMES[DataProductIdentifier.anc_modis_igbp],
-        filenaming.ModisIgbpFilename,
+        filenaming.ModisIgbpZippedMemberFilename,
         DataProductIdentifier.anc_modis_igbp,
         "061",
         id="igbp",
@@ -1878,7 +1948,7 @@ ARCHIVE_MEMBER_SAMPLES = [
     pytest.param(
         FMATCH_REAL_ZIP_MEMBER_SAMPLES[DataProductIdentifier.anc_nsidc_land_ocean_mask],
         FMATCH_REAL_ZIP_NAMES[DataProductIdentifier.anc_nsidc_land_ocean_mask],
-        filenaming.NsidcLandOceanMaskFilename,
+        filenaming.NsidcLandOceanMaskZippedMemberFilename,
         DataProductIdentifier.anc_nsidc_land_ocean_mask,
         "1",
         id="land-ocean-mask",
@@ -1898,8 +1968,8 @@ def test_zipped_member_sample_names_parse_only_inside_their_zip(
 
     For a real tile and a real grid from the test data, the provider's name is parsed through its zip's
     ``member_filename``, from inside a directory of the zip. It must come back as the product's member class with
-    the right product and version and no coverage. Asking for its archive prefix or partition key must raise
-    ``TypeError``, and parsing the loose name with ``from_file_path`` must raise ``ValueError`` naming the zip's
+    the right product and version and no coverage. Asking for its archive prefix must raise ``TypeError``, it
+    must have no partition key, and parsing the loose name with ``from_file_path`` must raise ``ValueError`` naming the zip's
     form.
     """
     sample_path = fmatch_real_data_path / sample
@@ -1917,8 +1987,7 @@ def test_zipped_member_sample_names_parse_only_inside_their_zip(
     assert member.filename_parts.utc_end is None
     with pytest.raises(TypeError, match="archived as a whole"):
         _ = member.archive_prefix
-    with pytest.raises(TypeError, match="partitioned as a whole"):
-        _ = member.partition_key
+    assert not hasattr(member, "partition_key")
     with pytest.raises(ValueError, match="ingested only inside a zip named") as excinfo:
         filenaming.AbstractValidFilename.from_file_path(upstream_name)
     assert ZIPPED_FORMS[product] in str(excinfo.value)
@@ -1991,7 +2060,11 @@ def test_zipped_member_filename_is_none_for_other_files(archive_name, member_nam
 @pytest.mark.parametrize(
     ("member_name", "message"),
     [
-        pytest.param("MCD12Q1.A2024400.h21v07.061.2025205222320.hdf", "is not a valid ModisIgbpFilename", id="doy-400"),
+        pytest.param(
+            "MCD12Q1.A2024400.h21v07.061.2025205222320.hdf",
+            "is not a valid ModisIgbpZippedMemberFilename",
+            id="doy-400",
+        ),
         pytest.param(
             "AERDB_D3_VIIRS_NOAA20.A2026270.021.2026274001051.nc",
             "Construct it with ModisViirsDailyFilename",
@@ -2020,11 +2093,11 @@ def test_zipped_member_filename_raises_for_a_damaged_member(member_name, message
         pytest.param(
             filenaming.ModisViirsDailyFilename,
             "MCD12Q1.A2024001.h21v07.061.2025205222320.hdf",
-            "Parse a tile with ModisIgbpFilename, and ingest a year's tiles in one zip named",
+            "Parse a tile with ModisIgbpZippedMemberFilename, and ingest a year's tiles in one zip named",
             id="igbp-tile-as-daily",
         ),
         pytest.param(
-            filenaming.ModisIgbpFilename,
+            filenaming.ModisIgbpZippedMemberFilename,
             "AERDB_D3_VIIRS_NOAA20.A2026270.021.2026274001051.nc",
             "Construct it with ModisViirsDailyFilename",
             id="daily-product-as-igbp-tile",

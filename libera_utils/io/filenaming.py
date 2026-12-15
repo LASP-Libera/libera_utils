@@ -1717,7 +1717,7 @@ class ManifestFilename(AbstractValidFilename):
         return SimpleNamespace(**d)
 
 
-class AncillaryDataProductFilename(AbstractDataProductFilename):
+class AbstractAncillaryDataProductFilename(AbstractValidFilename):
     """Abstract base for the filenames of external ancillary products, named by their upstream provider.
 
     These classes parse provider names and do not build them. Setting the path parses every field, so a name
@@ -1804,24 +1804,20 @@ class AncillaryDataProductFilename(AbstractDataProductFilename):
         return self.filename_parts.data_product_id
 
     @property
+    @abstractmethod
     def partition_key(self) -> str:
-        """The file's partition key in its product's scheme.
+        """The key of the partition this file belongs to, which is its Dagster partition key.
 
-        A DAILY file's key is its applicable date, ``YYYY-MM-DD``; an HOURLY file's the start of its hour,
-        ``YYYY-MM-DD-HH:MM`` UTC; a YEARLY file's the year it applies to, ``YYYY``; a VERSION file's its upstream
-        version.
+        It is formatted by the ``key_format`` of the product's :class:`~libera_utils.constants.PartitionScheme`,
+        with times in UTC, or is the upstream version for a version-partitioned product. Each scheme's base class
+        documents its key.
 
         Returns
         -------
         str
             The partition key
         """
-        scheme = self.data_product_id.partition_scheme
-        if scheme is PartitionScheme.VERSION:
-            return self.filename_parts.version
-        if scheme is PartitionScheme.DAILY:
-            return _format_partition_key(scheme, self.filename_parts.applicable_date)
-        return _format_partition_key(scheme, self.filename_parts.utc_start)
+        raise NotImplementedError()
 
     @property
     def version(self) -> str | None:
@@ -1873,23 +1869,33 @@ class AncillaryDataProductFilename(AbstractDataProductFilename):
         raise NotImplementedError(f"{cls.__name__} parses names given by an upstream provider and cannot build one.")
 
 
-class DailyAncillaryDataProductFilename(AncillaryDataProductFilename):
-    """Abstract base for ancillary products whose filename names the UTC day the data apply to.
+class AbstractAncillaryDailyDataProductFilename(AbstractAncillaryDataProductFilename):
+    """Abstract base for ancillary products partitioned by UTC day (``PartitionScheme.DAILY``).
 
-    The file is archived under ``<ProductID>/YYYY/MM/DD`` for that day, keeping its upstream name. ``utc_start`` /
-    ``utc_end`` are the period the file is used for: the applicable day where the name carries no span (VIIRS L3,
-    NISE), and the span the name carries otherwise (the CERES hour, the ERA5 steps).
+    The filename names the UTC day the data apply to. The file is archived under ``<ProductID>/YYYY/MM/DD`` for that
+    day, keeping its upstream name. ``utc_start`` / ``utc_end`` are the period the file is used for: the applicable
+    day where the name carries no span (VIIRS L3, NISE), and the span the name carries otherwise (the ERA5 steps).
     """
 
     @property
     def applicable_date(self) -> date:
         """The UTC date the file's data apply to, as named in the filename.
 
-        A granule shorter than a day (hourly CERES) or computed from more than a day
-        (the VIIRS BRDF composite) takes the date its name gives: the start date, or the BRDF composite's ``A``
-        (acquisition) date.
+        A granule computed from more than a day (the VIIRS BRDF composite) takes the date its name gives, the BRDF
+        composite's ``A`` (acquisition) date.
         """
         return self.filename_parts.applicable_date
+
+    @property
+    def partition_key(self) -> str:
+        """The applicable date, ``YYYY-MM-DD``.
+
+        Returns
+        -------
+        str
+            The partition key
+        """
+        return _format_partition_key(PartitionScheme.DAILY, self.applicable_date)
 
     @property
     def archive_prefix(self) -> str:
@@ -1900,7 +1906,32 @@ class DailyAncillaryDataProductFilename(AncillaryDataProductFilename):
         )
 
 
-class CeresFilename(DailyAncillaryDataProductFilename):
+class AbstractAncillaryHourlyDataProductFilename(AbstractAncillaryDataProductFilename):
+    """Abstract base for ancillary products partitioned by UTC hour (``PartitionScheme.HOURLY``).
+
+    The filename names the hour its data cover, from ``utc_start`` to ``utc_end``. The file is archived under
+    ``<ProductID>/YYYY/MM/DD`` for the UTC day of ``utc_start``, keeping its upstream name.
+    """
+
+    @property
+    def archive_prefix(self) -> str:
+        """Archive prefix ``<ProductID>/YYYY/MM/DD`` from the UTC day of ``utc_start``"""
+        utc_start = self.filename_parts.utc_start
+        return f"{self.data_product_id}/{utc_start.year:04d}/{utc_start.month:02d}/{utc_start.day:02d}"
+
+    @property
+    def partition_key(self) -> str:
+        """The start of the file's hour, ``YYYY-MM-DD-HH:MM`` UTC.
+
+        Returns
+        -------
+        str
+            The partition key
+        """
+        return _format_partition_key(PartitionScheme.HOURLY, self.filename_parts.utc_start)
+
+
+class CeresFilename(AbstractAncillaryHourlyDataProductFilename):
     """Filename class for NOAA-20 CERES Level 2 products from NASA Langley ASDC.
 
     Form: ``CER_<product>_<platform and instruments>_<production strategy>_<configuration code>.<YYYYMMDDHH>.nc``,
@@ -1912,8 +1943,7 @@ class CeresFilename(DailyAncillaryDataProductFilename):
     - ``revision`` is ``None``: the name carries none.
       :func:`~libera_utils.io.ancillary_metadata.read_ancillary_file_metadata` reads it from the file's
       ``date_created`` (SSF) or ``processTime`` (CLDPIX).
-    - ``utc_start`` is the start of the hour and ``utc_end`` the start of the next; ``applicable_date`` is the UTC
-      date of ``utc_start``.
+    - ``utc_start`` is the start of the hour and ``utc_end`` the start of the next.
     """
 
     _regex = CERES_REGEX
@@ -1945,7 +1975,6 @@ class CeresFilename(DailyAncillaryDataProductFilename):
             revision=None,
             utc_start=utc_start,
             utc_end=utc_start + timedelta(hours=1),
-            applicable_date=utc_start.date(),
         )
 
 
@@ -2000,14 +2029,14 @@ def _parse_modis_viirs_name(d: dict[str, Any]) -> SimpleNamespace:
     )
 
 
-class ModisViirsDailyFilename(DailyAncillaryDataProductFilename):
+class ModisViirsDailyFilename(AbstractAncillaryDailyDataProductFilename):
     """Filename class for the daily MODIS and VIIRS products from NASA LAADS DAAC and LP DAAC.
 
     Form (EOSDIS short name): ``<short name>.A<YYYYDDD>.<collection>.<production YYYYDDDHHMMSS>.<extension>``,
     e.g. ``AERDB_D3_VIIRS_NOAA20.A2026270.021.2026274001051.nc``. The products are the NOAA-20 VIIRS Deep Blue
     aerosol (``AERDB_D3_VIIRS_NOAA20``), cloud properties (``CLDPROP_D3_VIIRS_NOAA20``) and BRDF (``VJ143C1``)
     daily grids; the yearly MCD12Q1 land cover map in the same form is named by
-    :class:`~libera_utils.io.filenaming.ModisIgbpFilename`.
+    :class:`~libera_utils.io.filenaming.ModisIgbpZippedMemberFilename`.
 
     - ``applicable_date`` is the ``A`` (acquisition) date, and ``utc_start`` / ``utc_end`` span that day. The BRDF
       composite (``VJ143C1``), issued daily from several days of retrievals, is keyed and covers its ``A`` date
@@ -2042,7 +2071,7 @@ class ModisViirsDailyFilename(DailyAncillaryDataProductFilename):
         if parts.data_product_id is DataProductIdentifier.anc_modis_igbp:
             raise _NamedFormError(
                 f"{parts.short_name} is the yearly IGBP land cover map, which has no applicable date. Parse a tile "
-                "with ModisIgbpFilename, and ingest a year's tiles in one zip named "
+                "with ModisIgbpZippedMemberFilename, and ingest a year's tiles in one zip named "
                 f"{_zipped_form(parts.data_product_id)} (ModisIgbpZippedFilename)"
             )
         parts.applicable_date = parts.acquisition_date
@@ -2053,7 +2082,7 @@ class ModisViirsDailyFilename(DailyAncillaryDataProductFilename):
         return parts
 
 
-class AncillaryZippedMemberFilename(AncillaryDataProductFilename):
+class AbstractAncillaryZippedMemberFilename(AbstractValidFilename):
     """Abstract base for the files of an ancillary product that is ingested only as a zip.
 
     IGBP's tiles and the land/ocean mask's grids are ingested inside a zip the SDC names, parsed by
@@ -2062,7 +2091,105 @@ class AncillaryZippedMemberFilename(AncillaryDataProductFilename):
     a file inside that zip, so a reader can pick out the files it reads. A file of this kind is not ingested on its
     own, so :meth:`~libera_utils.io.filenaming.AbstractValidFilename.from_file_path` does not return one, and it has
     no archive prefix or partition key. ``utc_start`` / ``utc_end`` are ``None``: the name gives no coverage.
+
+    These classes parse provider names and do not build them. Setting the path parses every field, so a name whose
+    fields do not form a real date or time is rejected when the object is created.
     """
+
+    @AbstractValidFilename.path.setter
+    def path(self, new_path: str | PathType):
+        """Set the path, rejecting a name whose date or time fields do not form a real UTC instant.
+
+        The name is parsed before it is assigned, so a rejected path leaves the previous path in place.
+
+        Parameters
+        ----------
+        new_path : str | PathType
+            Path to the file inside the zip.
+
+        Raises
+        ------
+        ValueError
+            If the name does not match the class's pattern, or a date or time field is not a real UTC instant.
+        """
+        if isinstance(new_path, str):
+            _new_path: PathType = cast(PathType, AnyPath(new_path))
+        else:
+            _new_path = new_path
+        parts = self.regex_match(_new_path)
+        try:
+            self._parse_match(parts)
+        except ValueError as err:
+            next_action = (
+                "" if isinstance(err, (_NamedFormError, _RejectedNameError)) else " Correct the field in the name."
+            )
+            error_type = _RejectedNameError if isinstance(err, _RejectedNameError) else ValueError
+            raise error_type(
+                f"Proposed path {_new_path} is not a valid {type(self).__name__}: {err}.{next_action}"
+            ) from err
+        self._path = _new_path
+
+    def _parse_filename_parts(self):
+        """Parse the filename parts into objects from regex matched strings
+
+        Returns
+        -------
+        : types.SimpleNamespace
+            namespace object containing filename parts as parsed objects
+        """
+        return self._parse_match(self.regex_match(self.path))
+
+    @staticmethod
+    @abstractmethod
+    def _parse_match(d: dict[str, Any]) -> SimpleNamespace:
+        """Parse regex matched filename parts into objects
+
+        Parameters
+        ----------
+        d : dict
+            Named groups from matching the filename regex
+
+        Returns
+        -------
+        : types.SimpleNamespace
+            namespace object containing filename parts as parsed objects, including ``data_product_id`` and
+            ``version``
+
+        Raises
+        ------
+        ValueError
+            If a field does not parse to a valid value.
+        """
+        raise NotImplementedError()
+
+    @property
+    def data_product_id(self) -> DataProductIdentifier:
+        """Property that contains the DataProductIdentifier the filename names"""
+        return self.filename_parts.data_product_id
+
+    @property
+    def version(self) -> str | None:
+        """The file's version as its name gives it, or the dataset version where the name carries none.
+
+        Each class documents its value.
+
+        Returns
+        -------
+        str | None
+            The version
+        """
+        return self.filename_parts.version
+
+    @property
+    def revision(self) -> datetime | None:
+        """The UTC production or creation time the name carries.
+
+        Returns
+        -------
+        datetime.datetime | None
+            The timezone-aware UTC revision time, or None when the name carries none
+        """
+        return self.filename_parts.revision
 
     @property
     def archive_prefix(self) -> NoReturn:
@@ -2078,22 +2205,33 @@ class AncillaryZippedMemberFilename(AncillaryDataProductFilename):
             "of the zip's filename class."
         )
 
-    @property
-    def partition_key(self) -> NoReturn:
-        """Not supported, since the file is partitioned inside its zip, not on its own.
+    @classmethod
+    def from_filename_parts(cls, *args: Any, **kwargs: Any) -> NoReturn:
+        """Not supported: upstream names are parsed, not built.
 
         Raises
         ------
-        TypeError
+        NotImplementedError
             Always.
         """
-        raise TypeError(
-            f"{type(self).__name__} names a file inside a zip, which is partitioned as a whole. Use the "
-            "partition_key of the zip's filename class."
+        raise NotImplementedError(
+            f"{cls.__name__} parses names given by an upstream provider and cannot build one. "
+            "Construct it from an existing file path instead."
         )
 
+    @classmethod
+    def _format_filename_parts(cls, *args: Any, **kwargs: Any) -> NoReturn:
+        """Not supported: upstream names are parsed, not built.
 
-class ModisIgbpFilename(AncillaryZippedMemberFilename):
+        Raises
+        ------
+        NotImplementedError
+            Always.
+        """
+        raise NotImplementedError(f"{cls.__name__} parses names given by an upstream provider and cannot build one.")
+
+
+class ModisIgbpZippedMemberFilename(AbstractAncillaryZippedMemberFilename):
     """Filename class for a tile of the MODIS land cover type map (MCD12Q1) from NASA LP DAAC, the IGBP source.
 
     Form (EOSDIS short name): ``MCD12Q1.A<YYYYDDD>.<tile>.<collection>.<production YYYYDDDHHMMSS>.hdf``,
@@ -2141,7 +2279,7 @@ class ModisIgbpFilename(AncillaryZippedMemberFilename):
         return parts
 
 
-class NsidcNiseFilename(DailyAncillaryDataProductFilename):
+class NsidcNiseFilename(AbstractAncillaryDailyDataProductFilename):
     """Filename class for the NSIDC Near-real-time Ice and Snow Extent from AMSR2 (NISE_A2).
 
     Form: ``NISE_AMSR2_<YYYYMMDD>.HDFEOS``, e.g. ``NISE_AMSR2_20260610.HDFEOS``. ``applicable_date`` is the named
@@ -2184,7 +2322,7 @@ class NsidcNiseFilename(DailyAncillaryDataProductFilename):
         )
 
 
-class NsidcLandOceanMaskFilename(AncillaryZippedMemberFilename):
+class NsidcLandOceanMaskZippedMemberFilename(AbstractAncillaryZippedMemberFilename):
     """Filename class for a grid of the NSIDC EASE-Grid 2.0 Land-Ocean-Coastline-Ice Masks (NSIDC-0609).
 
     Form: ``EASE2_M<resolution>km.LOCImask_land50_coast0km.<columns>x<rows>.bin``, a global (``M``) grid at
@@ -2224,7 +2362,7 @@ class NsidcLandOceanMaskFilename(AncillaryZippedMemberFilename):
         )
 
 
-def _zipped_member_filename(product: DataProductIdentifier, name: str) -> AncillaryZippedMemberFilename | None:
+def _zipped_member_filename(product: DataProductIdentifier, name: str) -> AbstractAncillaryZippedMemberFilename | None:
     """Parse the name of a file in a zip as one of the product's files.
 
     Parameters
@@ -2237,7 +2375,7 @@ def _zipped_member_filename(product: DataProductIdentifier, name: str) -> Ancill
 
     Returns
     -------
-    : AncillaryZippedMemberFilename | None
+    : AbstractAncillaryZippedMemberFilename | None
         The parsed name, or ``None`` if the name is not in the form of the product's files (a browse image, a README
         the provider ships alongside them, or another product's file).
 
@@ -2254,7 +2392,36 @@ def _zipped_member_filename(product: DataProductIdentifier, name: str) -> Ancill
     return member_class(member_name)
 
 
-class ModisIgbpZippedFilename(AncillaryDataProductFilename):
+class AbstractAncillaryYearlyDataProductFilename(AbstractAncillaryDataProductFilename):
+    """Abstract base for ancillary products partitioned by UTC calendar year (``PartitionScheme.YEARLY``).
+
+    A file applies to one year, ``applicable_year``, which is its partition key. ``utc_start`` / ``utc_end`` span
+    that year. The file is archived under ``<ProductID>/<version>/<data YYYY>``, the year its data describe.
+    """
+
+    @property
+    def applicable_year(self) -> int:
+        """The UTC calendar year the file is used for."""
+        return self.filename_parts.applicable_year
+
+    @property
+    def archive_prefix(self) -> str:
+        """Archive prefix ``<ProductID>/<version>/<data YYYY>``"""
+        return f"{self.data_product_id}/{self.version}/{self.filename_parts.data_year:04d}"
+
+    @property
+    def partition_key(self) -> str:
+        """The applicable year, ``YYYY``.
+
+        Returns
+        -------
+        str
+            The partition key
+        """
+        return _format_partition_key(PartitionScheme.YEARLY, self.filename_parts.utc_start)
+
+
+class ModisIgbpZippedFilename(AbstractAncillaryYearlyDataProductFilename):
     """Filename class for the zip of one year's IGBP land cover map, the MCD12Q1 tiles from NASA LP DAAC.
 
     The SDC zips the tiles of one map into one file and names it
@@ -2270,19 +2437,14 @@ class ModisIgbpZippedFilename(AncillaryDataProductFilename):
     - ``revision`` is the UTC time the SDC built the zip, ``R`` followed by ``YYYYMMDDTHHMMSSffffff``. A map the
       provider produces again is zipped as a newer revision of the same partition.
 
-    The zip is archived under ``<ProductID>/<collection>``, e.g. ``MODIS-IGBP/061``. The tiles inside keep their
-    provider's names; :meth:`member_filename` parses one with
-    :class:`~libera_utils.io.filenaming.ModisIgbpFilename`.
+    The zip is archived under ``<ProductID>/<collection>/<data YYYY>``, e.g. ``MODIS-IGBP/061/2025``. The tiles
+    inside keep their provider's names; :meth:`member_filename` parses one with
+    :class:`~libera_utils.io.filenaming.ModisIgbpZippedMemberFilename`.
     """
 
     _regex = MODIS_IGBP_ZIPPED_REGEX
 
-    @property
-    def archive_prefix(self) -> str:
-        """Archive prefix ``<ProductID>/<collection>``"""
-        return f"{self.data_product_id}/{self.version}"
-
-    def member_filename(self, name: str) -> AncillaryZippedMemberFilename | None:
+    def member_filename(self, name: str) -> AbstractAncillaryZippedMemberFilename | None:
         """Parse the name of a file in the zip as an MCD12Q1 tile.
 
         Parameters
@@ -2292,7 +2454,7 @@ class ModisIgbpZippedFilename(AncillaryDataProductFilename):
 
         Returns
         -------
-        : AncillaryZippedMemberFilename | None
+        : AbstractAncillaryZippedMemberFilename | None
             The parsed name, or ``None`` if the name is not an MCD12Q1 tile's.
 
         Raises
@@ -2346,7 +2508,7 @@ class ModisIgbpZippedFilename(AncillaryDataProductFilename):
         )
 
 
-class AncillaryVersionPartitionedFilename(AncillaryDataProductFilename):
+class AbstractAncillaryVersionPartitionedDataProductFilename(AbstractAncillaryDataProductFilename):
     """Abstract base for the filenames of ancillary products partitioned by version (``PartitionScheme.VERSION``).
 
     A file of such a product is used at every time until its next version, so ``utc_start`` / ``utc_end`` are
@@ -2358,8 +2520,19 @@ class AncillaryVersionPartitionedFilename(AncillaryDataProductFilename):
         """Archive prefix ``<ProductID>/<version>``"""
         return f"{self.data_product_id}/{self.version}"
 
+    @property
+    def partition_key(self) -> str:
+        """The upstream version.
 
-class NsidcLandOceanMaskZippedFilename(AncillaryVersionPartitionedFilename):
+        Returns
+        -------
+        str
+            The partition key
+        """
+        return self.version
+
+
+class NsidcLandOceanMaskZippedFilename(AbstractAncillaryVersionPartitionedDataProductFilename):
     """Filename class for the zip of one version of the NSIDC EASE-Grid 2.0 Land-Ocean-Coastline-Ice Masks
     (NSIDC-0609).
 
@@ -2371,12 +2544,12 @@ class NsidcLandOceanMaskZippedFilename(AncillaryVersionPartitionedFilename):
     - ``revision`` is the UTC time the SDC built the zip, ``R`` followed by ``YYYYMMDDTHHMMSSffffff``.
 
     The grids inside keep their provider's names; :meth:`member_filename` parses one with
-    :class:`~libera_utils.io.filenaming.NsidcLandOceanMaskFilename`.
+    :class:`~libera_utils.io.filenaming.NsidcLandOceanMaskZippedMemberFilename`.
     """
 
     _regex = NSIDC_LAND_OCEAN_MASK_ZIPPED_REGEX
 
-    def member_filename(self, name: str) -> AncillaryZippedMemberFilename | None:
+    def member_filename(self, name: str) -> AbstractAncillaryZippedMemberFilename | None:
         """Parse the name of a file in the zip as an NSIDC-0609 grid.
 
         Parameters
@@ -2386,7 +2559,7 @@ class NsidcLandOceanMaskZippedFilename(AncillaryVersionPartitionedFilename):
 
         Returns
         -------
-        : AncillaryZippedMemberFilename | None
+        : AbstractAncillaryZippedMemberFilename | None
             The parsed name, or ``None`` if the name is not a global grid's (a browse image, or a temperate grid).
         """
         return _zipped_member_filename(self.data_product_id, name)
@@ -2420,13 +2593,13 @@ class NsidcLandOceanMaskZippedFilename(AncillaryVersionPartitionedFilename):
 
 
 # The filename class of the files inside each zipped ancillary product, keyed by product.
-ANCILLARY_ZIPPED_MEMBER_CLASSES: dict[DataProductIdentifier, type[AncillaryZippedMemberFilename]] = {
-    DataProductIdentifier.anc_modis_igbp: ModisIgbpFilename,
-    DataProductIdentifier.anc_nsidc_land_ocean_mask: NsidcLandOceanMaskFilename,
+ANCILLARY_ZIPPED_MEMBER_CLASSES: dict[DataProductIdentifier, type[AbstractAncillaryZippedMemberFilename]] = {
+    DataProductIdentifier.anc_modis_igbp: ModisIgbpZippedMemberFilename,
+    DataProductIdentifier.anc_nsidc_land_ocean_mask: NsidcLandOceanMaskZippedMemberFilename,
 }
 
 
-class Era5Filename(DailyAncillaryDataProductFilename):
+class Era5Filename(AbstractAncillaryDailyDataProductFilename):
     """Filename class for ERA5 files the SDC requests from the Copernicus Climate Data Store (CDS).
 
     The CDS gives downloads no consistent name, so the SDC names them, following the Libera data product form:
