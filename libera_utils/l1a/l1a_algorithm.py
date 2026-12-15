@@ -31,6 +31,7 @@ from cloudpathlib import AnyPath, S3Path
 
 from libera_utils.constants import DataLevel, DataProductIdentifier, LiberaApid, ProcessingStepIdentifier
 from libera_utils.io.filenaming import (
+    LIBERA_GROUND_CCSDS_REGEX,
     AbstractValidFilename,
     L0Filename,
     LiberaDataProductFilename,
@@ -232,7 +233,10 @@ def _classify_l0_files(paths: list[str], apid: LiberaApid) -> bool:
     for path in paths:
         name = AnyPath(path).name
         try:
-            filename = AbstractValidFilename.from_file_path(path)
+            if LIBERA_GROUND_CCSDS_REGEX.match(name):
+                filename = LiberaGroundCcsdsFilename(path)
+            else:
+                filename = AbstractValidFilename.from_file_path(path)
         except ValueError as err:
             raise ValueError(
                 f"Input manifest file {name} is not named as an L0 PDS file or a ground-test capture: {err} List only "

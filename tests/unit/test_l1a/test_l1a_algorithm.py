@@ -103,7 +103,7 @@ class TestRefusals:
             pytest.param("notes.txt", "is not named as an L0 PDS file or a ground-test capture", id="not-l0"),
             pytest.param(
                 "LIBERA_SDC_1057_ccsds_2025_318_13_16_34",
-                "is not named as an L0 PDS file or a ground-test capture: Unable to create a valid filename",
+                "is not named as an L0 PDS file or a ground-test capture: Bin start",
                 id="misnamed-capture",
             ),
             pytest.param(FLIGHT_SC_POS, "is a file of SC-POS-PDS, not NOM-HK-PDS", id="other-apid"),
