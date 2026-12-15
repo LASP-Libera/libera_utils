@@ -112,7 +112,7 @@ For example, `MODIS-IGBP_061_2025_R20261020T120000000000.zip` applies to 2026 an
 
 The files inside a zip keep their providers' names, in any directory of the zip. Their classes parse those names so
 a reader can pick out the files it reads. Their classes derive from `AbstractAncillaryZippedMemberFilename`, which
-derives from `AbstractValidFilename` and not from `AbstractAncillaryDataProductFilename`. `from_file_path` rejects
+derives from `AbstractValidFilename`. `from_file_path` rejects
 such a file on its own with a message giving the zip's name form, its `archive_prefix` raises `TypeError`, and it has
 no `partition_key`. A zip class's `member_filename` parses a file's name with its product's class, gives `None` for a file
 not in that form, such as a README or a browse image, and raises `ValueError` for a name in that form whose fields
