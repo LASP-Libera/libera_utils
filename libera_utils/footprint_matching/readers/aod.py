@@ -127,10 +127,10 @@ class VIIRSAODReader(StaticReader):
     """
 
     READER_KEY: str = "VIIRS_AOD"
-    PRODUCT_ID: DataProductIdentifier = DataProductIdentifier.anc_viirs_noaa20_aod
+    PRODUCT_ID: DataProductIdentifier = DataProductIdentifier.anc_viirs_aod
     # Deep Blue single-sensor product for VIIRS aboard NOAA-20 (JPSS-1).
-    # TODO[LIBSDC-899]: decide whether NOAA-22 VIIRS replaces NOAA-20 here (a cutover of this reader) or gets a
-    # second reader.
+    # TODO[LIBSDC-899]: once NOAA-22 VIIRS data is available, map its upstream name to this product in filenaming.py
+    # and set INSTRUMENT.
     INSTRUMENT: str = "NOAA20"
     RESOLUTION_KM: float = 111.0
     TIME_MATCH: TimeMatch = TimeMatch.DAILY

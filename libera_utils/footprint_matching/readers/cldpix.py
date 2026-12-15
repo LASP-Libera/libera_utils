@@ -326,11 +326,11 @@ class CLDPIXReader(PassReader):
     """
 
     READER_KEY: str = "CLDPIX"
-    PRODUCT_ID: DataProductIdentifier = DataProductIdentifier.anc_ceres_noaa20_cldpix
+    PRODUCT_ID: DataProductIdentifier = DataProductIdentifier.anc_ceres_cldpix
     # CLDPIX imager-pixel cloud retrievals read here are the NOAA-20 stream
     # (CER_CLDPIX_NOAA20-VIIRS).
-    # TODO[LIBSDC-899]: decide whether the NOAA-22 stream replaces NOAA-20 here (a cutover of this reader) or gets
-    # a second reader.
+    # TODO[LIBSDC-899]: once the NOAA-22 stream is available, map its upstream name to this product in filenaming.py
+    # and set INSTRUMENT.
     INSTRUMENT: str = "NOAA20"
     RESOLUTION_KM: float = 1.0
     TIME_MATCH: TimeMatch = TimeMatch.NEAREST_PASS

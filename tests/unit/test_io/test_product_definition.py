@@ -169,7 +169,7 @@ class TestLiberaDataProductDefinition:
         assert type(fn) is LiberaDataProductFilename
         assert fn.partition_key == "20240101T000000"
 
-    @pytest.mark.parametrize(("product_id", "scheme"), [("SC-POS-PDS", "TWO_HOUR"), ("CERES-NOAA20-CLDPIX", "HOURLY")])
+    @pytest.mark.parametrize(("product_id", "scheme"), [("SC-POS-PDS", "TWO_HOUR"), ("CERES-CLDPIX", "HOURLY")])
     def test_generate_filename_rejects_a_scheme_the_sdc_does_not_write(
         self, test_product_definition, test_dataset, product_id, scheme
     ):

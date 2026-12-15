@@ -173,14 +173,14 @@ LIBERA_VERSION_PARTITIONED_DATA_PRODUCT_REGEX = re.compile(
 
 # External ancillary products are ingested under the names their upstream providers give them. Each pattern below
 # is the provider's distribution name, as on the files in tests/test_data/footprint_matching, except ERA5, whose
-# downloads the SDC names (see Era5Filename). The CERES and VIIRS patterns fix the NOAA-20 platform their
-# identifiers name.
+# downloads the SDC names (see Era5Filename). The CERES and VIIRS patterns are NOAA-20's; another platform's name
+# is added here mapped to the same identifier.
 
 # NOAA-20 CERES Level 2 products from NASA Langley ASDC: the collection part of the name, mapped to its identifier.
 # The footprint matching CERES SSF reader consumes the CER_SSF files and its CLDPIX reader the CER_CLDPIX files.
 _CERES_PRODUCTS = {
-    "CER_SSF_NOAA20-FM6-VIIRS": DataProductIdentifier.anc_ceres_noaa20_ssf,
-    "CER_CLDPIX_NOAA20-VIIRS": DataProductIdentifier.anc_ceres_noaa20_cldpix,
+    "CER_SSF_NOAA20-FM6-VIIRS": DataProductIdentifier.anc_ceres_ssf,
+    "CER_CLDPIX_NOAA20-VIIRS": DataProductIdentifier.anc_ceres_cldpix,
 }
 
 CERES_REGEX = re.compile(
@@ -196,9 +196,9 @@ CERES_REGEX = re.compile(
 # provider gives it, and whether the name carries a sinusoidal tile (``h21v07``). MCD12Q1 is a yearly tiled map;
 # the others are daily global grids.
 _MODIS_VIIRS_PRODUCTS = {
-    "AERDB_D3_VIIRS_NOAA20": (DataProductIdentifier.anc_viirs_noaa20_aod, "nc", False),
-    "CLDPROP_D3_VIIRS_NOAA20": (DataProductIdentifier.anc_viirs_noaa20_cloud_properties, "nc", False),
-    "VJ143C1": (DataProductIdentifier.anc_viirs_noaa20_brdf, "h5", False),
+    "AERDB_D3_VIIRS_NOAA20": (DataProductIdentifier.anc_viirs_aod, "nc", False),
+    "CLDPROP_D3_VIIRS_NOAA20": (DataProductIdentifier.anc_viirs_cloud_properties, "nc", False),
+    "VJ143C1": (DataProductIdentifier.anc_viirs_brdf, "h5", False),
     "MCD12Q1": (DataProductIdentifier.anc_modis_igbp, "hdf", True),
 }
 

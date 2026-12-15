@@ -103,7 +103,7 @@ def _read_ceres_revision(filename: CeresFilename, local_path: str) -> datetime:
     ValueError
         If the attribute is missing or does not parse.
     """
-    is_cldpix = filename.data_product_id is DataProductIdentifier.anc_ceres_noaa20_cldpix
+    is_cldpix = filename.data_product_id is DataProductIdentifier.anc_ceres_cldpix
     attr = _CERES_CLDPIX_REVISION_ATTR if is_cldpix else _CERES_SSF_REVISION_ATTR
     with netCDF4.Dataset(local_path, "r") as dataset:
         value = getattr(dataset, attr, None)
