@@ -1590,8 +1590,8 @@ def test_ancillary_names_give_their_coverage(name, utc_start, utc_end):
     wrong start or end would hand an algorithm the wrong hour's, day's or year's data, or none.
 
     One name per class is parsed and its ``utc_start`` and ``utc_end`` compared with the period that name should
-    cover: an hour, a day, a granule's own span, a file's hourly steps, or for IGBP the year after the one its map
-    describes, the year it is applied to.
+    cover: an hour, a day, a granule's own span, a file's hourly steps, or for IGBP its applicable year, the year
+    after the one its map describes.
     Every end is the first instant after the period. The land/ocean mask expects ``None`` for both, since it is
     used at every time.
     """
@@ -1844,8 +1844,8 @@ def test_zipped_name_parses(name, filename_class, product, version, partition_ke
     """A zip's name gives everything the SDC records about the zip.
 
     IGBP and the land/ocean mask each arrive as one zip, and the zip's name is the only source for where it is
-    stored, which version it is, and which observations it is used for. A field read wrongly here would apply a
-    year's land cover to the wrong year or store it in the wrong folder.
+    stored, which version it is, and which year it is partitioned under. A field read wrongly here would key a map
+    to the wrong year or store it in the wrong folder.
 
     One IGBP name and one mask name are parsed and every part compared with what the name says. For IGBP the
     version is the collection, the partition key and coverage are the year after the one its map describes, and it
@@ -1869,11 +1869,10 @@ def test_zipped_name_parses(name, filename_class, product, version, partition_ke
 
 
 def test_igbp_zip_applies_to_the_year_after_its_data():
-    """An IGBP zip names the year its map describes and is applied to the year after.
+    """An IGBP zip names the year its map describes, and its partition is the year after.
 
-    Observations in a year use the map of the year before, so a zip's partition, which decides the days it serves,
-    is a year later than the data year in its name. Getting this backwards would apply each map to its own year,
-    which the science team does not allow.
+    A zip's applicable year, its partition key and coverage, is one more than the data year in its name; reading it
+    backwards would key each map to its own year.
 
     A zip of data year 2025 is parsed; its data year must be 2025 and its applicable year and partition key 2026.
     """
@@ -2284,7 +2283,7 @@ def test_ancillary_partition_key_version_and_revision(filename_class, name, part
     be in one agreed form for every product, whatever the provider's name looks like.
 
     One name per class is parsed. Its partition key must be in the form of its product's scheme (an hour, a date,
-    a year, or a version; for an IGBP zip, the year it is applied to), its ``version`` must be the one parsed
+    a year, or a version; for an IGBP zip, its applicable year), its ``version`` must be the one parsed
     from the name, and its ``revision`` must be the time the name carries, or ``None`` where the name carries none.
     """
     filename = filename_class(name)

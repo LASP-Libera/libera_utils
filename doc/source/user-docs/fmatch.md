@@ -155,8 +155,8 @@ granule whose own time span, read from its metadata (`AncillaryReader.granule_sp
 times widened by its reader's `GRANULE_DATE_WINDOW` raises `FmatchInputError`, naming the granule, its reader and
 the range it had to overlap. The NISE and VIIRS AOD readers read one daily granule, so their window is zero and only
 the granule of the input's own day is accepted. Every remaining reader except IGBP has a window of one day either
-side, so a granule from the input's previous or next day is accepted. IGBP has none, since MCD12Q1 is an annual map applied
-to the year after the one it describes.
+side, so a granule from the input's previous or next day is accepted. IGBP has none, because an annual map has no
+date tied to the day it serves.
 
 ### Zipped inputs
 

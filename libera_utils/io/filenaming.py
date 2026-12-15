@@ -2278,7 +2278,7 @@ class NsidcNiseFilename(AbstractAncillaryDailyDataProductFilename):
     Form: ``NISE_AMSR2_<YYYYMMDD>.HDFEOS``, e.g. ``NISE_AMSR2_20260610.HDFEOS``. ``applicable_date`` is the named
     date, which ``utc_start`` / ``utc_end`` span. The name carries no version or revision, so both are ``None``;
     :func:`~libera_utils.io.ancillary_metadata.read_ancillary_file_metadata` reads the ``VERSIONID`` and
-    ``PRODUCTIONDATETIME`` in the file's core metadata; the Data Ingester records that ``VERSIONID`` as its version.
+    ``PRODUCTIONDATETIME`` in the file's core metadata.
     """
 
     _regex = NSIDC_NISE_REGEX
@@ -2426,8 +2426,7 @@ class ModisIgbpZippedFilename(AbstractAncillaryYearlyDataProductFilename):
 
     - ``version`` is the three-digit MCD12Q1 collection, e.g. ``061``, the version of the tiles the zip holds.
     - ``data_year`` is the year the map describes, the year of its tiles' ``A`` date.
-    - ``applicable_year`` is the year the map is used for, the year after ``data_year``: observations in a year use
-      the map of the year before.
+    - ``applicable_year`` is the year after ``data_year``.
     - ``partition_key`` is the applicable year, ``YYYY`` (``PartitionScheme.YEARLY``).
     - ``utc_start`` / ``utc_end`` span the applicable year, from 1 January at 00:00 UTC to the next 1 January, end
       exclusive, so the zip of data year 2025 covers 2026-01-01 to 2027-01-01.

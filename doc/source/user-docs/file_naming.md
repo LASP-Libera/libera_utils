@@ -91,16 +91,14 @@ A daily product is archived under `<ProductID>/YYYY/MM/DD` for its applicable da
 
 ### Zipped ancillary products
 
-Data acquisition is to zip IGBP's tiles and the NSIDC land/ocean mask's grids before ingest; it does not build these
-zips yet. How each zip is partitioned is under
+Data acquisition zips the IGBP and NSIDC land/ocean mask before ingest. How each zip is partitioned is under
 [Partition Schemes](#partition-schemes).
 
 - An IGBP zip holds the MCD12Q1 tiles of one year's map and is named
   `MODIS-IGBP_<collection>_<data YYYY>_<revision>.zip` (`ModisIgbpZippedFilename`). Its version is the three-digit
   MCD12Q1 collection (`061`), the version of its tiles. The data year is the year the map describes, the year of its
-  tiles' `A` date (`filename_parts.data_year`). Observations in a year use the map of the year before, so the zip
-  applies to the year after its data year (`applicable_year`). It is stored under
-  `<ProductID>/<collection>/<data YYYY>`.
+  tiles' `A` date (`filename_parts.data_year`). Its applicable year (`filename_parts.applicable_year`) is the year
+  after its data year, and is its partition key and coverage. It is stored under `<ProductID>/<collection>/<data YYYY>`.
 - A land/ocean mask zip holds the NSIDC-0609 grids of one dataset version and is named
   `NSIDC-LAND-OCEAN-MASK_<version>_<revision>.zip` (`NsidcLandOceanMaskZippedFilename`). NSIDC gives the version,
   `1`, in its catalog only, never in a downloaded file, so the SDC sets it when it names the zip. It is stored under
@@ -161,7 +159,7 @@ gives three properties, and its `filename_parts` give its coverage:
   the provider's version as parsed, in the provider's own form: the CERES production strategy (`Edition1C`), the
   MODIS or VIIRS collection (`021`, and `061` for an IGBP zip) and the ERA5 stream (`ERA5` or `ERA5T`). The
   land/ocean mask's is the NSIDC-0609 dataset version `1`, which the SDC records because no file carries it. It is
-  `None` for NISE, whose `VERSIONID` is in the file and recorded by the Data Ingester.
+  `None` for NISE, whose `VERSIONID` is in the file.
   `filename_parts.version` keeps the form in the name.
 - `revision`: the UTC time this revision of the file was made, or `None` where the name carries none. For a Libera
   product it is the `R` time; for an external product, the production or creation time its name carries; for L0, the
@@ -198,9 +196,9 @@ gives three properties, and its `filename_parts` give its coverage:
 - **EVENT.** A TRIMMED or CAL file holds one calibration event and is named like a daily product. Its key is its
   `utc_start`, so two events of one ObsID on one day have different keys; it is archived under the UTC day of
   `utc_start`.
-- **YEARLY.** A file applies to one UTC calendar year, and that year is its key and its coverage. An IGBP zip applies
-  to the year after its data year (see [Zipped ancillary products](#zipped-ancillary-products)), so the zip of data
-  year 2025 has key `2026`. It is archived under `<ProductID>/<collection>/<data YYYY>`.
+- **YEARLY.** A file applies to one UTC calendar year, and that year is its key and its coverage. An IGBP zip's key is
+  its applicable year, the year after its data year (see [Zipped ancillary products](#zipped-ancillary-products)), so
+  the zip of data year 2025 has key `2026`. It is archived under `<ProductID>/<collection>/<data YYYY>`.
 - **VERSION.** A version-partitioned product, such as an ADM, is valid over more than one day (indefinitely until the
   next version update). A Libera one is named by `LiberaVersionPartitionedDataProductFilename` with its data level
   and no time range, `LIBERA_<Level>_<ProductID>_V<Version>_R<Revision>.nc`, and archived once under
@@ -230,30 +228,6 @@ event = filenaming.LiberaDataProductFilename(
 print(event.partition_key)  # 20270102T193000
 print(event.applicable_date)  # 2027-01-02
 ```
-
-## File Metadata Records
-
-The Data Ingester records each file in File Metadata as the Filenaming and Partitions design sets out: a base record
-keyed by the filename, written at ingest, and, once the file is archived, small searchable records whose sort key
-names their query. The filename classes supply what those records hold:
-
-| Filename attribute                                 | Record field                                                                                            |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `data_product_id`                                  | `product-id`                                                                                            |
-| `partition_key`                                    | `partition-key`, and the `PARTITION#<partition key>` sort key                                           |
-| `version`                                          | `version`: PEP 440 for a Libera product, the provider's form for an external one                        |
-| `revision`                                         | `revision`                                                                                              |
-| `filename_parts.utc_start` / `utc_end`             | `coverage-start` / `coverage-end`, and the `COVERAGE#<coverage start>` sort key (`format_coverage_key`) |
-| `archive_prefix`, through `generate_prefixed_path` | The archived path                                                                                       |
-
-Where the name does not carry a value, it comes from elsewhere: a CERES or NISE file's revision, and a NISE file's
-version, from the file itself (`read_ancillary_file_metadata`), and an L0 file's partition key and coverage from its
-Construction Record. `libera_utils.constants.format_coverage_key` writes every `COVERAGE#` timestamp in the one
-string form whose order is time order.
-
-Every file but a Construction Record gets a `PARTITION#` record. A Libera product gets a `VERSION#` record, and a
-Libera file with a time span (daily or event) get a `COVERAGE#` record. The classes give an external
-file's partition key, version, revision and coverage; libera_cdk decides which searchable records it gets.
 
 ## Working With Paths
 

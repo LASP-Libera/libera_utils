@@ -7,8 +7,8 @@ import pytest
 
 from libera_utils.constants import DataProductIdentifier
 
-# The SDC-named IGBP zip in tests/test_data/footprint_matching, keyed by product. It holds one shortened real tile, the
-# one FMATCH_REAL_ZIP_MEMBER_SAMPLES names.
+# The SDC-named IGBP zip in tests/test_data/footprint_matching. It holds one shortened real tile, the one
+# FMATCH_REAL_ZIP_MEMBER_SAMPLES names.
 FMATCH_REAL_ZIP_NAMES: dict[DataProductIdentifier, str] = {
     DataProductIdentifier.anc_modis_igbp: "MODIS-IGBP_061_2025_R20261020T120000000000.zip",
 }
@@ -358,7 +358,7 @@ def fmatch_real_ancillary_granules(fmatch_real_data_path) -> dict[str, Path]:
 
 @pytest.fixture(scope="session")
 def fmatch_real_ancillary_zips(fmatch_real_data_path) -> dict[DataProductIdentifier, Path]:
-    """The SDC-named IGBP zip, keyed by product, in ``fmatch_real_data_path``.
+    """The SDC-named IGBP zip in ``fmatch_real_data_path``.
 
     The zip holds one shortened real tile, the file named in ``FMATCH_REAL_ZIP_MEMBER_SAMPLES``, under its upstream
     name. ``README.md`` in ``fmatch_real_data_path`` says how the zip was built.

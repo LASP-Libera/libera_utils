@@ -94,8 +94,8 @@ class PartitionScheme(StrEnum):
       UTC day of its ``utc_start``. An ObsID that recurs within a day has one file, and one partition key, per
       occurrence.
     - YEARLY: each file applies to one UTC calendar year, and its partition key is that year, ``YYYY``. A yearly
-      file can apply to a different year from the one its data describe: an IGBP land cover map with data for one
-      year applies to the next (ModisIgbpZippedFilename).
+      file's year can differ from the year its data describe: an IGBP zip's key is its applicable year, the year
+      after its data year (ModisIgbpZippedFilename).
     - VERSION: each file is valid over more than one day (indefinitely until the next version update). Its filename
       carries no time range, it is archived once under its product ID and version, and its key is its version in
       PEP 440 form. A Libera product is named by LiberaVersionPartitionedDataProductFilename.
@@ -106,9 +106,7 @@ class PartitionScheme(StrEnum):
     - ``partition_key`` in every filename class that names products of the scheme;
     - if the SDC writes products of the scheme, an entry in
       ``libera_utils.io.filenaming.PARTITION_SCHEME_FILENAME_CLASSES`` and the arguments
-      ``LiberaDataProductDefinition.generate_data_product_filename`` builds for that class;
-    - in libera_cdk, a partitions definition in ``libera_dagster/partitions.py`` that uses ``key_format``, and a
-      selection rule in the Manifest Creator.
+      ``LiberaDataProductDefinition.generate_data_product_filename`` builds for that class.
     """
 
     TWO_HOUR = "TWO_HOUR"
@@ -123,10 +121,8 @@ class PartitionScheme(StrEnum):
         """The ``strftime`` format of a partition key in this scheme, which is the Dagster partition key.
 
         DAILY and HOURLY are the defaults of Dagster's ``DailyPartitionsDefinition`` (``%Y-%m-%d``) and
-        ``HourlyPartitionsDefinition`` (``%Y-%m-%d-%H:%M``). Dagster has no two-hour or yearly definition, so a
-        libera_cdk ``TimeWindowPartitionsDefinition`` for TWO_HOUR or YEARLY passes this format. EVENT is the
-        ``utc_start`` format of a Libera data product filename, ``libera_utils.time.PRINTABLE_TS_FORMAT``. All key
-        times are UTC.
+        ``HourlyPartitionsDefinition`` (``%Y-%m-%d-%H:%M``). EVENT is the ``utc_start`` format of a Libera data product
+        filename, ``libera_utils.time.PRINTABLE_TS_FORMAT``. All key times are UTC.
 
         Returns
         -------
