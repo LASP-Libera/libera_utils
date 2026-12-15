@@ -34,29 +34,24 @@ The `ceres_ssf` reader reads the SSF granule, a CERES SSF Edition1C granule.
 | `NISE_AMSR2_20260611_subset.HDFEOS`                              | `nise`          | `NISE_AMSR2_20260611.HDFEOS`                                                           | Both full 721 x 721 `Extent` grids, Northern first, with their dimension names. The reader fixes the EASE-Grid geometry, so the grids are not cut. The `Age` fields and `age_grid_key` are dropped, and `StructMetadata.0` no longer lists `Age`.                                                                                                                                            |
 | `CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2020041015_subset.nc`    | `cldpix`        | `CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2020041015.nc`                                 | Scanlines 0..39, 8040..8079 and 16080..16119 (the start, middle and end of the hour), all 400 pixels. `Latitude`, `Longitude`, `Observation_Time`, nine cloud fields (the five the reader reads among them), and the global attributes, including `time_coverage_start`/`time_coverage_end`.                                                                                                 |
 | `CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.2026061100_subset.nc` | `ceres_ssf`     | `CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.2026061100.nc`                              | Footprints 0..1499, 51883..53382 and 103766..105265 of 105266 (the start, middle and end of the hour). From `Time_and_Position`: `instrument_fov_latitude`, `instrument_fov_longitude`, `time`, `sample_number`. Every group variable the reader reads, at full size on its other dimensions, and the `Conditions`, `LowerUpper` and `MultiCld` coordinate variables. The global attributes. |
-| `EASE2_M36km.LOCImask_land50_coast0km.964x406_subset.bin`        | none            | `EASE2_M36km.LOCImask_land50_coast0km.964x406.bin`                                     | Rows 200..209 of the 964 x 406 uint8 grid, as stored (row-major, 9640 bytes).                                                                                                                                                                                                                                                                                                                |
-
-The land/ocean mask has no reader yet.
 
 The filename tests parse each file's upstream name, which is its name here without
 `_subset`.
 
-## Zipped ancillary products
+## IGBP zip
 
-The SDC ingests IGBP and the land/ocean mask only as zips it builds and names. Each zip
-here holds one of the shortened files above, byte for byte, under its upstream name (its
-name here without `_subset`), so the tests run on the zip as ingested. The
-`fmatch_real_ancillary_zips` fixture returns them, and the FMATCH runner tests stage the
-IGBP zip as the run's IGBP input.
+IGBP is ingested only as a zip the SDC names. The zip here holds the shortened MCD12Q1
+tile above, byte for byte, under its upstream name (its name here without `_subset`), so
+the tests run on the zip as ingested. The `fmatch_real_ancillary_zips` fixture returns it,
+and the FMATCH runner tests stage it as the run's IGBP input.
 
-| Zip                                                  | Holds                                                     |
-| ---------------------------------------------------- | --------------------------------------------------------- |
-| `MODIS-IGBP_061_2025_R20261020T120000000000.zip`     | `MCD12Q1.A2025001.h21v07.061.2026293135651_subset.hdf`    |
-| `NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip` | `EASE2_M36km.LOCImask_land50_coast0km.964x406_subset.bin` |
+| Zip                                              | Holds                                                  |
+| ------------------------------------------------ | ------------------------------------------------------ |
+| `MODIS-IGBP_061_2025_R20261020T120000000000.zip` | `MCD12Q1.A2025001.h21v07.061.2026293135651_subset.hdf` |
 
-Each zip holds its one file at the top level, deflated, dated 2026-10-20 12:00:00 (the
+The zip holds its one file at the top level, deflated, dated 2026-10-20 12:00:00 (the
 zip's revision time) with mode 0644, so rebuilding it from the loose file gives the same
-bytes. A test checks that each zip still holds its loose file unchanged.
+bytes. A test checks that the zip still holds its loose file unchanged.
 
 ## Libera product inputs
 
@@ -77,5 +72,4 @@ Sources:
 - MCD12Q1: NASA LP DAAC.
 - NISE: NSIDC, Near-real-time Ice and Snow Extent (NISE), AMSR-2.
 - CERES SSF and CLDPIX: NASA Langley ASDC.
-- EASE2_M36km.LOCImask: NSIDC, EASE-Grid 2.0 Land-Ocean-Coastline-Ice Masks (NSIDC-0609).
 - CF-CAM: the Libera Camera Cloud Fraction algorithm.

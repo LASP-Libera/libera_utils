@@ -91,7 +91,8 @@ A daily product is archived under `<ProductID>/YYYY/MM/DD` for its applicable da
 
 ### Zipped ancillary products
 
-Data acquisition zips the IGBP and NSIDC land/ocean mask before ingest. How each zip is partitioned is under
+Data acquisition is to zip IGBP's tiles and the NSIDC land/ocean mask's grids before ingest; it does not build these
+zips yet. How each zip is partitioned is under
 [Partition Schemes](#partition-schemes).
 
 - An IGBP zip holds the MCD12Q1 tiles of one year's map and is named
@@ -209,7 +210,7 @@ gives three properties, and its `filename_parts` give its coverage:
   `<ProductID>/<version>`.
 
 `LiberaDataProductFilename` accepts only DAILY and EVENT products, and `LiberaVersionPartitionedDataProductFilename`
-only VERSION products that are not zipped; each rejects any other product where the name is made.
+only VERSION products; each rejects any other product where the name is made.
 `filenaming.PARTITION_SCHEME_FILENAME_CLASSES` gives the filename class `write_libera_data_product` uses for each
 scheme the SDC writes: DAILY, EVENT and VERSION.
 

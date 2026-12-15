@@ -68,6 +68,32 @@ def _parse_revision(revision: str) -> datetime:
     return datetime.strptime(revision, REVISION_TS_FORMAT).replace(tzinfo=UTC)
 
 
+def _parse_zip_revision(revision: str) -> datetime:
+    """Parse the revision field of an ancillary zip's name into a UTC datetime, with the next action on failure.
+
+    Parameters
+    ----------
+    revision : str
+        Revision field of a filename, formatted as REVISION_TS_FORMAT.
+
+    Returns
+    -------
+    : datetime
+        Timezone-aware datetime in UTC
+
+    Raises
+    ------
+    ValueError
+        If `revision` is not a real UTC time in REVISION_TS_FORMAT.
+    """
+    try:
+        return _parse_revision(revision)
+    except ValueError as err:
+        raise ValueError(
+            f"revision {revision} is not a real UTC time ({err}). Correct the R<YYYYMMDDTHHMMSSffffff> field in the name"
+        ) from err
+
+
 # Type alias for paths returned by AnyPath() constructor
 PathType = CloudPath | Path
 
@@ -201,13 +227,14 @@ NSIDC_LAND_OCEAN_MASK_REGEX = re.compile(
 # it here, and a new NSIDC-0609 version means changing this constant.
 NSIDC_LAND_OCEAN_MASK_VERSION = "1"
 
-# The SDC zips the files of IGBP and of the land/ocean mask, each many files with no file per day, into one file and
-# names it. An IGBP zip holds the MCD12Q1 tiles of one year's map; its collection and data year are checked when it is
-# parsed, so that a name with a malformed field is told the form to use.
+# IGBP's tiles and the land/ocean mask's grids, each many files with no file per day, are to be zipped into one file
+# by data acquisition and named in the forms below.
+# TODO[LIBSDC-937]: data acquisition does not build these zips yet.
+# An IGBP zip holds the MCD12Q1 tiles of one year's map, named by its three-digit collection and four-digit data year.
 MODIS_IGBP_ZIPPED_REGEX = re.compile(
     rf"^(?P<product_name>{re.escape(str(DataProductIdentifier.anc_modis_igbp))})"
-    r"_(?P<collection>[A-Za-z0-9]+)"
-    r"_(?P<data_year>[0-9]+)"
+    r"_(?P<collection>[0-9]{3})"
+    r"_(?P<data_year>[0-9]{4})"
     rf"_(?P<revision>{_REVISION_REGEX})"
     r"\.zip$"
 )
@@ -285,10 +312,7 @@ class AbstractValidFilename(ABC):
         Raises
         ------
         ValueError
-            If no filename class accepts the path. A ground-test capture or Libera data product name that is in its
-            class's form but has a field the class rejects, such as a capture time that is not a two-hour bin start,
-            is rejected with that class's message. So is an IGBP zip name whose collection or data year is not in
-            its form, with the form to use. A file that is ingested only inside a zip (an MCD12Q1 tile or an
+            If no filename class accepts the path. A file that is ingested only inside a zip (an MCD12Q1 tile or an
             NSIDC-0609 grid) is rejected with a message naming that zip's form.
         """
         for CandidateClass in (
@@ -307,8 +331,6 @@ class AbstractValidFilename(ABC):
             try:
                 filename = CandidateClass(*args, **kwargs)
                 return filename
-            except _RejectedNameError:
-                raise
             except ValueError:
                 continue
 
@@ -780,25 +802,16 @@ def _parse_doy_datetime(year: int, doy: int, hour: int = 0, minute: int = 0, sec
         If the fields do not name a real instant. This includes DOY 366 in a common year,
         which ``strptime`` rolls into 1 January of the following year rather than rejecting.
     """
-    instant = datetime.strptime(f"{year:04d}{doy:03d}{hour:02d}{minute:02d}{second:02d}", "%Y%j%H%M%S")
+    try:
+        instant = datetime.strptime(f"{year:04d}{doy:03d}{hour:02d}{minute:02d}{second:02d}", "%Y%j%H%M%S")
+    except ValueError as err:
+        raise ValueError(
+            f"year {year:04d}, day of year {doy:03d}, time {hour:02d}:{minute:02d}:{second:02d} is not a real UTC "
+            f"instant ({err}). Correct the date or time in the name"
+        ) from err
     if instant.year != year:
-        raise ValueError(f"Day of year {doy} does not exist in {year}")
+        raise ValueError(f"Day of year {doy} does not exist in {year}. Correct the day of year in the name")
     return _ensure_utc_timezone(instant)
-
-
-class _NamedFormError(ValueError):
-    """A name rejected for its form rather than a field, whose message already states the next action.
-
-    The ancillary path setter adds no "Correct the field in the name." suffix to it.
-    """
-
-
-class _RejectedNameError(ValueError):
-    """A name in a filename class's form that the class rejects for a field's value; its message states the fix.
-
-    ``AbstractValidFilename.from_file_path`` re-raises it rather than trying the other forms, since no other class
-    accepts a name in this form, and the ancillary path setter adds no "Correct the field in the name." suffix to it.
-    """
 
 
 def _zipped_form(product: DataProductIdentifier) -> str:
@@ -888,10 +901,7 @@ class LiberaGroundCcsdsFilename(AbstractDataProductFilename):
             start of a two-hour bin, or its APID is not a ``LiberaApid`` member.
         """
         AbstractValidFilename.path.fset(self, new_path)
-        try:
-            self._parse_filename_parts()
-        except ValueError as err:
-            raise _RejectedNameError(str(err)) from err
+        self._parse_filename_parts()
 
     @property
     def data_product_id(self) -> DataProductIdentifier:
@@ -1077,7 +1087,7 @@ class LiberaDataProductFilename(AbstractDataProductFilename):
         ------
         ValueError
             If the path does not match the filename regex, a time field is not a real UTC time, or it names a product
-            that is ingested only as a zip or whose partition scheme is not DAILY or EVENT.
+            whose partition scheme is not DAILY or EVENT.
         """
         if isinstance(new_path, str):
             _new_path: PathType = cast(PathType, AnyPath(new_path))
@@ -1087,24 +1097,19 @@ class LiberaDataProductFilename(AbstractDataProductFilename):
         try:
             parsed = self._parse_match(parts)
         except ValueError as err:
-            raise _RejectedNameError(
+            raise ValueError(
                 f"Proposed path {_new_path} has a utc_start, utc_end or revision that is not a real UTC time: "
                 f"{err}. Correct that field."
             ) from err
         product_id = DataProductIdentifier(parsed.product_name)
-        if product_id in ANCILLARY_ZIPPED_MEMBER_CLASSES:
-            raise _RejectedNameError(
-                f"{product_id} is ingested only as a zip, so {_new_path.name} is not a valid filename for it. Zip its "
-                f"files and name the zip {_zipped_form(product_id)}."
-            )
         if product_id.partition_scheme is PartitionScheme.VERSION:
-            raise _RejectedNameError(
+            raise ValueError(
                 f"{product_id} has partition scheme {product_id.partition_scheme}, so {_new_path.name} is not a valid "
                 "filename for it: its filename carries no time range. Name it with "
                 "LiberaVersionPartitionedDataProductFilename."
             )
         if product_id.partition_scheme not in (PartitionScheme.DAILY, PartitionScheme.EVENT):
-            raise _RejectedNameError(
+            raise ValueError(
                 f"{product_id} has partition scheme {product_id.partition_scheme}, so {_new_path.name} is not a valid "
                 "filename for it: this form names only DAILY and EVENT products. An L0 file keeps its EDOS name "
                 "(L0Filename) or ground-test capture name (LiberaGroundCcsdsFilename), and a CERES file its upstream "
@@ -1391,8 +1396,7 @@ class LiberaVersionPartitionedDataProductFilename(AbstractDataProductFilename):
     A version-partitioned product, such as an ADM, is valid over more than one day (indefinitely until the next version
     update). Its filename carries no time range, so it has no applicable date. The period it covers is recorded in
     the file's variables and metadata. Only a DataProductIdentifier whose ``partition_scheme`` is
-    ``PartitionScheme.VERSION`` is accepted, and not the land/ocean mask, which is ingested as a zip named by
-    :class:`~libera_utils.io.filenaming.NsidcLandOceanMaskZippedFilename`. A daily product is named by
+    ``PartitionScheme.VERSION`` is accepted. A daily product is named by
     :class:`~libera_utils.io.filenaming.LiberaDataProductFilename`.
 
     Version-partitioned data product filenames follow the convention::
@@ -1415,7 +1419,7 @@ class LiberaVersionPartitionedDataProductFilename(AbstractDataProductFilename):
     @AbstractValidFilename.path.setter
     def path(self, new_path: str | PathType):
         """Set the path, rejecting a revision that is not a real UTC time, a product whose partition scheme is not
-        VERSION, a product ingested only as a zip, or a data level that is not the product's.
+        VERSION, or a data level that is not the product's.
 
         The regex admits any digits in the revision, every product name, and every data level, so the name is parsed
         and its product and level checked before it is assigned.
@@ -1429,8 +1433,7 @@ class LiberaVersionPartitionedDataProductFilename(AbstractDataProductFilename):
         ------
         ValueError
             If the path does not match the filename regex, its revision is not a real UTC time, it names a product
-            that is ingested only as a zip or whose partition scheme is not VERSION, or its data level is not the
-            data level of its product.
+            whose partition scheme is not VERSION, or its data level is not the data level of its product.
         """
         if isinstance(new_path, str):
             _new_path: PathType = cast(PathType, AnyPath(new_path))
@@ -1444,11 +1447,6 @@ class LiberaVersionPartitionedDataProductFilename(AbstractDataProductFilename):
                 f"Proposed path {_new_path} has a revision that is not a real UTC time: {err}. Correct that field."
             ) from err
         product_id = DataProductIdentifier(parsed.product_name)
-        if product_id in ANCILLARY_ZIPPED_MEMBER_CLASSES:
-            raise ValueError(
-                f"{product_id} is ingested only as a zip, so {_new_path.name} is not a valid filename for it. Zip its "
-                f"files and name the zip {_zipped_form(product_id)}."
-            )
         if product_id.partition_scheme is not PartitionScheme.VERSION:
             raise ValueError(
                 f"{product_id} has partition scheme {product_id.partition_scheme}, so {_new_path.name} is not a "
@@ -1758,13 +1756,7 @@ class AbstractAncillaryDataProductFilename(AbstractValidFilename):
         try:
             self._parse_match(parts)
         except ValueError as err:
-            next_action = (
-                "" if isinstance(err, (_NamedFormError, _RejectedNameError)) else " Correct the field in the name."
-            )
-            error_type = _RejectedNameError if isinstance(err, _RejectedNameError) else ValueError
-            raise error_type(
-                f"Proposed path {_new_path} is not a valid {type(self).__name__}: {err}.{next_action}"
-            ) from err
+            raise ValueError(f"Proposed path {_new_path} is not a valid {type(self).__name__}: {err}.") from err
         self._path = _new_path
 
     def _parse_filename_parts(self):
@@ -1969,7 +1961,12 @@ class CeresFilename(AbstractAncillaryHourlyDataProductFilename):
         ValueError
             If the hour field is not a real UTC hour.
         """
-        utc_start = datetime.strptime(d["utc_start"], "%Y%m%d%H").replace(tzinfo=UTC)
+        try:
+            utc_start = datetime.strptime(d["utc_start"], "%Y%m%d%H").replace(tzinfo=UTC)
+        except ValueError as err:
+            raise ValueError(
+                f"{d['utc_start']} is not a real UTC hour ({err}). Correct the YYYYMMDDHH field in the name"
+            ) from err
         return SimpleNamespace(
             data_product_id=_CERES_PRODUCTS[d["product"]],
             version=d["version"],
@@ -2071,7 +2068,7 @@ class ModisViirsDailyFilename(AbstractAncillaryDailyDataProductFilename):
         """
         parts = _parse_modis_viirs_name(d)
         if parts.data_product_id is DataProductIdentifier.anc_modis_igbp:
-            raise _NamedFormError(
+            raise ValueError(
                 f"{parts.short_name} is the yearly IGBP land cover map, which has no applicable date. Parse a tile "
                 "with ModisIgbpZippedMemberFilename, and ingest a year's tiles in one zip named "
                 f"{_zipped_form(parts.data_product_id)} (ModisIgbpZippedFilename)"
@@ -2122,13 +2119,7 @@ class AbstractAncillaryZippedMemberFilename(AbstractValidFilename):
         try:
             self._parse_match(parts)
         except ValueError as err:
-            next_action = (
-                "" if isinstance(err, (_NamedFormError, _RejectedNameError)) else " Correct the field in the name."
-            )
-            error_type = _RejectedNameError if isinstance(err, _RejectedNameError) else ValueError
-            raise error_type(
-                f"Proposed path {_new_path} is not a valid {type(self).__name__}: {err}.{next_action}"
-            ) from err
+            raise ValueError(f"Proposed path {_new_path} is not a valid {type(self).__name__}: {err}.") from err
         self._path = _new_path
 
     def _parse_filename_parts(self):
@@ -2272,7 +2263,7 @@ class ModisIgbpZippedMemberFilename(AbstractAncillaryZippedMemberFilename):
         """
         parts = _parse_modis_viirs_name(d)
         if parts.data_product_id is not DataProductIdentifier.anc_modis_igbp:
-            raise _NamedFormError(
+            raise ValueError(
                 f"{parts.short_name} is a daily product. Construct it with ModisViirsDailyFilename, or use "
                 "AbstractValidFilename.from_file_path"
             )
@@ -2311,7 +2302,10 @@ class NsidcNiseFilename(AbstractAncillaryDailyDataProductFilename):
         ValueError
             If the date is not a real date.
         """
-        utc_start = datetime.strptime(d["date"], "%Y%m%d").replace(tzinfo=UTC)
+        try:
+            utc_start = datetime.strptime(d["date"], "%Y%m%d").replace(tzinfo=UTC)
+        except ValueError as err:
+            raise ValueError(f"{d['date']} is not a real date ({err}). Correct the YYYYMMDD field in the name") from err
         applicable_date = utc_start.date()
         utc_end = utc_start + timedelta(days=1)
         return SimpleNamespace(
@@ -2426,8 +2420,9 @@ class AbstractAncillaryYearlyDataProductFilename(AbstractAncillaryDataProductFil
 class ModisIgbpZippedFilename(AbstractAncillaryYearlyDataProductFilename):
     """Filename class for the zip of one year's IGBP land cover map, the MCD12Q1 tiles from NASA LP DAAC.
 
-    The SDC zips the tiles of one map into one file and names it
+    Data acquisition is to zip the tiles of one map into one file named
     ``MODIS-IGBP_<collection>_<data YYYY>_<revision>.zip``, e.g. ``MODIS-IGBP_061_2025_R20261020T120000000000.zip``.
+    It does not build these zips yet.
 
     - ``version`` is the three-digit MCD12Q1 collection, e.g. ``061``, the version of the tiles the zip holds.
     - ``data_year`` is the year the map describes, the year of its tiles' ``A`` date.
@@ -2483,20 +2478,8 @@ class ModisIgbpZippedFilename(AbstractAncillaryYearlyDataProductFilename):
         Raises
         ------
         ValueError
-            If the collection is not three digits, the data year is not four, or the revision is not a real UTC
-            time.
+            If the revision is not a real UTC time.
         """
-        form = _zipped_form(DataProductIdentifier.anc_modis_igbp)
-        if re.fullmatch(r"[0-9]{3}", d["collection"]) is None:
-            raise _RejectedNameError(
-                f"an IGBP zip names its three-digit MCD12Q1 collection (e.g. 061), not {d['collection']}. "
-                f"Name it {form}"
-            )
-        if len(d["data_year"]) != 4:
-            raise _RejectedNameError(
-                f"an IGBP zip names the four-digit year its map describes (e.g. 2025), not {d['data_year']}. "
-                f"Name it {form}"
-            )
         data_year = int(d["data_year"])
         applicable_year = data_year + 1
         return SimpleNamespace(
@@ -2504,7 +2487,7 @@ class ModisIgbpZippedFilename(AbstractAncillaryYearlyDataProductFilename):
             version=d["collection"],
             data_year=data_year,
             applicable_year=applicable_year,
-            revision=_parse_revision(d["revision"]),
+            revision=_parse_zip_revision(d["revision"]),
             utc_start=datetime(applicable_year, 1, 1, tzinfo=UTC),
             utc_end=datetime(applicable_year + 1, 1, 1, tzinfo=UTC),
         )
@@ -2538,8 +2521,9 @@ class NsidcLandOceanMaskZippedFilename(AbstractAncillaryVersionPartitionedDataPr
     """Filename class for the zip of one version of the NSIDC EASE-Grid 2.0 Land-Ocean-Coastline-Ice Masks
     (NSIDC-0609).
 
-    The SDC zips the grids of one dataset version into one file and names it
+    Data acquisition is to zip the grids of one dataset version into one file named
     ``NSIDC-LAND-OCEAN-MASK_<version>_<revision>.zip``, e.g. ``NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip``.
+    It does not build these zips yet.
 
     - ``version`` is the version in the name. NSIDC gives NSIDC-0609's version, ``1``, in its catalog only, never
       in a downloaded file, so the SDC sets it when it names the zip.
@@ -2588,7 +2572,7 @@ class NsidcLandOceanMaskZippedFilename(AbstractAncillaryVersionPartitionedDataPr
         return SimpleNamespace(
             data_product_id=DataProductIdentifier.anc_nsidc_land_ocean_mask,
             version=d["version"],
-            revision=_parse_revision(d["revision"]),
+            revision=_parse_zip_revision(d["revision"]),
             utc_start=None,
             utc_end=None,
         )
@@ -2713,11 +2697,14 @@ class Era5Filename(AbstractAncillaryDailyDataProductFilename):
         ValueError
             If a time field is not a real UTC time, or ``utc_end`` is not after ``utc_start``.
         """
-        parts = LiberaDataProductFilename._parse_match(d)
+        try:
+            parts = LiberaDataProductFilename._parse_match(d)
+        except ValueError as err:
+            raise ValueError(f"{err}. Correct the utc_start, utc_end or revision field in the name") from err
         if parts.utc_end <= parts.utc_start:
             raise ValueError(
                 f"utc_end {parts.utc_end:%Y-%m-%dT%H:%M:%S} is not after utc_start {parts.utc_start:%Y-%m-%dT%H:%M:%S}:"
-                " the end is exclusive, one hour after the last step"
+                " the end is exclusive, one hour after the last step. Correct utc_end in the name"
             )
         parts.data_product_id = DataProductIdentifier(parts.product_name)
         parts.applicable_date = parts.utc_start.date()

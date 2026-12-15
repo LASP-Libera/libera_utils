@@ -1,7 +1,6 @@
 """Tests for filenaming module"""
 
 import datetime as dt
-import re
 import warnings
 import zipfile
 from pathlib import Path
@@ -1011,9 +1010,9 @@ def test_LiberaGroundCcsdsFilename_rejects_names_not_in_its_form(basename):
         ("LIBERA_SDC_1040_ccsds_2025_318_13_16_34", "is not the start of a two-hour bin.*Rename the file"),
     ],
 )
-def test_LiberaGroundCcsdsFilename_rejects_a_field_with_its_own_message(basename, message):
+def test_LiberaGroundCcsdsFilename_rejects_a_field_with_its_message(basename, message):
     """A name in the capture form with a field the class rejects fails at construction with a message saying what to
-    fix, and from_file_path gives that message rather than a generic one.
+    fix.
 
     A name that constructs but blows up later passes ingest validation and only fails at staging, when the archive
     prefix is computed. A demuxed capture given its raw SSIM capture's write time, such as 13_16_34, gets the rename
@@ -1021,9 +1020,6 @@ def test_LiberaGroundCcsdsFilename_rejects_a_field_with_its_own_message(basename
     """
     with pytest.raises(ValueError, match=message):
         filenaming.LiberaGroundCcsdsFilename(basename)
-
-    with pytest.raises(ValueError, match=message):
-        filenaming.AbstractValidFilename.from_file_path(basename)
 
 
 def test_LiberaGroundCcsdsFilename_accepts_leap_day_366():
@@ -1150,31 +1146,22 @@ ZIPPED_FORMS = {
 
 @pytest.mark.parametrize(
     "product_id",
-    [
-        dpi
-        for dpi in DataProductIdentifier
-        if dpi.partition_scheme is PartitionScheme.VERSION or dpi in filenaming.ANCILLARY_ZIPPED_MEMBER_CLASSES
-    ],
+    [dpi for dpi in DataProductIdentifier if dpi.partition_scheme is PartitionScheme.VERSION],
 )
-def test_LiberaDataProductFilename_rejects_version_partitioned_and_zipped_products(product_id):
-    """A product that has no file per day cannot be named in the daily form, and the error says what to use.
+def test_LiberaDataProductFilename_rejects_version_partitioned_products(product_id):
+    """A version-partitioned product cannot be named in the daily form, and the error says what to use.
 
-    An ADM applies over a long period and is stored by version; IGBP and the land/ocean mask are ingested only as
-    zips. If one were accepted under a daily name it would be archived under a date and never found where its
-    readers look, so the name is refused where it is made, with a message that tells the person which form to use:
-    the zip for IGBP or the mask, or ``LiberaVersionPartitionedDataProductFilename`` for a Libera product.
+    An ADM applies over a long period and is stored by version. If one were accepted under a daily name it would be
+    archived under a date and never found where its readers look, so the name is refused where it is made, with a
+    message naming ``LiberaVersionPartitionedDataProductFilename``.
 
-    For every such product, a daily-form name is built three ways: from a string, from its parts with
-    ``from_filename_parts``, and through ``AbstractValidFilename.from_file_path``. Each must raise ``ValueError``
-    with the same message naming the right form.
+    For every such product, a daily-form name is built from a string and from its parts with
+    ``from_filename_parts``. Each must raise ``ValueError`` with the message naming the right form.
     """
     filename = (
         f"LIBERA_{product_id.data_level}_{product_id}_V1-2-3_20270102T000000_20270103T000000_R20270102T112233000000.nc"
     )
-    if product_id in filenaming.ANCILLARY_ZIPPED_MEMBER_CLASSES:
-        expected = f"is ingested only as a zip.*name the zip {re.escape(ZIPPED_FORMS[product_id])}"
-    else:
-        expected = "has partition scheme VERSION.*Name it with LiberaVersionPartitionedDataProductFilename"
+    expected = "has partition scheme VERSION.*Name it with LiberaVersionPartitionedDataProductFilename"
     with pytest.raises(ValueError, match=expected):
         filenaming.LiberaDataProductFilename(filename)
     with pytest.raises(ValueError, match=expected):
@@ -1184,8 +1171,6 @@ def test_LiberaDataProductFilename_rejects_version_partitioned_and_zipped_produc
             utc_start=dt.datetime(2027, 1, 2, tzinfo=dt.UTC),
             utc_end=dt.datetime(2027, 1, 3, tzinfo=dt.UTC),
         )
-    with pytest.raises(ValueError, match=expected):
-        filenaming.AbstractValidFilename.from_file_path(filename)
 
 
 @pytest.mark.parametrize(
@@ -1784,6 +1769,21 @@ def test_ancillary_names_beyond_the_samples(name, filename_class, expected):
             id="zipped-igbp-no-data-year",
         ),
         pytest.param(
+            "MODIS-IGBP_2025_2024_R20261020T120000000000.zip",
+            filenaming.ModisIgbpZippedFilename,
+            id="zipped-igbp-collection-not-three-digits",
+        ),
+        pytest.param(
+            "MODIS-IGBP_061_20250724_R20261020T120000000000.zip",
+            filenaming.ModisIgbpZippedFilename,
+            id="zipped-igbp-date-where-the-data-year-goes",
+        ),
+        pytest.param(
+            "MODIS-IGBP_061_24_R20261020T120000000000.zip",
+            filenaming.ModisIgbpZippedFilename,
+            id="zipped-igbp-two-digit-data-year",
+        ),
+        pytest.param(
             "NSIDC-LAND-OCEAN-MASK_1_20000101_R20261020T120000000000.zip",
             filenaming.NsidcLandOceanMaskZippedFilename,
             id="zipped-mask-publication-date",
@@ -1811,37 +1811,6 @@ def test_ancillary_malformed_names_rejected(name, filename_class):
 
     with pytest.raises(ValueError, match="Unable to create a valid filename"):
         filenaming.AbstractValidFilename.from_file_path(name)
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        pytest.param("MODIS-IGBP_2025_2024_R20261020T120000000000.zip", id="collection-not-three-digits"),
-        pytest.param("MODIS-IGBP_061_20250724_R20261020T120000000000.zip", id="date-where-the-data-year-goes"),
-        pytest.param("MODIS-IGBP_061_24_R20261020T120000000000.zip", id="two-digit-data-year"),
-    ],
-)
-def test_igbp_zip_named_out_of_form_is_told_its_form(name):
-    """An IGBP zip whose name is not in its form is refused with the form to use.
-
-    An IGBP zip is named by its three-digit collection and the four-digit year its map describes. A person building
-    a zip by hand, or handing one to ``s3-utils put``, needs to be told the right form, not shown a pattern that
-    failed to match.
-
-    Each case breaks the form in one field: a collection that is not three digits, or a full date or a two-digit
-    year where the data year goes. Both ``ModisIgbpZippedFilename`` and ``AbstractValidFilename.from_file_path``,
-    the lookup that tries every class, must raise ``ValueError`` whose message contains the zip's name form, and
-    the class's message must not also tell the reader to correct a field, since the form is the fix.
-    """
-    form = ZIPPED_FORMS[DataProductIdentifier.anc_modis_igbp]
-    with pytest.raises(ValueError, match="Name it") as excinfo:
-        filenaming.ModisIgbpZippedFilename(name)
-    assert form in str(excinfo.value)
-    assert "Correct the field in the name" not in str(excinfo.value)
-
-    with pytest.raises(ValueError, match="Name it") as excinfo:
-        filenaming.AbstractValidFilename.from_file_path(name)
-    assert form in str(excinfo.value)
 
 
 @pytest.mark.parametrize(
@@ -1934,10 +1903,15 @@ def test_zipped_member_classes_cover_the_ancillary_products_with_no_file_per_day
     assert set(filenaming.ANCILLARY_ZIPPED_MEMBER_CLASSES) == no_file_per_day
 
 
-# Each zipped member sample in tests/test_data/footprint_matching, with the zip there that holds it, its member
+# The land/ocean mask zip and the grid it holds, in tests/test_data/filenaming.
+MASK_ZIP_NAME = "NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip"
+MASK_GRID_SAMPLE = "EASE2_M36km.LOCImask_land50_coast0km.964x406_subset.bin"
+
+# Each zipped member sample, with the tests/test_data subdirectory holding it, the zip there that holds it, its member
 # class, product and version.
 ARCHIVE_MEMBER_SAMPLES = [
     pytest.param(
+        "footprint_matching",
         FMATCH_REAL_ZIP_MEMBER_SAMPLES[DataProductIdentifier.anc_modis_igbp],
         FMATCH_REAL_ZIP_NAMES[DataProductIdentifier.anc_modis_igbp],
         filenaming.ModisIgbpZippedMemberFilename,
@@ -1946,8 +1920,9 @@ ARCHIVE_MEMBER_SAMPLES = [
         id="igbp",
     ),
     pytest.param(
-        FMATCH_REAL_ZIP_MEMBER_SAMPLES[DataProductIdentifier.anc_nsidc_land_ocean_mask],
-        FMATCH_REAL_ZIP_NAMES[DataProductIdentifier.anc_nsidc_land_ocean_mask],
+        "filenaming",
+        MASK_GRID_SAMPLE,
+        MASK_ZIP_NAME,
         filenaming.NsidcLandOceanMaskZippedMemberFilename,
         DataProductIdentifier.anc_nsidc_land_ocean_mask,
         "1",
@@ -1956,9 +1931,11 @@ ARCHIVE_MEMBER_SAMPLES = [
 ]
 
 
-@pytest.mark.parametrize(("sample", "archive_name", "member_class", "product", "version"), ARCHIVE_MEMBER_SAMPLES)
+@pytest.mark.parametrize(
+    ("data_dir", "sample", "archive_name", "member_class", "product", "version"), ARCHIVE_MEMBER_SAMPLES
+)
 def test_zipped_member_sample_names_parse_only_inside_their_zip(
-    fmatch_real_data_path, sample, archive_name, member_class, product, version
+    test_data_path, data_dir, sample, archive_name, member_class, product, version
 ):
     """A file that belongs inside a zip is recognised there, and refused on its own.
 
@@ -1972,7 +1949,7 @@ def test_zipped_member_sample_names_parse_only_inside_their_zip(
     must have no partition key, and parsing the loose name with ``from_file_path`` must raise ``ValueError`` naming the zip's
     form.
     """
-    sample_path = fmatch_real_data_path / sample
+    sample_path = test_data_path / data_dir / sample
     assert sample_path.exists()
     upstream_name = sample.replace("_subset", "")
     archive = filenaming.AbstractValidFilename.from_file_path(archive_name)
@@ -1993,9 +1970,11 @@ def test_zipped_member_sample_names_parse_only_inside_their_zip(
     assert ZIPPED_FORMS[product] in str(excinfo.value)
 
 
-@pytest.mark.parametrize(("sample", "archive_name", "member_class", "product", "version"), ARCHIVE_MEMBER_SAMPLES)
+@pytest.mark.parametrize(
+    ("data_dir", "sample", "archive_name", "member_class", "product", "version"), ARCHIVE_MEMBER_SAMPLES
+)
 def test_zip_sample_parses_and_holds_its_member_sample(
-    fmatch_real_data_path, sample, archive_name, member_class, product, version
+    test_data_path, data_dir, sample, archive_name, member_class, product, version
 ):
     """A zip from the test data parses as its product's zip, and holds the real member sample under its upstream name.
 
@@ -2008,14 +1987,14 @@ def test_zip_sample_parses_and_holds_its_member_sample(
     loose sample, under the sample's name without ``_subset``, byte for byte, so the zip and the loose file cannot
     drift apart.
     """
-    archive_path = fmatch_real_data_path / archive_name
+    archive_path = test_data_path / data_dir / archive_name
     archive = filenaming.AbstractValidFilename.from_file_path(archive_path)
 
     assert archive.data_product_id is product
     assert archive.filename_parts.version == version
     with zipfile.ZipFile(archive_path) as zip_file:
         members = {name: zip_file.read(name) for name in zip_file.namelist()}
-    assert members == {sample.replace("_subset", ""): (fmatch_real_data_path / sample).read_bytes()}
+    assert members == {sample.replace("_subset", ""): (test_data_path / data_dir / sample).read_bytes()}
     for name in members:
         assert type(archive.member_filename(name)) is member_class
 
@@ -2105,20 +2084,40 @@ def test_zipped_member_filename_raises_for_a_damaged_member(member_name, message
     ],
 )
 def test_ancillary_wrong_form_error_gives_its_own_next_action(filename_class, name, message):
-    """A name rejected for its form says what to use instead, without the advice to correct a field."""
-    with pytest.raises(ValueError, match=message) as excinfo:
+    """A name rejected for its form says what to use instead."""
+    with pytest.raises(ValueError, match=message):
         filename_class(name)
-    assert "Correct the field in the name" not in str(excinfo.value)
 
 
 def test_ancillary_impossible_date_reassignment_leaves_path_unchanged():
     """Assigning a name with an impossible date raises and keeps the original path"""
     original = "NISE_AMSR2_20260610.HDFEOS"
     fn = filenaming.NsidcNiseFilename(original)
-    with pytest.raises(ValueError, match="is not a valid NsidcNiseFilename.*Correct the field in the name"):
+    with pytest.raises(ValueError, match="is not a valid NsidcNiseFilename.*Correct the YYYYMMDD field in the name"):
         fn.path = "NISE_AMSR2_20260231.HDFEOS"
     assert fn.path.name == original
     assert fn.applicable_date == dt.date(2026, 6, 10)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(
+            "ECMWF_ERA5-SINGLE-LEVEL_ERA5_20250231T000000_20250301T000000_R20251028T120000000000.nc",
+            id="impossible-utc-start",
+        ),
+        pytest.param(
+            "ECMWF_ERA5-SINGLE-LEVEL_ERA5_20250101T000000_20250102T000000_R20251328T120000000000.nc",
+            id="impossible-revision",
+        ),
+    ],
+)
+def test_era5_impossible_time_field_names_the_fields_to_correct(name):
+    """An ERA5 name whose time field is not a real UTC time is rejected, naming the fields to correct."""
+    with pytest.raises(
+        ValueError, match="is not a valid Era5Filename.*Correct the utc_start, utc_end or revision field in the name"
+    ):
+        filenaming.Era5Filename(name)
 
 
 def test_ancillary_parse_only_class_cannot_build_a_name():
@@ -2309,17 +2308,3 @@ def test_LiberaDataProductFilename_rejects_two_hour_and_hourly_products(product_
     )
     with pytest.raises(ValueError, match="this form names only DAILY and EVENT products"):
         filenaming.LiberaDataProductFilename(name)
-    with pytest.raises(ValueError, match="this form names only DAILY and EVENT products"):
-        filenaming.AbstractValidFilename.from_file_path(name)
-
-
-@pytest.mark.parametrize(
-    "product_id",
-    [DataProductIdentifier.anc_modis_igbp, DataProductIdentifier.anc_nsidc_land_ocean_mask],
-)
-def test_LiberaVersionPartitionedDataProductFilename_rejects_zipped_products(product_id):
-    """IGBP and the land/ocean mask are ingested only as zips, so the Libera version-partitioned form is rejected"""
-    with pytest.raises(ValueError, match="is ingested only as a zip"):
-        filenaming.LiberaVersionPartitionedDataProductFilename(
-            f"LIBERA_ANC_{product_id}_V1-0-0_R20270102T112233000000.nc"
-        )

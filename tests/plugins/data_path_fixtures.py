@@ -7,17 +7,15 @@ import pytest
 
 from libera_utils.constants import DataProductIdentifier
 
-# The SDC-named zip of each zipped ancillary product in tests/test_data/footprint_matching. Each holds one shortened
-# real file of its product, the one FMATCH_REAL_ZIP_MEMBER_SAMPLES names.
+# The SDC-named IGBP zip in tests/test_data/footprint_matching, keyed by product. It holds one shortened real tile, the
+# one FMATCH_REAL_ZIP_MEMBER_SAMPLES names.
 FMATCH_REAL_ZIP_NAMES: dict[DataProductIdentifier, str] = {
     DataProductIdentifier.anc_modis_igbp: "MODIS-IGBP_061_2025_R20261020T120000000000.zip",
-    DataProductIdentifier.anc_nsidc_land_ocean_mask: "NSIDC-LAND-OCEAN-MASK_1_R20261020T120000000000.zip",
 }
-# The shortened real file each zip in FMATCH_REAL_ZIP_NAMES holds, as kept loose in the same directory. The zip holds
+# The shortened real tile the zip in FMATCH_REAL_ZIP_NAMES holds, as kept loose in the same directory. The zip holds
 # it under this name without "_subset".
 FMATCH_REAL_ZIP_MEMBER_SAMPLES: dict[DataProductIdentifier, str] = {
     DataProductIdentifier.anc_modis_igbp: "MCD12Q1.A2025001.h21v07.061.2026293135651_subset.hdf",
-    DataProductIdentifier.anc_nsidc_land_ocean_mask: "EASE2_M36km.LOCImask_land50_coast0km.964x406_subset.bin",
 }
 
 
@@ -360,10 +358,10 @@ def fmatch_real_ancillary_granules(fmatch_real_data_path) -> dict[str, Path]:
 
 @pytest.fixture(scope="session")
 def fmatch_real_ancillary_zips(fmatch_real_data_path) -> dict[DataProductIdentifier, Path]:
-    """The SDC-named zip of each zipped ancillary product, by product, in ``fmatch_real_data_path``.
+    """The SDC-named IGBP zip, keyed by product, in ``fmatch_real_data_path``.
 
-    Each zip holds one shortened real file of its product, the file named in ``FMATCH_REAL_ZIP_MEMBER_SAMPLES``, under
-    its upstream name. ``README.md`` in ``fmatch_real_data_path`` says how each zip was built.
+    The zip holds one shortened real tile, the file named in ``FMATCH_REAL_ZIP_MEMBER_SAMPLES``, under its upstream
+    name. ``README.md`` in ``fmatch_real_data_path`` says how the zip was built.
     """
     return {product_id: fmatch_real_data_path / name for product_id, name in FMATCH_REAL_ZIP_NAMES.items()}
 
