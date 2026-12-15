@@ -461,6 +461,8 @@ class AbstractDataProductFilename(AbstractValidFilename):
     This class adds the data product specific requirements that all data products
     must have: a processing step ID and a data product ID.
     For example, an L0Filename or a LiberaDataProductFilename are both AbstractDataProductFilenames.
+
+    TODO[LIBSDC-975]: Rename to AbstractLiberaDataProductFilename.
     """
 
     @property
