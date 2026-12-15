@@ -114,7 +114,7 @@ When it runs in a forked pool, the PSF aggregation's result is identical to the 
 3. Selects the Libera inputs from the manifest by product ID. For FMATCH-CAM it also reads every CF-CAM file once
    and matches each L1B footprint to its CF-CAM row by time.
 4. Copies any S3 ancillary granule to a temporary local directory, because the readers open real files, and
-   unpacks each zipped product there (see [Zipped inputs](#zipped-inputs)), then writes the product
+   unpacks the IGBP zip there (see [Zipped inputs](#zipped-inputs)), then writes the product
    `processing_step_id` selects, one file per Libera input.
 5. Builds the output manifest from the input manifest.
 6. Adds the written products to it.
@@ -165,10 +165,11 @@ The tiles of one year's IGBP map are ingested as one zip, named `MODIS-IGBP_<col
 runner unpacks the zip once per run into the temporary local directory, keeping only the files named as MCD12Q1 tiles,
 wherever they sit in the zip, and hands those tiles to the reader.
 
-The run raises `FmatchInputError` when a reader is given a zip alongside any other granule, or when a zip is not a
-readable zip file, holds no file of its product, holds a file in its product's form whose fields do not parse, holds
-two files with one name, or holds files of more than one release (collection and map date). A loose MCD12Q1 tile in
-`files` does not parse as an ingested product name, so even a local or development run lists the zip.
+The run raises `FmatchInputError` when `IGBP` is given more than one granule, or when the zip holds a tile whose
+collection or map year is not the one the zip's name gives. A file that is not a readable zip stops the run with
+`zipfile.BadZipFile`, a file in the tile form whose fields do not parse stops it with the filename class's
+`ValueError`, and a zip that holds no tile stops it in the reader. A loose MCD12Q1 tile in `files` does not parse as
+an ingested product name, so even a local or development run lists the zip.
 
 ## Inputs by time axis
 

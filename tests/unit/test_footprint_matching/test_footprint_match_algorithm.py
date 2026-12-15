@@ -41,7 +41,6 @@ from libera_utils.io.manifest import (
     ManifestType,
     ProcessingStepIdMismatchError,
 )
-from tests.plugins.data_path_fixtures import FMATCH_REAL_ZIP_MEMBER_SAMPLES
 from tests.plugins.manifest_fixtures import FMATCH_STAGED_GRANULE_NAMES, FMATCH_STAGED_IGBP_TILE_NAME
 
 # The shortened real CF-CAM granule under tests/test_data/footprint_matching; its README says what was kept.
@@ -269,18 +268,18 @@ class TestMaterializeAncillaryInputs:
         self, tmp_path, create_mock_bucket, write_file_to_s3
     ):
         bucket = create_mock_bucket()
-        source = tmp_path / "tile.hdf"
-        source.write_bytes(b"igbp granule")
-        s3_granule = S3Path(f"s3://{bucket.name}/igbp/tile.hdf")
+        source = tmp_path / "nise.h5"
+        source.write_bytes(b"nise granule")
+        s3_granule = S3Path(f"s3://{bucket.name}/nise/nise.h5")
         write_file_to_s3(source, s3_granule)
         local_granule = tmp_path / "era5.nc"
         local_granule.touch()
         local_dir = tmp_path / "local"
 
-        local = _materialize_ancillary_inputs({"IGBP": [s3_granule], "ERA5_Surface": [local_granule]}, local_dir)
+        local = _materialize_ancillary_inputs({"NISE": [s3_granule], "ERA5_Surface": [local_granule]}, local_dir)
 
-        assert local == {"IGBP": [local_dir / "IGBP" / "tile.hdf"], "ERA5_Surface": [local_granule]}
-        assert (local_dir / "IGBP" / "tile.hdf").read_bytes() == b"igbp granule"
+        assert local == {"NISE": [local_dir / "NISE" / "nise.h5"], "ERA5_Surface": [local_granule]}
+        assert (local_dir / "NISE" / "nise.h5").read_bytes() == b"nise granule"
 
 
 IGBP_ZIP_NAME = "MODIS-IGBP_061_2025_R20261020T120000000000.zip"
@@ -295,7 +294,7 @@ def _write_zip(path: Path, entries: dict[str, bytes]) -> Path:
 
 
 class TestUnpackZips:
-    """A zipped product is replaced by the product's files it holds, unpacked once to local disk."""
+    """The IGBP zip is replaced by the tiles it holds, unpacked once to local disk."""
 
     @pytest.fixture
     def igbp_tile(self, fmatch_real_ancillary_granules) -> tuple[str, bytes]:
@@ -352,55 +351,48 @@ class TestUnpackZips:
         assert (local_dir / "IGBP" / tile_name).read_bytes() == tile_bytes
         assert not (local_dir / "IGBP" / IGBP_ZIP_NAME).exists()
 
-    def test_zip_among_other_granules_raises(self, tmp_path, igbp_tile):
+    def test_igbp_given_more_than_one_granule_raises(self, tmp_path, igbp_tile):
         tile_name, tile_bytes = igbp_tile
-        zip_path = _write_zip(tmp_path / IGBP_ZIP_NAME, {tile_name: tile_bytes})
-        loose_tile = tmp_path / tile_name
-        loose_tile.write_bytes(tile_bytes)
+        first = _write_zip(tmp_path / IGBP_ZIP_NAME, {tile_name: tile_bytes})
+        second = _write_zip(tmp_path / IGBP_ZIP_NAME.replace("_2025_", "_2024_"), {tile_name: tile_bytes})
 
-        with pytest.raises(FmatchInputError, match="must be the reader's only granule"):
-            _materialize_ancillary_inputs({"IGBP": [zip_path, loose_tile]}, tmp_path / "local")
-
-    def test_zip_without_the_products_files_raises(self, tmp_path):
-        zip_path = _write_zip(tmp_path / IGBP_ZIP_NAME, {"00README.txt": b"readme"})
-
-        with pytest.raises(FmatchInputError, match="holds no MODIS-IGBP file"):
-            _materialize_ancillary_inputs({"IGBP": [zip_path]}, tmp_path / "local")
-
-    def test_zip_holding_one_name_twice_raises(self, tmp_path, igbp_tile):
-        tile_name, tile_bytes = igbp_tile
-        zip_path = _write_zip(tmp_path / IGBP_ZIP_NAME, {f"a/{tile_name}": tile_bytes, f"b/{tile_name}": tile_bytes})
-
-        with pytest.raises(FmatchInputError, match="twice"):
-            _materialize_ancillary_inputs({"IGBP": [zip_path]}, tmp_path / "local")
+        with pytest.raises(FmatchInputError, match="IGBP is given 2 granules"):
+            _materialize_ancillary_inputs({"IGBP": [first, second]}, tmp_path / "local")
 
     @pytest.mark.parametrize(
-        "other_tile",
+        "tiles",
         [
-            pytest.param("MCD12Q1.A2023001.h21v08.061.2024200000000.hdf", id="other-map-year"),
-            pytest.param("MCD12Q1.A2025001.h21v08.062.2026293135651.hdf", id="other-collection"),
+            pytest.param(
+                ["MCD12Q1.A2025001.h21v07.061.2026293135651.hdf", "MCD12Q1.A2023001.h21v08.061.2024200000000.hdf"],
+                id="other-map-year",
+            ),
+            pytest.param(
+                ["MCD12Q1.A2025001.h21v07.061.2026293135651.hdf", "MCD12Q1.A2025001.h21v08.062.2026293135651.hdf"],
+                id="other-collection",
+            ),
+            pytest.param(
+                ["MCD12Q1.A2023001.h21v07.061.2024200000000.hdf", "MCD12Q1.A2023001.h21v08.061.2024200000000.hdf"],
+                id="one-map-but-not-the-zips",
+            ),
         ],
     )
-    def test_zip_of_more_than_one_release_raises(self, tmp_path, other_tile):
-        zip_path = _write_zip(
-            tmp_path / IGBP_ZIP_NAME,
-            {"MCD12Q1.A2025001.h21v07.061.2026293135651.hdf": b"tile", other_tile: b"tile"},
-        )
+    def test_zip_holding_a_tile_of_another_map_raises(self, tmp_path, tiles):
+        zip_path = _write_zip(tmp_path / IGBP_ZIP_NAME, dict.fromkeys(tiles, b"tile"))
 
-        with pytest.raises(FmatchInputError, match="more than one release"):
+        with pytest.raises(FmatchInputError, match="is collection 061, data year 2025, but holds"):
             _materialize_ancillary_inputs({"IGBP": [zip_path]}, tmp_path / "local")
 
     def test_zip_member_in_the_tile_form_that_does_not_parse_raises(self, tmp_path):
         zip_path = _write_zip(tmp_path / IGBP_ZIP_NAME, {"MCD12Q1.A2025400.h21v07.061.2026293135651.hdf": b"tile"})
 
-        with pytest.raises(FmatchInputError, match=r"MCD12Q1\.A2025400.*does not parse"):
+        with pytest.raises(ValueError, match=r"MCD12Q1\.A2025400"):
             _materialize_ancillary_inputs({"IGBP": [zip_path]}, tmp_path / "local")
 
     def test_file_that_is_not_a_zip_raises(self, tmp_path):
         zip_path = tmp_path / IGBP_ZIP_NAME
         zip_path.write_bytes(b"not a zip")
 
-        with pytest.raises(FmatchInputError, match="not a readable zip"):
+        with pytest.raises(zipfile.BadZipFile):
             _materialize_ancillary_inputs({"IGBP": [zip_path]}, tmp_path / "local")
 
     def test_member_path_in_the_zip_is_not_used_for_the_unpacked_file(self, tmp_path, igbp_tile):
@@ -1012,7 +1004,7 @@ class TestCreateAndWriteCloudFractionInput:
 
 
 class TestUnpackZipSamples:
-    """The test data's SDC-named zips unpack to the real files they hold, as a run unpacks them."""
+    """The test data's IGBP zip unpacks to the real tile it holds, as a run unpacks it."""
 
     def test_igbp_zip_unpacks_to_a_tile_read_as_the_sample(
         self, tmp_path, fmatch_real_ancillary_zips, fmatch_real_ancillary_granules
@@ -1033,19 +1025,3 @@ class TestUnpackZipSamples:
 
         assert local == {"IGBP": [local_dir / "IGBP" / sample.name.replace("_subset", "")]}
         np.testing.assert_array_equal(reader(local["IGBP"])._load_native().data, reader([sample])._load_native().data)
-
-    def test_land_ocean_mask_zip_unpacks_to_its_grid(self, tmp_path, fmatch_real_data_path, fmatch_real_ancillary_zips):
-        """The land/ocean mask zip unpacks to its grid, byte for byte, under the grid's upstream name.
-
-        No reader reads the mask, so the zip is unpacked directly, as a run unpacks any zipped product. The one file
-        unpacked must be the loose grid sample, renamed to its upstream name, and the zip, given locally, must be
-        kept.
-        """
-        archive = fmatch_real_ancillary_zips[DataProductIdentifier.anc_nsidc_land_ocean_mask]
-        sample = fmatch_real_data_path / FMATCH_REAL_ZIP_MEMBER_SAMPLES[DataProductIdentifier.anc_nsidc_land_ocean_mask]
-
-        unpacked = footprint_match_algorithm._unpack_zip(archive, tmp_path / "mask", delete_after=False)
-
-        assert unpacked == [tmp_path / "mask" / sample.name.replace("_subset", "")]
-        assert unpacked[0].read_bytes() == sample.read_bytes()
-        assert archive.exists()
