@@ -7,18 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- `AbstractAncillaryHourlyDataProductFilename` and `AbstractAncillaryYearlyDataProductFilename`, the abstract bases of the hourly (CERES) and yearly (IGBP zip) ancillary products. Each ancillary base gives its scheme's `partition_key`: `YYYY-MM-DD-HH:MM` (hourly), `YYYY-MM-DD` (daily), `YYYY` (yearly) or the version.
-
-### Changed
-
-- **BREAKING:** The ancillary filename bases are renamed: `AncillaryDataProductFilename` to `AbstractAncillaryDataProductFilename`, `DailyAncillaryDataProductFilename` to `AbstractAncillaryDailyDataProductFilename`, `AncillaryVersionPartitionedFilename` to `AbstractAncillaryVersionPartitionedDataProductFilename` and `AncillaryZippedMemberFilename` to `AbstractAncillaryZippedMemberFilename`. The member classes are renamed `ModisIgbpZippedMemberFilename` (was `ModisIgbpFilename`) and `NsidcLandOceanMaskZippedMemberFilename` (was `NsidcLandOceanMaskFilename`).
-- **BREAKING:** `AbstractAncillaryDataProductFilename` derives from `AbstractValidFilename`, not `AbstractDataProductFilename`, so an ancillary filename is not an `AbstractDataProductFilename` and has no `processing_step_id`.
-- **BREAKING:** `AbstractAncillaryZippedMemberFilename` derives from `AbstractValidFilename`, not the ancillary data product base, and has no `partition_key`, where it raised `TypeError`.
-- **BREAKING:** `CeresFilename` derives from `AbstractAncillaryHourlyDataProductFilename` and has no `applicable_date`. It is still archived under the UTC day of its hour.
-- **BREAKING:** An IGBP zip (`ModisIgbpZippedFilename`) is stored under `<ProductID>/<collection>/<data YYYY>` (`MODIS-IGBP/061/2025`) instead of `<ProductID>/<collection>`, and has `applicable_year` as a property.
-
 ## [5.35.0] - 2026-12-12
 
 _Note:_ The breaking changes below ship in a minor release.
@@ -26,13 +14,16 @@ _Note:_ The breaking changes below ship in a minor release.
 ### Added
 
 - `PartitionScheme.YEARLY`: each file applies to one UTC calendar year, and its partition key is that year (`key_format` `%Y`). (#121)
-- `AncillaryVersionPartitionedFilename`, the abstract base of the ancillary products partitioned by version, archived under `<ProductID>/<version>`. (#121)
+- `AbstractAncillaryHourlyDataProductFilename`, `AbstractAncillaryYearlyDataProductFilename` and `AbstractAncillaryVersionPartitionedDataProductFilename`, the abstract bases of the hourly (CERES), yearly (IGBP zip) and version-partitioned (land/ocean mask zip) ancillary products. Each ancillary base gives its scheme's `partition_key`: `YYYY-MM-DD-HH:MM` (hourly), `YYYY-MM-DD` (daily), `YYYY` (yearly) or the version, and its `archive_prefix`: `<ProductID>/YYYY/MM/DD` (hourly, under the UTC day of the hour, and daily), `<ProductID>/<version>/<data YYYY>` (yearly) or `<ProductID>/<version>`. (#121)
 
 ### Changed
 
+- **BREAKING:** The ancillary filename bases are renamed: `AncillaryDataProductFilename` to `AbstractAncillaryDataProductFilename`, `DailyAncillaryDataProductFilename` to `AbstractAncillaryDailyDataProductFilename` and `AncillaryArchiveMemberFilename` to `AbstractAncillaryZippedMemberFilename`. The member classes are renamed `ModisIgbpZippedMemberFilename` (was `ModisIgbpFilename`) and `NsidcLandOceanMaskZippedMemberFilename` (was `NsidcLandOceanMaskFilename`), and `ANCILLARY_ARCHIVE_MEMBER_CLASSES` is renamed `ANCILLARY_ZIPPED_MEMBER_CLASSES`. (#121)
+- **BREAKING:** `AbstractAncillaryDataProductFilename` derives from `AbstractValidFilename`, not `AbstractDataProductFilename`, so an ancillary filename is not an `AbstractDataProductFilename` and has no `processing_step_id`. (#121)
+- **BREAKING:** `AbstractAncillaryZippedMemberFilename` derives from `AbstractValidFilename`, not the ancillary data product base, and has no `partition_key`, where it gave the version. Its `archive_prefix` still raises `TypeError`: an MCD12Q1 tile or NSIDC-0609 grid is archived only inside its zip. (#121)
+- **BREAKING:** `CeresFilename` derives from `AbstractAncillaryHourlyDataProductFilename` and has no `applicable_date`. It is still archived under the UTC day of its hour. (#121)
 - **BREAKING:** `MODIS-IGBP` (`DataProductIdentifier.anc_modis_igbp`) is partitioned by `PartitionScheme.YEARLY` instead of `PartitionScheme.VERSION`. (#121)
-- **BREAKING:** `AncillaryVersionArchiveFilename` and `ANCILLARY_VERSION_ARCHIVE_REGEX` are replaced by one class and one regex per product. An IGBP zip (`ModisIgbpZippedFilename`, `MODIS_IGBP_ZIPPED_REGEX`) is named `MODIS-IGBP_<collection>_<data YYYY>_<revision>.zip` (`MODIS-IGBP_061_2025_R20261020T120000000000.zip`), where the name gave a production date (`YYYYMMDD`). Its `version` is the MCD12Q1 collection (`061`), and `filename_parts` gives its `data_year` and its `applicable_year`, the year after: observations in a year use the map of the year before. Its `partition_key` is the applicable year (`2026`), its `utc_start` and `utc_end` span that year, end exclusive, and it is stored under `<ProductID>/<collection>`. A name whose collection or data year is not in that form is rejected, by the class and by `AbstractValidFilename.from_file_path` alike, with the form to use. A land/ocean mask zip (`NsidcLandOceanMaskZippedFilename`, `NSIDC_LAND_OCEAN_MASK_ZIPPED_REGEX`) is named `NSIDC-LAND-OCEAN-MASK_<version>_<revision>.zip`, with no date, and stored under `<ProductID>/<version>`. (#121)
-- **BREAKING:** `AncillaryArchiveMemberFilename` is renamed `AncillaryZippedMemberFilename`, and `ANCILLARY_ARCHIVE_MEMBER_CLASSES` is renamed `ANCILLARY_ZIPPED_MEMBER_CLASSES`. An MCD12Q1 tile's or NSIDC-0609 grid's `partition_key` raises `TypeError`, as its `archive_prefix` does: it is partitioned and archived only inside its zip. (#121)
+- **BREAKING:** `AncillaryVersionArchiveFilename` and `ANCILLARY_VERSION_ARCHIVE_REGEX` are replaced by one class and one regex per product, and neither zip name carries a production date (`YYYYMMDD`) any more. An IGBP zip (`ModisIgbpZippedFilename`, `MODIS_IGBP_ZIPPED_REGEX`) is named `MODIS-IGBP_<collection>_<data YYYY>_<revision>.zip` (`MODIS-IGBP_061_2025_R20261020T120000000000.zip`). Its `version` is the MCD12Q1 collection (`061`); `data_year` in `filename_parts` is the year the map describes, and `applicable_year` the year after: observations in a year use the map of the year before. Its `partition_key` is the applicable year (`2026`), its `utc_start` and `utc_end` span that year, end exclusive, and it is stored under `<ProductID>/<collection>/<data YYYY>` (`MODIS-IGBP/061/2025`). A name whose collection or data year is not in that form is rejected, by the class and by `AbstractValidFilename.from_file_path` alike, with the form to use. A land/ocean mask zip (`NsidcLandOceanMaskZippedFilename`, `NSIDC_LAND_OCEAN_MASK_ZIPPED_REGEX`) is named `NSIDC-LAND-OCEAN-MASK_<version>_<revision>.zip`, keyed by its version and stored under `<ProductID>/<version>`. (#121)
 - **BREAKING:** An ERA5 name's `utc_end` (`Era5Filename`) is one hour after its last hourly step, end exclusive, as every other class ends its coverage: a file of a day's steps 00:00 to 23:00 is named `…_20250101T000000_20250102T000000_…` and ends at the next day's 00:00. A name whose end is not after its start is rejected. (#121)
 - The File Naming page gives each ancillary class's revision, partition key and coverage, and how a filename's attributes fill a File Metadata record. (#121)
 
