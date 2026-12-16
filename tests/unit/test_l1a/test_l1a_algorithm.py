@@ -100,7 +100,9 @@ class TestRefusals:
     @pytest.mark.parametrize(
         ("name", "message"),
         [
-            pytest.param("notes.txt", "is not named as an L0 PDS file or a ground-test capture", id="not-l0"),
+            pytest.param(
+                "notes.txt", "is not named as an L0 PDS file or a ground-test capture; see File Naming", id="not-l0"
+            ),
             pytest.param(
                 "LIBERA_SDC_1057_ccsds_2025_318_13_16_34",
                 "is not named as an L0 PDS file or a ground-test capture: Bin start",
@@ -110,8 +112,13 @@ class TestRefusals:
             pytest.param(FLIGHT_NOM_HK_CONSTRUCTION_RECORD, "is a file of PDS-CR, not NOM-HK-PDS", id="construction"),
             pytest.param(
                 "LIBERA_INPUT_MANIFEST_01GDHWG4R0W8KXWY0KRDD6BZTT.json",
-                "is a ManifestFilename, not an L0",
+                "is not named as an L0 PDS file or a ground-test capture; see File Naming",
                 id="manifest",
+            ),
+            pytest.param(
+                "LIBERA_SDC_9999_ccsds_2025_318_12_00_00",
+                "is not named as an L0 PDS file or a ground-test capture: .*9999",
+                id="capture-of-no-libera-apid",
             ),
         ],
     )

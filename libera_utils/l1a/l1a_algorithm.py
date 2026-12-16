@@ -32,7 +32,6 @@ from cloudpathlib import AnyPath, S3Path
 from libera_utils.constants import DataLevel, DataProductIdentifier, LiberaApid, ProcessingStepIdentifier
 from libera_utils.io.filenaming import (
     LIBERA_GROUND_CCSDS_REGEX,
-    AbstractValidFilename,
     L0Filename,
     LiberaDataProductFilename,
     LiberaGroundCcsdsFilename,
@@ -232,21 +231,24 @@ def _classify_l0_files(paths: list[str], apid: LiberaApid) -> bool:
     kinds: dict[bool, str] = {}
     for path in paths:
         name = AnyPath(path).name
+        filename: L0Filename | LiberaGroundCcsdsFilename
         try:
-            if LIBERA_GROUND_CCSDS_REGEX.match(name):
+            filename = L0Filename(path)
+        except ValueError:
+            try:
                 filename = LiberaGroundCcsdsFilename(path)
-            else:
-                filename = AbstractValidFilename.from_file_path(path)
-        except ValueError as err:
-            raise ValueError(
-                f"Input manifest file {name} is not named as an L0 PDS file or a ground-test capture: {err} List only "
-                f"L0 files of APID {int(apid)} ({apid.name})."
-            ) from err
-        if not isinstance(filename, L0Filename | LiberaGroundCcsdsFilename):
-            raise ValueError(
-                f"Input manifest file {name} is a {type(filename).__name__}, not an L0 file. List only L0 files of APID "
-                f"{int(apid)} ({apid.name})."
-            )
+            except ValueError as err:
+                # The pattern only chooses the message: a name in the capture form has a field to correct.
+                if LIBERA_GROUND_CCSDS_REGEX.match(name):
+                    raise ValueError(
+                        f"Input manifest file {name} is not named as an L0 PDS file or a ground-test capture: {err} "
+                        f"List only L0 files of APID {int(apid)} ({apid.name})."
+                    ) from err
+                raise ValueError(
+                    f"Input manifest file {name} is not named as an L0 PDS file or a ground-test capture; see File "
+                    f"Naming in the libera_utils documentation for both forms. List only L0 files of APID {int(apid)} "
+                    f"({apid.name})."
+                ) from None
         if filename.data_product_id != expected:
             raise ValueError(
                 f"Input manifest file {name} is a file of {filename.data_product_id}, not {expected}. List only L0 "
