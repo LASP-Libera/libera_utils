@@ -12,6 +12,7 @@ import docker
 import pytest
 from botocore.exceptions import ClientError
 from moto import mock_aws
+from moto.core import set_initial_no_auth_action_count
 
 import libera_utils.aws.ecr_upload as ecr_upload
 from libera_utils.aws.ecr_upload import (
@@ -926,11 +927,18 @@ def test_push_image_to_ecr_existing_latest_does_not_block(
     assert pushed_tags == ["2.0", "latest"]
 
 
+@set_initial_no_auth_action_count(2)
+@mock_aws
 def test_a_refused_authorization_token_is_logged_without_a_trace(caplog):
     """The refusal propagates to the CLI's dispatch, which prints one message, so no stack trace is logged here."""
-    session = MagicMock()
-    session.client.return_value.get_authorization_token.side_effect = ClientError(
-        {"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "GetAuthorizationToken"
+    # moto enforces IAM after the first two calls (the user and its key), so ECR refuses a user with no policy. moto's
+    # refusal code is "403", not ECR's AccessDeniedException, so this checks only the logging; the CLI's translation
+    # of a refusal is covered by test_cli.py.
+    iam = boto3.client("iam", region_name="us-west-2")
+    iam.create_user(UserName="no-ecr")
+    key = iam.create_access_key(UserName="no-ecr")["AccessKey"]
+    session = boto3.Session(
+        aws_access_key_id=key["AccessKeyId"], aws_secret_access_key=key["SecretAccessKey"], region_name="us-west-2"
     )
 
     with caplog.at_level("DEBUG", logger="libera_utils.aws.ecr_upload"), pytest.raises(ClientError):
@@ -941,21 +949,21 @@ def test_a_refused_authorization_token_is_logged_without_a_trace(caplog):
     assert "Traceback" not in caplog.text
 
 
-def test_a_failed_tag_push_is_logged_without_a_trace(caplog):
+@mock_aws
+def test_a_failed_tag_push_is_logged_without_a_trace(caplog, make_ecr_repository):
     """A push the loop cannot finish propagates to the CLI's dispatch, so no stack trace is logged here."""
-    session = MagicMock()
-    session.client.return_value.get_caller_identity.return_value = {"Account": "123456789012"}
+    make_ecr_repository("l1b-rad-docker-repo", "us-west-2")
     refusal = ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "GetAuthorizationToken")
 
+    # moto has no Docker, so only the Docker client and the push of a tag through it are stubbed.
     with (
         mock.patch("docker.from_env"),
-        mock.patch("libera_utils.aws.ecr_upload._existing_version_tags", return_value=[]),
         mock.patch("libera_utils.aws.ecr_upload._push_single_tag", side_effect=refusal),
         caplog.at_level("DEBUG", logger="libera_utils.aws.ecr_upload"),
         pytest.raises(ClientError),
     ):
         ecr_upload.push_image_to_ecr(
-            "my-image", "1.0", "l2-cf-cam", ecr_image_tags=["1.0"], region_name="us-west-2", boto_session=session
+            "my-image", "1.0", ProcessingStepIdentifier.l1b_rad, ecr_image_tags=["1.0"], region_name="us-west-2"
         )
 
     (failure,) = [record for record in caplog.records if record.getMessage().startswith("Failed to push tag 1.0")]

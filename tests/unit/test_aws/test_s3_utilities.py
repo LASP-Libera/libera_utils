@@ -149,7 +149,7 @@ class TestManualIngestPut:
         entries = captured["entries"]
         assert len(entries) == n_events
         for entry in entries:
-            assert entry["Source"] == "manual-processing"
+            assert entry["Source"] == "manual-ingest"
             assert entry["DetailType"] == "NewFilesAvailableEventDetail"
             assert entry["EventBusName"] == make_sdc_event_bus
 

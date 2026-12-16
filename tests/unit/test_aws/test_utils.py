@@ -128,3 +128,22 @@ class TestSessionRegion:
         session = boto3.Session(region_name=None)
         with pytest.raises(ValueError, match="No AWS region is configured"):
             utils._session_region(session)
+
+
+class TestGetLoginRole:
+    """A request is sent as the role the user signed in with."""
+
+    def test_is_the_role_before_the_session_name(self):
+        login = (
+            "arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_AWSAdministratorAccess_b26fd0fad449c29d/"
+            "someone@lasp.colorado.edu"
+        )
+        assert utils.get_login_role(login) == "AWSReservedSSO_AWSAdministratorAccess_b26fd0fad449c29d"
+
+    def test_of_a_team_role_has_no_path(self):
+        login = "arn:aws:sts::123456789012:assumed-role/L2-Unfiltering/botocore-session-1700000000"
+        assert utils.get_login_role(login) == "L2-Unfiltering"
+
+    def test_a_sign_in_that_is_not_a_role_raises(self):
+        with pytest.raises(ValueError, match="which is not a role sign-in .*--profile"):
+            utils.get_login_role("arn:aws:iam::123456789012:user/someone")

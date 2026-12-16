@@ -3,22 +3,16 @@
 import argparse
 import sys
 
-import boto3
-from botocore.exceptions import BotoCoreError, ClientError
-
 from libera_utils import kernel_maker
 from libera_utils.aws import algorithm_registration, ecr_upload, l1a_join, s3_utilities
 from libera_utils.aws import manual_processing as mp
+from libera_utils.aws.utils import _access_denied_error, _refusal_message
 from libera_utils.constants import DataProductIdentifier, ProcessingStepIdentifier
 from libera_utils.footprint_matching import footprint_match_algorithm
 from libera_utils.l1a import l1a_algorithm
 from libera_utils.l1a.l1a_packet_configs import configured_apids
 from libera_utils.scene_identification import scene_id_algorithm
 from libera_utils.version import version as libera_utils_version
-
-# The error codes AWS gives a call it refuses: AccessDenied from S3 and STS, AccessDeniedException from the JSON APIs
-# (EventBridge, CloudWatch Logs, ECR, DynamoDB).
-_ACCESS_DENIED_ERROR_CODES = ("AccessDenied", "AccessDeniedException")
 
 
 def main(cli_args: list = None):
@@ -47,82 +41,6 @@ def main(cli_args: list = None):
             raise
         # Not every command takes --profile.
         sys.exit(_refusal_message(refusal, getattr(args, "profile", None)))
-
-
-def _access_denied_error(error: BaseException) -> ClientError | None:
-    """Return the AWS refusal behind an error, if there is one.
-
-    A refusal is a ``botocore.exceptions.ClientError`` whose code is in ``_ACCESS_DENIED_ERROR_CODES``. It may be the
-    error itself, or what an error was raised from or while handling, as boto3's S3 transfer raises
-    ``S3UploadFailedError`` while handling the refused ``PutObject``.
-
-    Parameters
-    ----------
-    error : BaseException
-        The error a command raised.
-
-    Returns
-    -------
-    botocore.exceptions.ClientError | None
-        The refusal, or None if AWS refused nothing.
-    """
-    seen = set()
-    while error is not None and id(error) not in seen:
-        seen.add(id(error))
-        if isinstance(error, ClientError) and error.response.get("Error", {}).get("Code") in _ACCESS_DENIED_ERROR_CODES:
-            return error
-        error = error.__cause__ or error.__context__
-    return None
-
-
-def _refusal_message(refusal: ClientError, profile_name: str | None) -> str:
-    """Return the message the CLI exits with when AWS refuses a call.
-
-    The message says what was refused, who is signed in, and what to do next. The signed-in role is read from the
-    sign-in's caller identity, which every sign-in may read. When the refusal is the profile's own role being assumed
-    (botocore's ``AssumeRole`` for a ``source_profile`` plus ``role_arn`` profile), or that read fails too, the message
-    names the profile instead. A sign-in that is not through a role, such as an IAM user, is told to sign in with a
-    role.
-
-    Parameters
-    ----------
-    refusal : botocore.exceptions.ClientError
-        The refused call.
-    profile_name : str | None
-        The ``--profile`` given, or None for the default profile.
-
-    Returns
-    -------
-    str
-        The message.
-    """
-    profile = f"profile {profile_name}" if profile_name else "the default profile"
-    reason = refusal.response.get("Error", {}).get("Message")
-    refused = f"AWS refused {refusal.operation_name}: {reason}" if reason else f"AWS refused {refusal.operation_name}"
-    arn = None
-    if refusal.operation_name != "AssumeRole":
-        try:
-            arn = boto3.Session(profile_name=profile_name).client("sts").get_caller_identity()["Arn"]
-        except (ClientError, BotoCoreError):
-            pass
-    if arn is None:
-        return (
-            f"{refused}. AWS could not sign you in with {profile}. Check that the profile's role_arn names your L2 "
-            "team's role; if it does, ask the SDC team to add you to that team's allow list. Otherwise pass the "
-            "profile you sign in with using --profile."
-        )
-    try:
-        role = mp.get_login_role(arn)
-    except ValueError:
-        return (
-            f"{refused}. You are signed in as {arn} ({profile}), which is not a role. Sign in with your L2 team-role "
-            "profile or your SDC developer profile and pass it with --profile."
-        )
-    return (
-        f"{refused}. You are signed in as {role} ({profile}), which may not do this. An L2 developer signs in with "
-        "their team-role profile, passed with --profile, and works only on their team's processing steps; an SDC "
-        "developer signs in with their own profile. If it persists, contact the SDC team."
-    )
 
 
 def print_version_info(*args):
@@ -316,9 +234,9 @@ def parse_cli_args(cli_args: list):
         help="Request one processing step for one applicable date",
         description="manual-processing restricted to one processing step for one applicable date, without its "
         "downstream steps and with no --run-config or --campaign. It runs the same code and sends the same manual "
-        "processing request, for any step, as the role you sign in with; the SDC runs an L2 team role's request only "
-        "for a step the team owns. Input products must already be ingested into the SDC. With --status, looks up a "
-        "request sent earlier instead.",
+        "processing request as the role you sign in with. A request from an L2 team role may run only that team's "
+        "steps; a request from any other sign-in may run any step. Input products must already be ingested into the "
+        "SDC. With --status, looks up a request sent earlier instead.",
     )
     sfn_trigger_parser.set_defaults(func=mp.step_function_trigger_cli_handler)
     # Optional for argparse so that --status can stand alone; the handler requires both to send a request.
@@ -379,9 +297,9 @@ def parse_cli_args(cli_args: list):
         "manual-processing",
         help="Request processing of one or more steps (and optionally their downstream steps) for one or more "
         "applicable dates",
-        description="Request processing by sending a manual processing request to the SDC event bus, as the role you "
-        "sign in with. The SDC runs an L2 team role's request only for steps the team owns, and any other sign-in's "
-        "for any steps, from its processing DAG, one run per date. Input products must already be ingested into the "
+        description="Sends a manual processing request to the SDC event bus as the role you sign in with. The SDC "
+        "starts one run per date from its processing DAG. A request from an L2 team role may run only that team's "
+        "steps; a request from any other sign-in may run any step. Input products must already be ingested into the "
         "SDC. With --status, looks up a request sent earlier instead.",
     )
     manual_processing_parser.set_defaults(func=mp.manual_processing_cli_handler)

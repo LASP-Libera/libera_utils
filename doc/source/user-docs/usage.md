@@ -51,8 +51,13 @@ Every command that calls AWS runs with the sign-in it is given, `--profile` or t
 An example team-role profile in `~/.aws/config`, for the L2-Unfiltering team:
 
 ```ini
+[sso-session libera]
+sso_start_url = https://d-9067c5bbc5.awsapps.com/start#
+sso_region = us-east-1
+sso_registration_scopes = sso:account:access
+
 [profile l2-base]
-sso_session = <your SSO session>
+sso_session = libera
 sso_account_id = <account id>
 sso_role_name = <the L2 developer SSO role>
 region = us-west-2
@@ -64,8 +69,8 @@ role_session_name = <your email>
 region = us-west-2
 ```
 
-`role_session_name` is optional. A manual processing request records it as the requester; without it, the requester
-is botocore's default session name.
+Set `role_session_name` to your email. A manual processing request records it as the requester; without it, the
+requester is botocore's default session name, `botocore-session-<number>`.
 
 When AWS refuses a call, the command ends with one message naming the role you are signed in as and what to do next,
 and exits with a non-zero status. When the team role itself cannot be assumed, the message names the profile: check
@@ -300,8 +305,8 @@ behind routine processing. Input products must already be ingested.
 The request is sent with your sign-in (see [Signing in](#signing-in)), as the role you signed in with: its source is
 `processing-request.` followed by the role's name exactly as AWS gives it, such as `processing-request.L2-Unfiltering`
 from the L2-Unfiltering team role. The CLI does not decide who may request what. AWS decides whether your sign-in may
-send the request, and lets an L2 team role send only as itself; the SDC runs a team role's request only for steps the
-team owns, and any other sign-in's request for any steps.
+send the request, and an L2 team role may send only as itself. A request from an L2 team role may run only that
+team's steps; a request from any other sign-in may run any step.
 
 Before sending, the CLI shows the whole request (the source it is sent as, requester, request id, campaign, dates,
 start steps, whether downstream steps run, and the run config) and sends it only when you answer `y` or `yes`. `-y`
@@ -389,9 +394,9 @@ libera-utils manual-processing --status 01KB8Z5W7Q2R3S4T5V6W7X8Y9Z --wait-time 3
 
 `step-function-trigger` is `manual-processing` restricted to one step, one date, never its downstream steps, and no
 `--run-config` or `--campaign`. It runs the same code (`step_function_trigger` calls `start_manual_processing`), sends
-the same request and shows it for confirmation the same way, for any step, as the role you signed in with; the SDC runs
-a team role's request only for a step the team owns. With
-`--status <request id>`, it looks up a request sent earlier instead, the same lookup as `manual-processing --status`.
+the same request and shows it for confirmation the same way, as the role you signed in with. A request from an L2 team
+role may run only that team's steps; a request from any other sign-in may run any step. With `--status <request id>`,
+it looks up a request sent earlier instead, the same lookup as `manual-processing --status`.
 
 ```text
 usage: libera-utils step-function-trigger [-h] [--status REQUEST_ID] [-y] [--verify] [--wait-time WAIT_TIME]

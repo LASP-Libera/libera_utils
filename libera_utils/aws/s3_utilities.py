@@ -38,7 +38,7 @@ INGEST_DROPBOX_BUCKET_PARTIAL_NAME = "ingestdropbox"
 FILE_METADATA_TABLE_PARTIAL_NAME = "FileMetadataTable"
 
 # These values are part of the NewFilesAvailable event contract and must match exactly what the SDC expects.
-NEW_FILES_AVAILABLE_EVENT_SOURCE = "manual-processing"
+NEW_FILES_AVAILABLE_EVENT_SOURCE = "manual-ingest"
 NEW_FILES_AVAILABLE_EVENT_DETAIL_TYPE = "NewFilesAvailableEventDetail"
 
 # Ingestion verification (--verify) polling parameters.

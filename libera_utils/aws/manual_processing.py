@@ -9,9 +9,9 @@ The request is sent with the sign-in the CLI is given (``--profile`` or the ambi
 assumed. Its source names the role the user signed in with, exactly as it appears in the caller identity ARN:
 ``processing-request.L2-Unfiltering`` from an L2 developer's team-role profile, or
 ``processing-request.AWSReservedSSO_Project-Power-User_<suffix>`` from an SDC developer's sign-in. The CLI does not
-decide who may request what. IAM decides whether the sign-in may send its source, and lets an L2 team role send only
-its own; the SDC runs a team role's request only for steps that team owns (``ProcessingStepIdentifier.l2_team_iam_role``)
-and any other sign-in's request for any steps. A refused call reaches the CLI's dispatch as AWS raised it.
+decide who may request what. IAM decides whether the sign-in may send its source, and an L2 team role may send only
+its own. A request from an L2 team role may run only that team's steps (``ProcessingStepIdentifier.l2_team_iam_role``);
+a request from any other sign-in may run any step. A refused call reaches the CLI's dispatch as AWS raised it.
 
 Nothing answers an EventBridge event, so the SDC writes its answer to a CloudWatch log stream named after the
 request's ``request_id``, in the request log (``REQUEST_LOG_GROUP_NAME``). ``--verify`` reads it.
@@ -45,6 +45,7 @@ from libera_utils.aws.utils import (
     SDC_EVENT_BUS_PARTIAL_NAME,
     find_dynamodb_table_in_account_by_partial_name,
     find_event_bus_in_account_by_partial_name,
+    get_login_role,
 )
 from libera_utils.constants import DataLevel, DataProductIdentifier, PartitionScheme, ProcessingStepIdentifier
 from libera_utils.logutil import configure_task_logging
@@ -204,35 +205,6 @@ def expand_date_range(start_date: str | date | datetime, end_date: str | date | 
     if end < start:
         raise ValueError(f"End date {end.isoformat()} is before start date {start.isoformat()}.")
     return [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
-
-
-def get_login_role(identity_arn: str) -> str:
-    """Return the role a user signed in with, from their caller identity ARN: the name a request is sent as.
-
-    Parameters
-    ----------
-    identity_arn : str
-        The caller identity ARN of the sign-in, e.g.
-        ``arn:aws:sts::<account>:assumed-role/AWSReservedSSO_AWSAdministratorAccess_b26f.../<email>``.
-
-    Returns
-    -------
-    str
-        The role's name as the ARN gives it, case and SSO suffix kept and without its IAM path, e.g.
-        ``AWSReservedSSO_AWSAdministratorAccess_b26f...`` or ``L2-Unfiltering``.
-
-    Raises
-    ------
-    ValueError
-        If the sign-in is not through a role (e.g. an IAM user).
-    """
-    resource = identity_arn.split(":", 5)[-1]
-    if not resource.startswith("assumed-role/"):
-        raise ValueError(
-            f"Tried to sign in as {identity_arn}, which is not a role sign-in (e.g. an IAM user). Sign in with your AWS "
-            "SSO login and pass its profile with --profile."
-        )
-    return resource.split("/")[1]
 
 
 def build_request_detail(
@@ -596,9 +568,10 @@ def start_manual_processing(
     """Send a manual processing request to the SDC, with the sign-in the CLI is given, as the role it signed in with.
 
     The request's source is ``processing-request.<role name>``, the role exactly as the sign-in's caller identity ARN
-    gives it (see ``get_login_role``), and no role is assumed. IAM decides whether the sign-in may send it; the SDC runs
-    an L2 team role's request only for steps the team owns, and any other sign-in's for any steps. The request id names
-    the request in the SDC's monitoring tools, where its status and its runs can be looked up.
+    gives it (see ``libera_utils.aws.utils.get_login_role``), and no role is assumed. IAM decides whether the sign-in
+    may send it. A request from an L2 team role may run only that team's steps; a request from any other sign-in may
+    run any step. The request id names the request in the SDC's monitoring tools, where its status and its runs can be
+    looked up.
 
     Parameters
     ----------

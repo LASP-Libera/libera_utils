@@ -265,20 +265,6 @@ class TestExpandDateRange:
             mp.expand_date_range("2026-11-23", "2026-11-22")
 
 
-class TestLogin:
-    """A request is sent as the role the user signed in with."""
-
-    def test_get_login_role_is_the_role_before_the_session_name(self):
-        assert mp.get_login_role(ADMINISTRATOR_ACCESS_LOGIN) == "AWSReservedSSO_AWSAdministratorAccess_b26fd0fad449c29d"
-
-    def test_get_login_role_of_a_team_role_has_no_path(self):
-        assert mp.get_login_role(TEAM_ROLE_LOGIN) == "L2-Unfiltering"
-
-    def test_a_sign_in_that_is_not_a_role_raises(self):
-        with pytest.raises(ValueError, match="which is not a role sign-in .*--profile"):
-            mp.get_login_role("arn:aws:iam::123456789012:user/someone")
-
-
 class TestSendRequest:
     def test_sends_one_event_with_the_source(self, make_sdc_event_bus, make_event_capturing_session):
         session, captured = make_event_capturing_session()
