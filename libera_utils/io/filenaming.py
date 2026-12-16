@@ -65,29 +65,8 @@ def _parse_revision(revision: str) -> datetime:
     ValueError
         If `revision` is not a real UTC time in REVISION_TS_FORMAT.
     """
-    return datetime.strptime(revision, REVISION_TS_FORMAT).replace(tzinfo=UTC)
-
-
-def _parse_zip_revision(revision: str) -> datetime:
-    """Parse the revision field of an ancillary zip's name into a UTC datetime, with the next action on failure.
-
-    Parameters
-    ----------
-    revision : str
-        Revision field of a filename, formatted as REVISION_TS_FORMAT.
-
-    Returns
-    -------
-    : datetime
-        Timezone-aware datetime in UTC
-
-    Raises
-    ------
-    ValueError
-        If `revision` is not a real UTC time in REVISION_TS_FORMAT.
-    """
     try:
-        return _parse_revision(revision)
+        return datetime.strptime(revision, REVISION_TS_FORMAT).replace(tzinfo=UTC)
     except ValueError as err:
         raise ValueError(
             f"revision {revision} is not a real UTC time ({err}). Correct the R<YYYYMMDDTHHMMSSffffff> field in the name"
@@ -1097,10 +1076,7 @@ class LiberaDataProductFilename(AbstractDataProductFilename):
         try:
             parsed = self._parse_match(parts)
         except ValueError as err:
-            raise ValueError(
-                f"Proposed path {_new_path} has a utc_start, utc_end or revision that is not a real UTC time: "
-                f"{err}. Correct that field."
-            ) from err
+            raise ValueError(f"Proposed path {_new_path} is not a valid {type(self).__name__}: {err}.") from err
         product_id = DataProductIdentifier(parsed.product_name)
         if product_id.partition_scheme is PartitionScheme.VERSION:
             raise ValueError(
@@ -1384,8 +1360,13 @@ class LiberaDataProductFilename(AbstractDataProductFilename):
         ValueError
             If utc_start, utc_end or revision is not a real UTC time.
         """
-        d["utc_start"] = datetime.strptime(d["utc_start"], PRINTABLE_TS_FORMAT).replace(tzinfo=UTC)
-        d["utc_end"] = datetime.strptime(d["utc_end"], PRINTABLE_TS_FORMAT).replace(tzinfo=UTC)
+        for key in ("utc_start", "utc_end"):
+            try:
+                d[key] = datetime.strptime(d[key], PRINTABLE_TS_FORMAT).replace(tzinfo=UTC)
+            except ValueError as err:
+                raise ValueError(
+                    f"{key} {d[key]} is not a real UTC time ({err}). Correct the {key} field in the name"
+                ) from err
         d["revision"] = _parse_revision(d["revision"])
         return SimpleNamespace(**d)
 
@@ -1443,9 +1424,7 @@ class LiberaVersionPartitionedDataProductFilename(AbstractDataProductFilename):
         try:
             parsed = self._parse_match(parts)
         except ValueError as err:
-            raise ValueError(
-                f"Proposed path {_new_path} has a revision that is not a real UTC time: {err}. Correct that field."
-            ) from err
+            raise ValueError(f"Proposed path {_new_path} is not a valid {type(self).__name__}: {err}.") from err
         product_id = DataProductIdentifier(parsed.product_name)
         if product_id.partition_scheme is not PartitionScheme.VERSION:
             raise ValueError(
@@ -2486,7 +2465,7 @@ class ModisIgbpZippedFilename(AbstractAncillaryYearlyDataProductFilename):
             version=d["collection"],
             data_year=data_year,
             applicable_year=applicable_year,
-            revision=_parse_zip_revision(d["revision"]),
+            revision=_parse_revision(d["revision"]),
             utc_start=datetime(applicable_year, 1, 1, tzinfo=UTC),
             utc_end=datetime(applicable_year + 1, 1, 1, tzinfo=UTC),
         )
@@ -2571,7 +2550,7 @@ class NsidcLandOceanMaskZippedFilename(AbstractAncillaryVersionPartitionedDataPr
         return SimpleNamespace(
             data_product_id=DataProductIdentifier.anc_nsidc_land_ocean_mask,
             version=d["version"],
-            revision=_parse_zip_revision(d["revision"]),
+            revision=_parse_revision(d["revision"]),
             utc_start=None,
             utc_end=None,
         )
@@ -2696,10 +2675,7 @@ class Era5Filename(AbstractAncillaryDailyDataProductFilename):
         ValueError
             If a time field is not a real UTC time, or ``utc_end`` is not after ``utc_start``.
         """
-        try:
-            parts = LiberaDataProductFilename._parse_match(d)
-        except ValueError as err:
-            raise ValueError(f"{err}. Correct the utc_start, utc_end or revision field in the name") from err
+        parts = LiberaDataProductFilename._parse_match(d)
         if parts.utc_end <= parts.utc_start:
             raise ValueError(
                 f"utc_end {parts.utc_end:%Y-%m-%dT%H:%M:%S} is not after utc_start {parts.utc_start:%Y-%m-%dT%H:%M:%S}:"

@@ -2112,11 +2112,32 @@ def test_ancillary_impossible_date_reassignment_leaves_path_unchanged():
     ],
 )
 def test_era5_impossible_time_field_names_the_fields_to_correct(name):
-    """An ERA5 name whose time field is not a real UTC time is rejected, naming the fields to correct."""
+    """An ERA5 name whose time field is not a real UTC time is rejected, naming the field to correct."""
     with pytest.raises(
-        ValueError, match="is not a valid Era5Filename.*Correct the utc_start, utc_end or revision field in the name"
+        ValueError, match="is not a valid Era5Filename.*Correct the (utc_start|R<.*>) field in the name"
     ):
         filenaming.Era5Filename(name)
+
+
+@pytest.mark.parametrize(
+    ("cls", "name"),
+    [
+        pytest.param(
+            filenaming.ModisIgbpZippedFilename, "MODIS-IGBP_061_2024_R20261320T120000000000.zip", id="igbp-zip"
+        ),
+        pytest.param(
+            filenaming.NsidcLandOceanMaskZippedFilename,
+            "NSIDC-LAND-OCEAN-MASK_1_R20261320T120000000000.zip",
+            id="land-ocean-mask-zip",
+        ),
+    ],
+)
+def test_zipped_impossible_revision_names_the_field_to_correct(cls, name):
+    """A zip name whose revision is not a real UTC time is rejected, naming the field to correct."""
+    with pytest.raises(
+        ValueError, match=r"is not a real UTC time.*Correct the R<YYYYMMDDTHHMMSSffffff> field in the name"
+    ):
+        cls(name)
 
 
 def test_ancillary_parse_only_class_cannot_build_a_name():
