@@ -35,11 +35,7 @@ from libera_utils.io.netcdf import (
     fill_in_dtype,
     write_libera_data_product,
 )
-from libera_utils.io.product_definition import (
-    DATE_CREATED_ATTRIBUTE,
-    InvalidProductIDError,
-    LiberaDataProductDefinition,
-)
+from libera_utils.io.product_definition import DATE_CREATED_ATTRIBUTE, LiberaDataProductDefinition
 from libera_utils.io.smart_open import smart_open
 from tests.marks import strict_warnings
 
@@ -301,9 +297,7 @@ class TestWriteLiberaDataProduct:
         loaded = LiberaDataProductDefinition.from_yaml(test_product_definition)
         definition = loaded.model_copy(update={"attributes": {**loaded.attributes, "ProductID": "NOT-A-PRODUCT"}})
 
-        with pytest.raises(
-            InvalidProductIDError, match=re.escape("ProductID 'NOT-A-PRODUCT' is not a DataProductIdentifier")
-        ) as e:
+        with pytest.raises(ValueError, match=re.escape("'NOT-A-PRODUCT' is not a valid DataProductIdentifier")) as e:
             with pytest.warns(UserWarning, match="ProductID"):
                 write_libera_data_product(
                     data_product_definition=definition,
@@ -312,6 +306,7 @@ class TestWriteLiberaDataProduct:
                     time_variable="radiometer_time",
                     strict=strict,
                 )
+        assert "ProductID" in str(e.value)
         assert "RAD-4CH" in str(e.value)
         assert not any(tmp_path.iterdir())
 

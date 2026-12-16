@@ -7,15 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [5.35.0] - 2026-12-15
-
-### Added
-
-- `InvalidProductIDError` in `libera_utils.io.product_definition`, a `ValueError` subclass for a `ProductID` that is missing or is not a `DataProductIdentifier` value. Its message names the value and lists the valid values. (#128)
+## [5.34.1] - 2026-12-16
 
 ### Changed
 
-- `write_libera_data_product` raises `InvalidProductIDError` for a bad `ProductID` under both `strict=True` and `strict=False`, instead of the generic conformance error or the bare `DataProductIdentifier` error from filename generation. `check_dataset_conformance` raises it under `strict=True` in place of the generic "Errors detected during dataset conformance check" `ValueError` when the `ProductID` is bad, and `generate_data_product_filename` raises it in place of the bare enum error or, for an absent `ProductID`, `KeyError`. Loading a product definition with a missing or unknown `ProductID` still raises `pydantic_core.ValidationError`, now with the same message. (#128)
+- `write_libera_data_product` raises a `ValueError` naming `ProductID`, its value and the valid `DataProductIdentifier` values when the `ProductID` is unknown, under both `strict=True` and `strict=False`. `check_dataset_conformance(strict=True)` lists the violations in its `ValueError` message instead of pointing to the logs. `generate_data_product_filename` raises that `ValueError` instead of the bare `DataProductIdentifier` error or, for an absent `ProductID`, `KeyError`. (#128)
 
 ## [5.34.0] - 2026-12-11
 
@@ -1344,8 +1340,8 @@ _Note:_ NOM-HK L1A changes the shape and dtype of five variables (replacing per-
 - Stub out project structure
 - Switch to Poetry for project dependency configuration and build management
 
-[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.35.0...HEAD
-[5.35.0]: https://github.com/LASP-Libera/libera_utils/compare/5.34.0...5.35.0
+[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.34.1...HEAD
+[5.34.1]: https://github.com/LASP-Libera/libera_utils/compare/5.34.0...5.34.1
 [5.34.0]: https://github.com/LASP-Libera/libera_utils/compare/5.33.0...5.34.0
 [5.33.0]: https://github.com/LASP-Libera/libera_utils/compare/5.32.0...5.33.0
 [5.32.0]: https://github.com/LASP-Libera/libera_utils/compare/5.31.1...5.32.0

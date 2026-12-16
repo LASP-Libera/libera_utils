@@ -15,7 +15,6 @@ from libera_utils.config import config
 from libera_utils.io.filenaming import LiberaDataProductFilename, LiberaVersionPartitionedDataProductFilename
 from libera_utils.io.product_definition import (
     DATE_CREATED_ATTRIBUTE,
-    InvalidProductIDError,
     LiberaDataProductDefinition,
     LiberaDimensionDefinition,
     LiberaVariableDefinition,
@@ -98,7 +97,10 @@ class TestLiberaDataProductDefinition:
 
     @pytest.mark.parametrize(
         ("product_id", "problem"),
-        [(None, "ProductID is missing"), ("NOT-A-PRODUCT", "ProductID 'NOT-A-PRODUCT' is not a DataProductIdentifier")],
+        [
+            (None, "ProductID must be statically defined"),
+            ("NOT-A-PRODUCT", "ProductID 'NOT-A-PRODUCT' is not a valid DataProductIdentifier"),
+        ],
     )
     def test_invalid_product_id_in_definition_raises(self, test_product_definition, product_id, problem):
         """Test that a product definition with a missing or unknown ProductID is rejected naming the valid values"""
@@ -106,10 +108,9 @@ class TestLiberaDataProductDefinition:
             definition_contents = yaml.safe_load(f)
         definition_contents["attributes"]["ProductID"] = product_id
 
-        with pytest.raises(ValidationError, match=re.escape(f"{problem}. Set ProductID to one of:")) as e:
+        with pytest.raises(ValidationError, match=re.escape(problem)) as e:
             _definition = LiberaDataProductDefinition(**definition_contents)
         assert "RAD-4CH" in str(e.value)
-        assert isinstance(e.value.errors()[0]["ctx"]["error"], InvalidProductIDError)
 
     def test_undefined_dimension_exception(self, test_product_definition):
         """Test that an exception is raised for undefined dimension in the product definition."""
@@ -177,6 +178,26 @@ class TestLiberaDataProductDefinition:
         definition = LiberaDataProductDefinition.from_yaml(test_product_definition)
         with pytest.raises(ValueError, match="RAD-4CH has partition scheme DAILY.*no time_variable was given"):
             definition.generate_data_product_filename(test_dataset)
+
+    @pytest.mark.parametrize(
+        ("product_id", "problem"),
+        [
+            (None, "ProductID is missing"),
+            ("NOT-A-PRODUCT", "ProductID 'NOT-A-PRODUCT' is not a valid DataProductIdentifier"),
+        ],
+    )
+    def test_generate_filename_invalid_product_id(self, test_product_definition, test_dataset, product_id, problem):
+        """A missing or unknown ProductID raises a ValueError naming it and the valid values"""
+        definition = LiberaDataProductDefinition.from_yaml(test_product_definition)
+        dataset = test_dataset.copy()
+        dataset.attrs.pop("ProductID", None)
+        if product_id is not None:
+            dataset.attrs["ProductID"] = product_id
+        with pytest.raises(
+            ValueError, match=re.escape(f"{problem}. Set the Dataset's ProductID attribute to one of:")
+        ) as e:
+            definition.generate_data_product_filename(dataset, time_variable="radiometer_time")
+        assert "RAD-4CH" in str(e.value)
 
     def test_generate_filename_event_product(self, test_product_definition, test_dataset):
         """An EVENT product is named with the time range of its data, and keyed by its start"""
@@ -371,7 +392,8 @@ class TestLiberaDataProductDefinitionConformanceChecking:
 
         with pytest.warns(UserWarning, match=r"(missing|extra|mismatch|invalid)"):
             with pytest.raises(
-                InvalidProductIDError, match=re.escape("ProductID 'WRONG-ID' is not a DataProductIdentifier")
+                ValueError,
+                match=r"(?s)Errors detected during dataset conformance check.*'WRONG-ID' is not a valid DataProductIdentifier",
             ):
                 definition.check_dataset_conformance(ds)  # strict=True default
 
@@ -388,8 +410,7 @@ class TestLiberaDataProductDefinitionConformanceChecking:
             "PRODUCT: attribute value mismatch - Expected ProductID=RAD-4CH but got WRONG-ID" in e for e in errors
         )
         assert any(
-            "PRODUCT: ProductID: invalid value - ProductID 'WRONG-ID' is not a DataProductIdentifier" in e
-            for e in errors
+            "PRODUCT: ProductID: invalid value - 'WRONG-ID' is not a valid DataProductIdentifier" in e for e in errors
         )
         assert any(
             "PRODUCT: attribute value mismatch - Expected algorithm_version=0.0.1 but got 9.9.9" in e for e in errors

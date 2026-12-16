@@ -195,8 +195,9 @@ You can use the `LiberaDataProductDefinition` class to create, enforce (modify),
 The `LiberaDataProductDefinition.check_dataset_conformance()` method takes a dataset as an argument and checks that it
 conforms to the data product definition. The typical usage of this method is in strict mode, which raises an exception
 for any validation error. For debugging, you can run with `strict=False`, in which case it returns a (possibly empty)
-list of informational error messages. A `ProductID` that is missing or is not a `DataProductIdentifier` value raises
-`InvalidProductIDError` in strict mode, and `write_libera_data_product` raises it in either mode.
+list of informational error messages. In strict mode the exception lists the violations. A `ProductID` that is
+not a `DataProductIdentifier` value makes `write_libera_data_product` raise a `ValueError` naming the value and the
+valid values in either mode.
 
 `date_created` is a required attribute. `create_product_dataset` sets it, and `write_libera_data_product` sets it on a
 Dataset passed in directly. A conformance check on a Dataset built some other way reports `date_created` as missing

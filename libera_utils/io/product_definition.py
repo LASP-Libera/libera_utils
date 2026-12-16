@@ -34,45 +34,6 @@ DATE_CREATED_ATTRIBUTE = "date_created"
 ALGORITHM_VERSION_ATTRIBUTE = "algorithm_version"
 
 
-class InvalidProductIDError(ValueError):
-    """A product's ``ProductID`` attribute is missing or is not a ``DataProductIdentifier`` value.
-
-    Raised by ``LiberaDataProductDefinition.check_dataset_conformance`` under ``strict=True``, by
-    ``LiberaDataProductDefinition.generate_data_product_filename``, and so by ``write_libera_data_product`` under
-    either strict mode. Loading a product definition with such a ProductID raises it inside a
-    ``pydantic_core.ValidationError``.
-    """
-
-
-def _to_product_id(value: object) -> DataProductIdentifier:
-    """Convert a ``ProductID`` attribute value to its ``DataProductIdentifier``
-
-    Parameters
-    ----------
-    value : object
-        The ``ProductID`` attribute value. ``None`` stands for a missing ProductID.
-
-    Returns
-    -------
-    libera_utils.constants.DataProductIdentifier
-        The identifier whose value is `value`.
-
-    Raises
-    ------
-    InvalidProductIDError
-        If `value` is not the value of a ``DataProductIdentifier``. The message names the value and lists the valid
-        values.
-    """
-    try:
-        return DataProductIdentifier(value)
-    except ValueError:
-        problem = "ProductID is missing" if value is None else f"ProductID {value!r} is not a DataProductIdentifier"
-        raise InvalidProductIDError(
-            f"{problem}. Set ProductID to one of: {', '.join(e.value for e in DataProductIdentifier)}. A new product "
-            "must first be added to DataProductIdentifier in libera_utils.constants."
-        ) from None
-
-
 def _set_date_created(attrs: dict[str, Any]) -> None:
     """Set the ``date_created`` attribute to the current UTC time, warning if it overwrites a value
 
@@ -746,10 +707,9 @@ class LiberaDataProductDefinition(BaseModel):
 
         Raises
         ------
-        InvalidProductIDError
-            If the product definition does not statically define ``ProductID`` as a ``DataProductIdentifier`` value.
         ValueError
-            If the product definition conflicts with a standard attribute value or sets ``date_created``.
+            If the product definition conflicts with a standard attribute value, sets ``date_created``, or does not
+            statically define a valid ``ProductID``.
         """
         if not cls._standard_product_attributes:
             cls._standard_product_attributes = cls._get_static_project_attributes()
@@ -787,7 +747,21 @@ class LiberaDataProductDefinition(BaseModel):
         # null values at this point are dynamic attributes and must be set during product creation.
         final_attributes = {**null_standard_attributes, **raw_attributes, **non_null_standard_attributes}
 
-        _to_product_id(final_attributes.get("ProductID"))
+        # Validate that ProductID is statically defined and is a valid DataProductIdentifier
+        product_id = final_attributes.get("ProductID")
+        if product_id is None:
+            raise ValueError(
+                "ProductID must be statically defined in the product definition YAML file and must be a valid "
+                f"DataProductIdentifier. Allowed values: {[e.value for e in DataProductIdentifier]}"
+            )
+        try:
+            DataProductIdentifier(product_id)
+        except ValueError:
+            raise ValueError(
+                f"ProductID '{product_id}' is not a valid DataProductIdentifier. "
+                "ProductID must be statically defined in the product definition YAML file and must be a valid "
+                f"DataProductIdentifier. Allowed values: {[e.value for e in DataProductIdentifier]}"
+            )
 
         dynamic_attributes = [k for k, v in final_attributes.items() if v is None]
         if dynamic_attributes:
@@ -818,7 +792,7 @@ class LiberaDataProductDefinition(BaseModel):
         ------
         pydantic_core.ValidationError
             If the definition does not validate, including when its ``ProductID`` is missing or is not a
-            ``DataProductIdentifier`` value, in which case the error carries the ``InvalidProductIDError`` message.
+            ``DataProductIdentifier`` value.
         """
         _path = cast(PathType, AnyPath(product_definition_filepath))
         with _path.open("r") as f:
@@ -876,14 +850,25 @@ class LiberaDataProductDefinition(BaseModel):
         ------
         KeyError
             If the dataset lacks the ``algorithm_version`` or ``date_created`` attribute.
-        InvalidProductIDError
-            If the dataset's ``ProductID`` attribute is missing or is not a ``DataProductIdentifier`` value.
         ValueError
-            If ``date_created`` is not an ISO 8601 datetime string, if the product's partition scheme has no filename
+            If the dataset's ``ProductID`` attribute is missing or is not a ``DataProductIdentifier`` value, if
+            ``date_created`` is not an ISO 8601 datetime string, if the product's partition scheme has no filename
             class the SDC writes (TWO_HOUR or HOURLY), if the product is DAILY or EVENT and `time_variable` is None,
             or if `time_variable` does not have a datetime64 dtype.
         """
-        product_id = _to_product_id(dataset.attrs.get("ProductID"))
+        product_id_value = dataset.attrs.get("ProductID")
+        try:
+            product_id = DataProductIdentifier(product_id_value)
+        except ValueError:
+            problem = (
+                "ProductID is missing"
+                if product_id_value is None
+                else f"ProductID {product_id_value!r} is not a valid DataProductIdentifier"
+            )
+            raise ValueError(
+                f"{problem}. Set the Dataset's ProductID attribute to one of: "
+                f"{[e.value for e in DataProductIdentifier]}"
+            ) from None
         version = dataset.attrs[ALGORITHM_VERSION_ATTRIBUTE]
         revision = datetime.fromisoformat(dataset.attrs[DATE_CREATED_ATTRIBUTE])
 
@@ -981,6 +966,17 @@ class LiberaDataProductDefinition(BaseModel):
                 warnings.warn(_err_msg)
                 error_messages.append(_err_msg)
 
+        if "ProductID" in dataset_attrs and dataset_attrs["ProductID"] is not None:
+            try:
+                DataProductIdentifier(dataset_attrs["ProductID"])
+            except ValueError:
+                _err_msg = (
+                    f"PRODUCT: ProductID: invalid value - '{dataset_attrs['ProductID']}' is not a valid "
+                    f"DataProductIdentifier. Valid values: {[e.value for e in DataProductIdentifier]}"
+                )
+                warnings.warn(_err_msg)
+                error_messages.append(_err_msg)
+
         return error_messages
 
     def check_dataset_conformance(self, dataset: Dataset, strict: bool = True) -> list[str]:
@@ -1004,26 +1000,14 @@ class LiberaDataProductDefinition(BaseModel):
 
         Raises
         ------
-        InvalidProductIDError
-            If `strict` is True and the Dataset's ``ProductID`` attribute is missing or is not a
-            ``DataProductIdentifier`` value. Other violations are still warned and logged first.
         ValueError
-            If `strict` is True and the Dataset has any other violation.
+            If `strict` is True and the Dataset has any violation. The message lists the violations.
         """
         error_messages = []
 
         # Check product level attributes against definition
         attrs_errors = self._check_dataset_attrs(dataset.attrs)
         error_messages.extend(attrs_errors)
-
-        product_id_error = None
-        try:
-            _to_product_id(dataset.attrs.get("ProductID"))
-        except InvalidProductIDError as err:
-            product_id_error = err
-            _err_msg = f"PRODUCT: ProductID: invalid value - {err}"
-            warnings.warn(_err_msg)
-            error_messages.append(_err_msg)
 
         # Check each coordinate
         logger.info("Checking Dataset coordinates against product definition.")
@@ -1051,11 +1035,11 @@ class LiberaDataProductDefinition(BaseModel):
             for msg in error_messages:
                 logger.error(msg)
             if strict:
-                if product_id_error is not None:
-                    raise product_id_error
                 raise ValueError(
-                    "Errors detected during dataset conformance check. See previous logs and warnings for violations. "
-                    "For testing you can run with strict=False to prevent this exception from raising and instead return a list of error messages."
+                    "Errors detected during dataset conformance check:\n"
+                    + "\n".join(error_messages)
+                    + "\nFor testing you can run with strict=False to prevent this exception from raising and instead "
+                    "return a list of error messages."
                 )
 
         return error_messages
