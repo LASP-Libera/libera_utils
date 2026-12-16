@@ -324,16 +324,16 @@ class TestDataProductIdentifier:
             "aux_adm_stats_imager",
             "aux_adm_imager",
             # ANC Products — externally produced inputs
-            "anc_ceres_cldpix",
-            "anc_ceres_ssf",
+            "anc_ceres_noaa20_cldpix",
+            "anc_ceres_noaa20_ssf",
             "anc_nsidc_land_ocean_mask",
             "anc_nsidc_ice_snow",
             "anc_modis_igbp",
             "anc_era5_pressure_level",
             "anc_era5_single_level",
-            "anc_viirs_aod",
-            "anc_viirs_brdf",
-            "anc_viirs_cloud_properties",
+            "anc_viirs_noaa20_aod",
+            "anc_viirs_noaa20_brdf",
+            "anc_viirs_noaa20_cloud_properties",
         ]
         actual_names = [member.name for member in DataProductIdentifier]
         assert actual_names == expected_names
@@ -361,7 +361,7 @@ class TestDataProductIdentifier:
     def test_partition_scheme_property(self):
         """L0 is two-hour, CERES hourly, TRIMMED and CAL event, IGBP yearly, three products version, and the rest
         daily"""
-        hourly = {DataProductIdentifier.anc_ceres_ssf, DataProductIdentifier.anc_ceres_cldpix}
+        hourly = {DataProductIdentifier.anc_ceres_noaa20_ssf, DataProductIdentifier.anc_ceres_noaa20_cldpix}
         version = {
             DataProductIdentifier.aux_adm_cam,
             DataProductIdentifier.aux_adm_imager,
@@ -439,16 +439,16 @@ class TestDataProductIdentifier:
         bucket.
         """
         expected_products = {
-            DataProductIdentifier.anc_ceres_cldpix: "CERES-CLDPIX",
-            DataProductIdentifier.anc_ceres_ssf: "CERES-SSF",
+            DataProductIdentifier.anc_ceres_noaa20_cldpix: "CERES-NOAA20-CLDPIX",
+            DataProductIdentifier.anc_ceres_noaa20_ssf: "CERES-NOAA20-SSF",
             DataProductIdentifier.anc_nsidc_land_ocean_mask: "NSIDC-LAND-OCEAN-MASK",
             DataProductIdentifier.anc_nsidc_ice_snow: "NSIDC-ICE-SNOW",
             DataProductIdentifier.anc_modis_igbp: "MODIS-IGBP",
             DataProductIdentifier.anc_era5_pressure_level: "ERA5-PRESSURE-LEVEL",
             DataProductIdentifier.anc_era5_single_level: "ERA5-SINGLE-LEVEL",
-            DataProductIdentifier.anc_viirs_aod: "VIIRS-AOD",
-            DataProductIdentifier.anc_viirs_brdf: "VIIRS-BRDF",
-            DataProductIdentifier.anc_viirs_cloud_properties: "VIIRS-CLOUD-PROPERTIES",
+            DataProductIdentifier.anc_viirs_noaa20_aod: "VIIRS-NOAA20-AOD",
+            DataProductIdentifier.anc_viirs_noaa20_brdf: "VIIRS-NOAA20-BRDF",
+            DataProductIdentifier.anc_viirs_noaa20_cloud_properties: "VIIRS-NOAA20-CLOUD-PROPERTIES",
         }
 
         assert set(expected_products) == {p for p in DataProductIdentifier if p.data_level is DataLevel.ANC}

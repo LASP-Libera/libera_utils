@@ -133,9 +133,9 @@ Each external source has a reader, registered under its reader key, that reads o
 | `ERA5_Pressure` | `ERA5-PRESSURE-LEVEL`  | ERA5 pressure-level reanalysis                 | ECMWF      |
 | `IGBP`          | `MODIS-IGBP`           | MODIS MCD12Q1 land cover                       | MODIS      |
 | `NISE`          | `NSIDC-ICE-SNOW`       | NISE snow and sea ice extent                   | AMSR2      |
-| `VIIRS_AOD`     | `VIIRS-AOD`            | VIIRS Deep Blue aerosol optical depth and type | NOAA20     |
-| `CLDPIX`        | `CERES-CLDPIX`         | CERES CLDPIX imager-pixel swath                | NOAA20     |
-| `CERES_SSF`     | `CERES-SSF`            | CERES SSF footprint swath                      | NOAA20     |
+| `VIIRS_AOD`     | `VIIRS-NOAA20-AOD`     | VIIRS Deep Blue aerosol optical depth and type | NOAA20     |
+| `CLDPIX`        | `CERES-NOAA20-CLDPIX`  | CERES CLDPIX imager-pixel swath                | NOAA20     |
+| `CERES_SSF`     | `CERES-NOAA20-SSF`     | CERES SSF footprint swath                      | NOAA20     |
 
 Which readers a product uses is derived from each reader variable's `modes`, and is held in
 `readers.registry.FMATCH_MODE_READERS`. To list them:
@@ -264,16 +264,13 @@ For example, moving the VIIRS readers from NOAA-20 to NOAA-21:
    and update the module docstring's product and file-naming lines.
 2. In every FMATCH product definition, change the instrument in parentheses at the end of each affected `long_name`,
    for example `(NOAA20)` to `(NOAA21)`.
-3. In `libera_utils/io/filenaming.py`, add the new satellite's upstream name to `_CERES_PRODUCTS` or
-   `_MODIS_VIIRS_PRODUCTS`, mapped to the reader's `PRODUCT_ID`. The product ID names no platform, so it does not
-   change.
-4. If the new product's file layout differs (group paths, variable names, dimension order, fill or geolocation
+3. If the new product's file layout differs (group paths, variable names, dimension order, fill or geolocation
    conventions), update the reader's field table and its `_load_granule` or `_load_native`, and add a cut of a real
    granule under `tests/test_data/footprint_matching/` with a test that reads it.
 
 If the new source is a different ancillary product, set the readers' `PRODUCT_ID` to it, adding its
 `DataProductIdentifier` and filename class if it has none. The reader key and the product variable names do not
-change, so downstream consumers are unaffected unless step 4 changes a variable.
+change, so downstream consumers are unaffected unless step 3 changes a variable.
 
 ### Add a variable to an existing reader
 

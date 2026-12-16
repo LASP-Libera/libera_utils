@@ -40,17 +40,17 @@ def libera_product_filename(product_id: DataProductIdentifier) -> str:
 # not in the SDC's ERA5 form, so neither parses. CLDPIX is named for L1B_DAY, onto which it is dated, and IGBP is staged
 # as the test data's IGBP zip, which holds the tile under FMATCH_STAGED_IGBP_TILE_NAME.
 FMATCH_STAGED_GRANULE_NAMES: dict[DataProductIdentifier, str] = {
-    DataProductIdentifier.anc_ceres_cldpix: "CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2026061115.nc",
+    DataProductIdentifier.anc_ceres_noaa20_cldpix: "CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2026061115.nc",
     DataProductIdentifier.anc_era5_pressure_level: (
         "ECMWF_ERA5-PRESSURE-LEVEL_ERA5_20260611T000000_20260611T010000_R20260812T161100000000.nc"
     ),
     DataProductIdentifier.anc_era5_single_level: (
         "ECMWF_ERA5-SINGLE-LEVEL_ERA5_20260611T000000_20260611T010000_R20260812T161100000000.nc"
     ),
-    DataProductIdentifier.anc_ceres_ssf: "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.2026061100.nc",
+    DataProductIdentifier.anc_ceres_noaa20_ssf: "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.2026061100.nc",
     DataProductIdentifier.anc_modis_igbp: FMATCH_REAL_ZIP_NAMES[DataProductIdentifier.anc_modis_igbp],
     DataProductIdentifier.anc_nsidc_ice_snow: "NISE_AMSR2_20260611.HDFEOS",
-    DataProductIdentifier.anc_viirs_aod: "AERDB_D3_VIIRS_NOAA20.A2026162.021.2026166001045.nc",
+    DataProductIdentifier.anc_viirs_noaa20_aod: "AERDB_D3_VIIRS_NOAA20.A2026162.021.2026166001045.nc",
 }
 FMATCH_STAGED_IGBP_TILE_NAME = "MCD12Q1.A2025001.h21v07.061.2026293135651.hdf"
 
@@ -89,7 +89,7 @@ def stage_fmatch_ancillary_granules(
                 built.touch()
             elif product_id is DataProductIdentifier.anc_modis_igbp:
                 built.write_bytes(fmatch_real_ancillary_zips[product_id].read_bytes())
-            elif product_id is DataProductIdentifier.anc_ceres_cldpix:
+            elif product_id is DataProductIdentifier.anc_ceres_noaa20_cldpix:
                 cldpix_on_day_file_factory(source, built, L1B_DAY)
             else:
                 built.write_bytes(source.read_bytes())

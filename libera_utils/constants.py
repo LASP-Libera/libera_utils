@@ -189,9 +189,8 @@ class DataProductIdentifier(StrEnum):
 
     Ancillary (``DataLevel.ANC``) values follow the pattern ``<SOURCE>-<PRODUCT>``: SOURCE is the mission or dataset
     family the product belongs to (``CERES``, ``ERA5``, ``MODIS``, ``VIIRS``), or the distributing provider where no
-    mission name fits (``NSIDC``), and PRODUCT names the product within it, e.g. ``CERES-SSF``,
-    ``ERA5-PRESSURE-LEVEL``, ``VIIRS-AOD``. Neither names the observing platform, which the upstream filename carries,
-    so a product keeps its identifier when its source moves to another platform.
+    mission name fits (``NSIDC``), and PRODUCT names the product within it, led by the observing platform where the
+    upstream product is made per platform, e.g. ``CERES-NOAA20-SSF``, ``ERA5-PRESSURE-LEVEL``, ``VIIRS-NOAA20-AOD``.
 
     Each member is defined as a tuple: (product_name, data_level[, partition_scheme[, longest_file_span]])
 
@@ -534,9 +533,9 @@ class DataProductIdentifier(StrEnum):
     # ======================================================================================
     # Each comment names the distributing provider and the upstream product.
     # NASA Langley ASDC, CERES Cloud Pixel L2 imager-resolution cloud retrievals (CER_CLDPIX, NOAA-20 FM6)
-    anc_ceres_cldpix = ("CERES-CLDPIX", DataLevel.ANC, PartitionScheme.HOURLY)
+    anc_ceres_noaa20_cldpix = ("CERES-NOAA20-CLDPIX", DataLevel.ANC, PartitionScheme.HOURLY)
     # NASA Langley ASDC, CERES Single Scanner Footprint L2 TOA and surface fluxes and clouds (CER_SSF, NOAA-20 FM6)
-    anc_ceres_ssf = ("CERES-SSF", DataLevel.ANC, PartitionScheme.HOURLY)
+    anc_ceres_noaa20_ssf = ("CERES-NOAA20-SSF", DataLevel.ANC, PartitionScheme.HOURLY)
     # NSIDC, EASE-Grid 2.0 Land-Ocean-Coastline-Ice Masks (NSIDC-0609)
     anc_nsidc_land_ocean_mask = ("NSIDC-LAND-OCEAN-MASK", DataLevel.ANC, PartitionScheme.VERSION)
     # NSIDC, Near-real-time Ice and Snow Extent from AMSR2 (NISE_A2)
@@ -550,11 +549,11 @@ class DataProductIdentifier(StrEnum):
     # (reanalysis-era5-single-levels)
     anc_era5_single_level = ("ERA5-SINGLE-LEVEL", DataLevel.ANC)
     # LAADS DAAC, NOAA-20 VIIRS L3 Deep Blue daily aerosol optical depth (AERDB_D3_VIIRS_NOAA20)
-    anc_viirs_aod = ("VIIRS-AOD", DataLevel.ANC)
+    anc_viirs_noaa20_aod = ("VIIRS-NOAA20-AOD", DataLevel.ANC)
     # LP DAAC, NOAA-20 VIIRS L3 BRDF/Albedo model parameters, daily CMG (VJ143C1)
-    anc_viirs_brdf = ("VIIRS-BRDF", DataLevel.ANC)
+    anc_viirs_noaa20_brdf = ("VIIRS-NOAA20-BRDF", DataLevel.ANC)
     # LAADS DAAC, NOAA-20 VIIRS L3 daily cloud properties (CLDPROP_D3_VIIRS_NOAA20)
-    anc_viirs_cloud_properties = ("VIIRS-CLOUD-PROPERTIES", DataLevel.ANC)
+    anc_viirs_noaa20_cloud_properties = ("VIIRS-NOAA20-CLOUD-PROPERTIES", DataLevel.ANC)
 
     @property
     def product_name(self) -> str:

@@ -2,7 +2,7 @@
 
 Data source: the CERES Single Scanner Footprint (SSF) Level 2 TOA/surface fluxes and
 clouds for NOAA-20 (FM6, VIIRS imager), distributed by NASA Langley ASDC as
-``CER_SSF_NOAA20-FM6-VIIRS_...`` (``anc_ceres_ssf``).
+``CER_SSF_NOAA20-FM6-VIIRS_...`` (``anc_ceres_noaa20_ssf``).
 
 - Format: NetCDF4, organized by **CERES footprint** (a 1-D ``Footprints``
   dimension), grouped into thematic groups (Time_and_Position, Scene_Type,
@@ -513,10 +513,10 @@ class CERESSSFReader(PassReader):
     """
 
     READER_KEY: str = "CERES_SSF"
-    PRODUCT_ID: DataProductIdentifier = DataProductIdentifier.anc_ceres_ssf
+    PRODUCT_ID: DataProductIdentifier = DataProductIdentifier.anc_ceres_noaa20_ssf
     # The SSF product read here is the NOAA-20 stream (FM6, VIIRS imager).
-    # TODO[LIBSDC-899]: once the NOAA-22 stream is available, map its upstream name to this product in filenaming.py
-    # and set INSTRUMENT.
+    # TODO[LIBSDC-899]: decide whether the NOAA-22 stream replaces NOAA-20 here (a cutover of this reader) or gets
+    # a second reader.
     INSTRUMENT: str = "NOAA20"
     RESOLUTION_KM: float = 20.0
     TIME_MATCH: TimeMatch = TimeMatch.NEAREST_PASS

@@ -156,7 +156,7 @@ def test_read_ancillary_file_metadata_reads_the_versionid_not_localversionid(tmp
 def test_read_ancillary_file_metadata_reads_an_s3_file(fmatch_real_data_path, tmp_path, write_file_to_s3):
     """A file on S3 is read through cloudpathlib's local copy."""
     local = _upstream_copy(fmatch_real_data_path, tmp_path, SSF_NAME)
-    s3_path = write_file_to_s3(local, f"s3://ancillary-bucket/CERES-SSF/{SSF_NAME}")
+    s3_path = write_file_to_s3(local, f"s3://ancillary-bucket/CERES-NOAA20-SSF/{SSF_NAME}")
 
     metadata = read_ancillary_file_metadata(AbstractValidFilename.from_file_path(s3_path))
 
