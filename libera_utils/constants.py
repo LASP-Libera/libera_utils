@@ -317,9 +317,48 @@ class DataProductIdentifier(StrEnum):
     # One file per calibration event: the day's NOM-HK subset to that event's time range.
     # Produced by L1A processing; the input of the event's calibration combiner step.
     # ===============================================================================================
-    # Gain and Noise Calibration (ObsID 512 + 515)
+    # Gain and Detector Noise Calibration (ObsIDs 506-512, 515-516)
+    l1a_icie_nom_hk_gain_test_phase_0_trimmed = (
+        "NOM-HK-GAIN-TEST-PHASE-0-TRIMMED",
+        DataLevel.L1A,
+        PartitionScheme.EVENT,
+    )
+    l1a_icie_nom_hk_gain_test_phase_1_trimmed = (
+        "NOM-HK-GAIN-TEST-PHASE-1-TRIMMED",
+        DataLevel.L1A,
+        PartitionScheme.EVENT,
+    )
+    l1a_icie_nom_hk_gain_test_phase_2_trimmed = (
+        "NOM-HK-GAIN-TEST-PHASE-2-TRIMMED",
+        DataLevel.L1A,
+        PartitionScheme.EVENT,
+    )
+    l1a_icie_nom_hk_gain_test_phase_3_trimmed = (
+        "NOM-HK-GAIN-TEST-PHASE-3-TRIMMED",
+        DataLevel.L1A,
+        PartitionScheme.EVENT,
+    )
+    l1a_icie_nom_hk_gain_test_phase_4_trimmed = (
+        "NOM-HK-GAIN-TEST-PHASE-4-TRIMMED",
+        DataLevel.L1A,
+        PartitionScheme.EVENT,
+    )
+    l1a_icie_nom_hk_gain_test_phase_5_trimmed = (
+        "NOM-HK-GAIN-TEST-PHASE-5-TRIMMED",
+        DataLevel.L1A,
+        PartitionScheme.EVENT,
+    )
     l1a_icie_nom_hk_gain_trimmed = ("NOM-HK-GAIN-TRIMMED", DataLevel.L1A, PartitionScheme.EVENT)
-    l1a_icie_nom_hk_noise_trimmed = ("NOM-HK-NOISE-TRIMMED", DataLevel.L1A, PartitionScheme.EVENT)
+    l1a_icie_nom_hk_detector_noise_full_trimmed = (
+        "NOM-HK-DETECTOR-NOISE-FULL-TRIMMED",
+        DataLevel.L1A,
+        PartitionScheme.EVENT,
+    )
+    l1a_icie_nom_hk_detector_noise_sample_trimmed = (
+        "NOM-HK-DETECTOR-NOISE-SAMPLE-TRIMMED",
+        DataLevel.L1A,
+        PartitionScheme.EVENT,
+    )
     # Shortwave LED Calibration (ObsIDs 256-261)
     l1a_icie_nom_hk_swc_365nm_trimmed = ("NOM-HK-SWC-365NM-TRIMMED", DataLevel.L1A, PartitionScheme.EVENT)
     l1a_icie_nom_hk_swc_405nm_trimmed = ("NOM-HK-SWC-405NM-TRIMMED", DataLevel.L1A, PartitionScheme.EVENT)
@@ -385,9 +424,16 @@ class DataProductIdentifier(StrEnum):
 
     # Calibration Event Products (one product per radiometer / camera calibration ObsID)
     # ==================================================================================
-    # Gain and Noise Calibration (ObsID 512 + 515)
+    # Gain and Detector Noise Calibration (ObsIDs 506-512, 515-516)
+    cal_gain_test_phase_0 = ("GAIN-TEST-PHASE-0", DataLevel.CAL, PartitionScheme.EVENT)
+    cal_gain_test_phase_1 = ("GAIN-TEST-PHASE-1", DataLevel.CAL, PartitionScheme.EVENT)
+    cal_gain_test_phase_2 = ("GAIN-TEST-PHASE-2", DataLevel.CAL, PartitionScheme.EVENT)
+    cal_gain_test_phase_3 = ("GAIN-TEST-PHASE-3", DataLevel.CAL, PartitionScheme.EVENT)
+    cal_gain_test_phase_4 = ("GAIN-TEST-PHASE-4", DataLevel.CAL, PartitionScheme.EVENT)
+    cal_gain_test_phase_5 = ("GAIN-TEST-PHASE-5", DataLevel.CAL, PartitionScheme.EVENT)
     cal_gain = ("GAIN", DataLevel.CAL, PartitionScheme.EVENT)
-    cal_noise = ("NOISE", DataLevel.CAL, PartitionScheme.EVENT)
+    cal_detector_noise_full = ("DETECTOR-NOISE-FULL", DataLevel.CAL, PartitionScheme.EVENT)
+    cal_detector_noise_sample = ("DETECTOR-NOISE-SAMPLE", DataLevel.CAL, PartitionScheme.EVENT)
     # Shortwave LED Calibration (ObsIDs 256-261)
     cal_swc_365nm = ("SWC-365NM", DataLevel.CAL, PartitionScheme.EVENT)
     cal_swc_405nm = ("SWC-405NM", DataLevel.CAL, PartitionScheme.EVENT)
@@ -784,15 +830,50 @@ class ProcessingStepIdentifier(StrEnum):
     # Calibration combiner steps: one step per CAL product, all sharing one ECR repository.
     # Each consumes the TRIMMED NOM-HK product of its ObsID (data/obsid_registry.csv) and the
     # DAILY L1A and SPICE inputs listed for it in data/cal_combiner_inputs.csv.
-    # Gain and Noise Calibration (ObsID 512 + 515)
+    # Gain and Detector Noise Calibration (ObsIDs 506-512, 515-516)
+    cal_combine_gain_test_phase_0 = (
+        "cal-combine-gain-test-phase-0",
+        [DataProductIdentifier.cal_gain_test_phase_0],
+        CAL_RAD_SHARED_ECR_NAME,
+    )
+    cal_combine_gain_test_phase_1 = (
+        "cal-combine-gain-test-phase-1",
+        [DataProductIdentifier.cal_gain_test_phase_1],
+        CAL_RAD_SHARED_ECR_NAME,
+    )
+    cal_combine_gain_test_phase_2 = (
+        "cal-combine-gain-test-phase-2",
+        [DataProductIdentifier.cal_gain_test_phase_2],
+        CAL_RAD_SHARED_ECR_NAME,
+    )
+    cal_combine_gain_test_phase_3 = (
+        "cal-combine-gain-test-phase-3",
+        [DataProductIdentifier.cal_gain_test_phase_3],
+        CAL_RAD_SHARED_ECR_NAME,
+    )
+    cal_combine_gain_test_phase_4 = (
+        "cal-combine-gain-test-phase-4",
+        [DataProductIdentifier.cal_gain_test_phase_4],
+        CAL_RAD_SHARED_ECR_NAME,
+    )
+    cal_combine_gain_test_phase_5 = (
+        "cal-combine-gain-test-phase-5",
+        [DataProductIdentifier.cal_gain_test_phase_5],
+        CAL_RAD_SHARED_ECR_NAME,
+    )
     cal_combine_gain = (
         "cal-combine-gain",
         [DataProductIdentifier.cal_gain],
         CAL_RAD_SHARED_ECR_NAME,
     )
-    cal_combine_noise = (
-        "cal-combine-noise",
-        [DataProductIdentifier.cal_noise],
+    cal_combine_detector_noise_full = (
+        "cal-combine-detector-noise-full",
+        [DataProductIdentifier.cal_detector_noise_full],
+        CAL_RAD_SHARED_ECR_NAME,
+    )
+    cal_combine_detector_noise_sample = (
+        "cal-combine-detector-noise-sample",
+        [DataProductIdentifier.cal_detector_noise_sample],
         CAL_RAD_SHARED_ECR_NAME,
     )
     # Shortwave LED Calibration (ObsIDs 256-261)

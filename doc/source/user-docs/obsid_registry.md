@@ -97,9 +97,10 @@ Every combiner step sets `shared_ecr_name=CAL_RAD_SHARED_ECR_NAME`, so
 ### Calibration families
 
 ObsIDs whose combiners take the same inputs and differ only in their TRIMMED product are often
-called a **calibration family**: the six shortwave LED ObsIDs (256–261), the twelve solar diffuser
-ObsIDs (384–395), and so on. A family is a way to talk about calibration events. It is not a
-product or a processing step, and no catalog file records it; each combiner lists its inputs in
+called a **calibration family**: the six gain test phase ObsIDs (506–511), the six shortwave LED
+ObsIDs (256–261), the twelve solar diffuser ObsIDs (384–395), and so on. A family is a way to talk
+about calibration events. It is not a product or a processing step, and no catalog file records it;
+each combiner lists its inputs in
 full (below).
 
 ## Calibration event files
