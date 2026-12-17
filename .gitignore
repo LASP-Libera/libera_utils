@@ -48,6 +48,8 @@ doc/source/api-doc/generated
 *.rar
 *.tar
 *.zip
+# except the zipped ancillary products the tests read, which the SDC ingests only as zips
+!tests/test_data/**/*.zip
 
 # Logs and databases #
 ######################

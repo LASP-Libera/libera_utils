@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.35.0] - 2026-12-12
+
+_Note:_ The breaking changes below ship in a minor release.
+
+### Added
+
+- `PartitionScheme.YEARLY`: each file applies to one UTC calendar year, and its partition key is that year (`key_format` `%Y`). (#121)
+- `AbstractAncillaryHourlyDataProductFilename`, `AbstractAncillaryYearlyDataProductFilename` and `AbstractAncillaryVersionPartitionedDataProductFilename`, the abstract bases of the hourly (CERES), yearly (IGBP zip) and version-partitioned (land/ocean mask zip) ancillary products. Each ancillary base gives its scheme's `partition_key`: `YYYY-MM-DD-HH:MM` (hourly), `YYYY-MM-DD` (daily), `YYYY` (yearly) or the version, and its `archive_prefix`: `<ProductID>/YYYY/MM/DD` (hourly, under the UTC day of the hour, and daily), `<ProductID>/<version>/<data YYYY>` (yearly) or `<ProductID>/<version>`. (#121)
+
+### Changed
+
+- **BREAKING:** The ancillary filename bases are renamed: `AncillaryDataProductFilename` to `AbstractAncillaryDataProductFilename`, `DailyAncillaryDataProductFilename` to `AbstractAncillaryDailyDataProductFilename` and `AncillaryArchiveMemberFilename` to `AbstractAncillaryZippedMemberFilename`. The member classes are renamed `ModisIgbpZippedMemberFilename` (was `ModisIgbpFilename`) and `NsidcLandOceanMaskZippedMemberFilename` (was `NsidcLandOceanMaskFilename`), and `ANCILLARY_ARCHIVE_MEMBER_CLASSES` is renamed `ANCILLARY_ZIPPED_MEMBER_CLASSES`. (#121)
+- **BREAKING:** `AbstractAncillaryDataProductFilename` derives from `AbstractValidFilename`, not `AbstractDataProductFilename`, so an ancillary filename is not an `AbstractDataProductFilename` and has no `processing_step_id`. (#121)
+- **BREAKING:** `AbstractAncillaryZippedMemberFilename` derives from `AbstractValidFilename`, not the ancillary data product base, and has no `partition_key`, where it gave the version. Its `archive_prefix` still raises `TypeError`: an MCD12Q1 tile or NSIDC-0609 grid is archived only inside its zip. (#121)
+- **BREAKING:** `CeresFilename` derives from `AbstractAncillaryHourlyDataProductFilename` and has no `applicable_date`. It is still archived under the UTC day of its hour. (#121)
+- **BREAKING:** `MODIS-IGBP` (`DataProductIdentifier.anc_modis_igbp`) is partitioned by `PartitionScheme.YEARLY` instead of `PartitionScheme.VERSION`. (#121)
+- **BREAKING:** `AncillaryVersionArchiveFilename` and `ANCILLARY_VERSION_ARCHIVE_REGEX` are replaced by one class and one regex per product, and neither zip name carries a production date (`YYYYMMDD`) any more. An IGBP zip (`ModisIgbpZippedFilename`, `MODIS_IGBP_ZIPPED_REGEX`) is named `MODIS-IGBP_<collection>_<data YYYY>_<revision>.zip` (`MODIS-IGBP_061_2025_R20261020T120000000000.zip`). Its `version` is the MCD12Q1 collection (`061`); `data_year` in `filename_parts` is the year the map describes, and `applicable_year` the year after. Its `partition_key` is the applicable year (`2026`), its `utc_start` and `utc_end` span that year, end exclusive, and it is stored under `<ProductID>/<collection>/<data YYYY>` (`MODIS-IGBP/061/2025`). `MODIS_IGBP_ZIPPED_REGEX` matches only a three-digit collection and a four-digit data year. A land/ocean mask zip (`NsidcLandOceanMaskZippedFilename`, `NSIDC_LAND_OCEAN_MASK_ZIPPED_REGEX`) is named `NSIDC-LAND-OCEAN-MASK_<version>_<revision>.zip`, keyed by its version and stored under `<ProductID>/<version>`. (#121)
+- **BREAKING:** An ERA5 name's `utc_end` (`Era5Filename`) is one hour after its last hourly step, end exclusive, as every other class ends its coverage: a file of a day's steps 00:00 to 23:00 is named `…_20250101T000000_20250102T000000_…` and ends at the next day's 00:00. A name whose end is not after its start is rejected. (#121)
+- **BREAKING:** FMATCH raises `zipfile.BadZipFile` for an IGBP zip that is not a readable zip, the filename class's `ValueError` for a tile name in it whose fields do not parse, and the IGBP reader's `ValueError` for a zip with no tile, where each raised `FmatchInputError`. (#121)
+- `AbstractValidFilename.from_file_path`, and so `s3-utils put` and FMATCH's manifest check, gives its generic message for a ground-test capture or Libera data product name in its class's form with a field the class rejects, instead of that class's message; constructing the class directly still gives it. An ancillary name rejected for a field no longer ends "Correct the field in the name."; each message names the field to correct. (#121)
+- `LiberaDataProductFilename` and `LiberaVersionPartitionedDataProductFilename` no longer refuse the IGBP and land/ocean mask product IDs with a message naming their zip. A Libera-form name of a VERSION ancillary product parses as `LiberaVersionPartitionedDataProductFilename`. (#121)
+- The File Naming page gives each ancillary class's revision, partition key and coverage. (#121)
+
+### Removed
+
+- **BREAKING:** The `VIIRS-NOAA20-M4-SDR` product (`DataProductIdentifier.anc_viirs_noaa20_m4_sdr`), its filename class `ViirsSdrFilename` and `VIIRS_SDR_REGEX`. `AbstractValidFilename.from_file_path` no longer accepts NOAA CLASS VIIRS M-band SDR (`IVCDB_`) or geolocation (`ICDBG_`) names. (#121)
+
 ## [5.34.0] - 2026-12-11
 
 ### Changed
@@ -1334,7 +1361,8 @@ _Note:_ NOM-HK L1A changes the shape and dtype of five variables (replacing per-
 - Stub out project structure
 - Switch to Poetry for project dependency configuration and build management
 
-[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.34.0...HEAD
+[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.35.0...HEAD
+[5.35.0]: https://github.com/LASP-Libera/libera_utils/compare/5.34.0...5.35.0
 [5.34.0]: https://github.com/LASP-Libera/libera_utils/compare/5.33.0...5.34.0
 [5.33.0]: https://github.com/LASP-Libera/libera_utils/compare/5.32.0...5.33.0
 [5.32.0]: https://github.com/LASP-Libera/libera_utils/compare/5.31.1...5.32.0
