@@ -1,6 +1,13 @@
 source,obsid,kind,trimmed_product,cal_product,description
-RAD,512,rad_cal,l1a_icie_nom_hk_gain_trimmed,cal_gain,Gain calibration
-RAD,515,rad_cal,l1a_icie_nom_hk_noise_trimmed,cal_noise,Noise calibration
+RAD,506,rad_cal,l1a_icie_nom_hk_gain_test_phase_0_trimmed,cal_gain_test_phase_0,Gain calibration - Phase = 0
+RAD,507,rad_cal,l1a_icie_nom_hk_gain_test_phase_1_trimmed,cal_gain_test_phase_1,Gain calibration - Phase = 1
+RAD,508,rad_cal,l1a_icie_nom_hk_gain_test_phase_2_trimmed,cal_gain_test_phase_2,Gain calibration - Phase = 2
+RAD,509,rad_cal,l1a_icie_nom_hk_gain_test_phase_3_trimmed,cal_gain_test_phase_3,Gain calibration - Phase = 3
+RAD,510,rad_cal,l1a_icie_nom_hk_gain_test_phase_4_trimmed,cal_gain_test_phase_4,Gain calibration - Phase = 4
+RAD,511,rad_cal,l1a_icie_nom_hk_gain_test_phase_5_trimmed,cal_gain_test_phase_5,Gain calibration - Phase = 5
+RAD,512,rad_cal,l1a_icie_nom_hk_gain_trimmed,cal_gain,Point Radiometers to Stow and Perform Gain Calibration
+RAD,515,rad_cal,l1a_icie_nom_hk_detector_noise_full_trimmed,cal_detector_noise_full,Sci Radiometer and SWCR Noise Measurements (gain cal w/ feedforwards turned off) - 1kHz data
+RAD,516,rad_cal,l1a_icie_nom_hk_detector_noise_sample_trimmed,cal_detector_noise_sample,Sci Radiometer and SWCR Noise Measurements (gain cal w/ feedforwards turned off) - 200Hz data
 RAD,256,rad_cal,l1a_icie_nom_hk_swc_365nm_trimmed,cal_swc_365nm,Shortwave LED calibration at 365 nm
 RAD,257,rad_cal,l1a_icie_nom_hk_swc_405nm_trimmed,cal_swc_405nm,Shortwave LED calibration at 405 nm
 RAD,258,rad_cal,l1a_icie_nom_hk_swc_520nm_trimmed,cal_swc_520nm,Shortwave LED calibration at 520 nm

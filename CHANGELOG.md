@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Radiometer calibration ObsIDs 506-511 (gain calibration test phases 0-5) and 516 (detector noise, 200 Hz sample data) in the ObsID registry, each with its TRIMMED product (`l1a_icie_nom_hk_gain_test_phase_<n>_trimmed`, `l1a_icie_nom_hk_detector_noise_sample_trimmed`), CAL product (`cal_gain_test_phase_<n>`, `cal_detector_noise_sample`) and combiner step (`cal_combine_gain_test_phase_<n>`, `cal_combine_detector_noise_sample`). The gain test phase combiners take `l1a_icie_rad_full_decoded` and `l1a_icie_cal_full_decoded`; the detector noise sample combiner takes `l1a_icie_rad_sample_decoded` and `l1a_icie_cal_sample_decoded`.
+
+### Changed
+
+- Registry descriptions of radiometer ObsIDs 512 (gain calibration) and 515 (detector noise, 1 kHz full data).
+
+### Removed
+
+- **BREAKING:** `DataProductIdentifier.cal_noise` (`NOISE`), `DataProductIdentifier.l1a_icie_nom_hk_noise_trimmed` (`NOM-HK-NOISE-TRIMMED`) and `ProcessingStepIdentifier.cal_combine_noise` (`cal-combine-noise`). ObsID 515 is now `cal_detector_noise_full` (`DETECTOR-NOISE-FULL`), `l1a_icie_nom_hk_detector_noise_full_trimmed` (`NOM-HK-DETECTOR-NOISE-FULL-TRIMMED`) and `cal_combine_detector_noise_full` (`cal-combine-detector-noise-full`).
+
 ## [5.34.0] - 2026-12-11
 
 ### Changed

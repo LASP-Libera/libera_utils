@@ -203,8 +203,15 @@ class TestDataProductIdentifier:
             "l1a_icie_ana_hk_decoded",
             "l1a_icie_temp_hk_decoded",
             # L1A calibration event TRIMMED NOM-HK products (per ObsID)
+            "l1a_icie_nom_hk_gain_test_phase_0_trimmed",
+            "l1a_icie_nom_hk_gain_test_phase_1_trimmed",
+            "l1a_icie_nom_hk_gain_test_phase_2_trimmed",
+            "l1a_icie_nom_hk_gain_test_phase_3_trimmed",
+            "l1a_icie_nom_hk_gain_test_phase_4_trimmed",
+            "l1a_icie_nom_hk_gain_test_phase_5_trimmed",
             "l1a_icie_nom_hk_gain_trimmed",
-            "l1a_icie_nom_hk_noise_trimmed",
+            "l1a_icie_nom_hk_detector_noise_full_trimmed",
+            "l1a_icie_nom_hk_detector_noise_sample_trimmed",
             "l1a_icie_nom_hk_swc_365nm_trimmed",
             "l1a_icie_nom_hk_swc_405nm_trimmed",
             "l1a_icie_nom_hk_swc_520nm_trimmed",
@@ -244,8 +251,15 @@ class TestDataProductIdentifier:
             "l1a_icie_nom_hk_wfov_viirs_lunar_pos_start_trimmed",
             "l1a_icie_nom_hk_wfov_viirs_lunar_neg_start_trimmed",
             # Calibration Event Products (per ObsID)
+            "cal_gain_test_phase_0",
+            "cal_gain_test_phase_1",
+            "cal_gain_test_phase_2",
+            "cal_gain_test_phase_3",
+            "cal_gain_test_phase_4",
+            "cal_gain_test_phase_5",
             "cal_gain",
-            "cal_noise",
+            "cal_detector_noise_full",
+            "cal_detector_noise_sample",
             "cal_swc_365nm",
             "cal_swc_405nm",
             "cal_swc_520nm",
@@ -454,7 +468,7 @@ class TestDataProductIdentifier:
     def test_trimmed_nom_hk_products_metadata(self):
         """Every TRIMMED NOM-HK product is L1A, associates with the NOM-HK APID and is named for its CAL product."""
         trimmed_products = [product for product in DataProductIdentifier if product.name.endswith("_trimmed")]
-        assert len(trimmed_products) == 40
+        assert len(trimmed_products) == 47
         for trimmed in trimmed_products:
             cal = DataProductIdentifier[f"cal_{trimmed.name.removeprefix('l1a_icie_nom_hk_').removesuffix('_trimmed')}"]
             assert trimmed.data_level is DataLevel.L1A
@@ -502,8 +516,15 @@ class TestProcessingStepIdentifier:
             "l1b_rad",
             "l1b_cam",
             # Calibration combiner steps (per CAL product)
+            "cal_combine_gain_test_phase_0",
+            "cal_combine_gain_test_phase_1",
+            "cal_combine_gain_test_phase_2",
+            "cal_combine_gain_test_phase_3",
+            "cal_combine_gain_test_phase_4",
+            "cal_combine_gain_test_phase_5",
             "cal_combine_gain",
-            "cal_combine_noise",
+            "cal_combine_detector_noise_full",
+            "cal_combine_detector_noise_sample",
             "cal_combine_swc_365nm",
             "cal_combine_swc_405nm",
             "cal_combine_swc_520nm",
@@ -661,7 +682,7 @@ class TestProcessingStepIdentifier:
     def test_cal_steps_share_ecr_name(self):
         """Calibration combiner steps share one ECR repository name for CDK reuse."""
         cal_steps = [step for step in ProcessingStepIdentifier if str(step).startswith("cal-")]
-        assert len(cal_steps) == 40
+        assert len(cal_steps) == 47
         assert all(str(step).startswith("cal-combine-") for step in cal_steps)
         assert {step.ecr_name for step in cal_steps} == {"cal-rad-docker-repo"}
         assert ProcessingStepIdentifier.l1b_rad.ecr_name == "l1b-rad-docker-repo"
@@ -711,7 +732,7 @@ class TestProcessingStepIdentifier:
     def test_each_cal_product_has_one_combiner_step_producing_only_it(self):
         """Every CAL product is produced by exactly one step, cal_combine_<x>, which produces nothing else."""
         cal_products = [product for product in DataProductIdentifier if product.data_level is DataLevel.CAL]
-        assert len(cal_products) == 40
+        assert len(cal_products) == 47
         for cal in cal_products:
             producers = [step for step in ProcessingStepIdentifier if cal in step.products]
             step = ProcessingStepIdentifier[f"cal_combine_{cal.name.removeprefix('cal_')}"]

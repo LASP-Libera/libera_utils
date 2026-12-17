@@ -140,10 +140,32 @@ class TestObsidRegistry:
             assert spec.trimmed_product.value == trimmed_val
             assert spec.cal_product.value == cal_val
 
+    def test_gain_and_detector_noise_dpi_string_values(self):
+        """Gain test phase and detector noise TRIMMED / CAL ProductIDs and combiner step ids match the catalog table."""
+        expected = {
+            **{
+                506 + phase: (
+                    f"NOM-HK-GAIN-TEST-PHASE-{phase}-TRIMMED",
+                    f"GAIN-TEST-PHASE-{phase}",
+                    f"cal-combine-gain-test-phase-{phase}",
+                )
+                for phase in range(6)
+            },
+            515: ("NOM-HK-DETECTOR-NOISE-FULL-TRIMMED", "DETECTOR-NOISE-FULL", "cal-combine-detector-noise-full"),
+            516: ("NOM-HK-DETECTOR-NOISE-SAMPLE-TRIMMED", "DETECTOR-NOISE-SAMPLE", "cal-combine-detector-noise-sample"),
+        }
+        for obsid, (trimmed_val, cal_val, step_val) in expected.items():
+            spec = get_obsid_spec(NomHkObsidSource.RAD, obsid)
+            assert spec.trimmed_product is not None
+            assert spec.cal_product is not None
+            assert spec.trimmed_product.value == trimmed_val
+            assert spec.cal_product.value == cal_val
+            assert get_combiner_step(spec.trimmed_product).value == step_val
+
     def test_rad_cal_count(self):
-        """Twenty-nine radiometer cal ObsIDs (25 gain/noise/SWC/LWC/solar + 2 lunar + 2 VIIRS lunar)."""
+        """Thirty-six radiometer cal ObsIDs (32 gain/detector noise/SWC/LWC/solar + 2 lunar + 2 VIIRS lunar)."""
         rad_cal = [s for s in OBSID_REGISTRY.values() if s.kind is ObsIdKind.RAD_CAL]
-        assert len(rad_cal) == 29
+        assert len(rad_cal) == 36
 
     def test_lunar_cal_obsids(self):
         """Radiometer lunar ObsIDs 448/449 map to LUNAR-SOUTH/NORTH-POLE products."""
@@ -184,7 +206,7 @@ class TestObsidRegistry:
         """Source filter restricts iter_trim_eligible."""
         rad = list(iter_trim_eligible(NomHkObsidSource.RAD))
         wfov = list(iter_trim_eligible(NomHkObsidSource.WFOV))
-        assert len(rad) == 29
+        assert len(rad) == 36
         assert len(wfov) == 11
         assert all(s.source is NomHkObsidSource.RAD for s in rad)
         assert all(s.source is NomHkObsidSource.WFOV for s in wfov)
@@ -192,7 +214,7 @@ class TestObsidRegistry:
     def test_each_calibration_obsid_has_its_own_trimmed_product(self):
         """TRIMMED products are 1:1 with calibration ObsIDs and named for their CAL product."""
         trimmed = [spec.trimmed_product for spec in iter_trim_eligible()]
-        assert len(trimmed) == 40
+        assert len(trimmed) == 47
         assert len(set(trimmed)) == len(trimmed)
         for spec in iter_trim_eligible():
             assert spec.trimmed_product.value == f"NOM-HK-{spec.cal_product.value}-TRIMMED"
@@ -234,7 +256,7 @@ class TestObsidRegistry:
         assert not is_calibration_event_product(DataProductIdentifier.l1a_icie_nom_hk_decoded)
         assert not is_calibration_event_product(DataProductIdentifier.l1b_rad)
         events = [product for product in DataProductIdentifier if is_calibration_event_product(product)]
-        assert len(events) == 80
+        assert len(events) == 94
 
     def test_cal_products_are_unique_per_obsid(self):
         """No two ObsIDs share a CAL product."""
@@ -419,12 +441,12 @@ class TestObsidRegistryLoaderCrossRowChecks:
             monkeypatch,
             [
                 "RAD,512,rad_cal,l1a_icie_nom_hk_gain_trimmed,cal_gain,Gain calibration",
-                "RAD,515,rad_cal,l1a_icie_nom_hk_noise_trimmed,cal_noise,Noise calibration",
+                "RAD,515,rad_cal,l1a_icie_nom_hk_detector_noise_full_trimmed,cal_detector_noise_full,Noise calibration",
             ],
         )
         assert len(registry) == 2
         assert by_trimmed[DataProductIdentifier.l1a_icie_nom_hk_gain_trimmed].obsid == 512
-        assert by_trimmed[DataProductIdentifier.l1a_icie_nom_hk_noise_trimmed].obsid == 515
+        assert by_trimmed[DataProductIdentifier.l1a_icie_nom_hk_detector_noise_full_trimmed].obsid == 515
 
     def test_duplicate_trimmed_product_raises(self, tmp_path, monkeypatch):
         """Two ObsIDs claiming one TRIMMED product could not be told apart by the combiner."""
@@ -434,7 +456,7 @@ class TestObsidRegistryLoaderCrossRowChecks:
                 monkeypatch,
                 [
                     "RAD,512,rad_cal,l1a_icie_nom_hk_gain_trimmed,cal_gain,Gain calibration",
-                    "RAD,515,rad_cal,l1a_icie_nom_hk_gain_trimmed,cal_noise,Noise calibration",
+                    "RAD,515,rad_cal,l1a_icie_nom_hk_gain_trimmed,cal_detector_noise_full,Noise calibration",
                 ],
             )
 
@@ -446,7 +468,7 @@ class TestObsidRegistryLoaderCrossRowChecks:
                 monkeypatch,
                 [
                     "RAD,512,rad_cal,l1a_icie_nom_hk_gain_trimmed,cal_gain,Gain calibration",
-                    "RAD,515,rad_cal,l1a_icie_nom_hk_noise_trimmed,cal_gain,Noise calibration",
+                    "RAD,515,rad_cal,l1a_icie_nom_hk_detector_noise_full_trimmed,cal_gain,Noise calibration",
                 ],
             )
 
@@ -458,7 +480,7 @@ class TestObsidRegistryLoaderCrossRowChecks:
                 monkeypatch,
                 [
                     "RAD,512,rad_cal,l1a_icie_nom_hk_gain_trimmed,cal_gain,Gain calibration",
-                    "RAD,512,rad_cal,l1a_icie_nom_hk_noise_trimmed,cal_noise,Gain calibration again",
+                    "RAD,512,rad_cal,l1a_icie_nom_hk_detector_noise_full_trimmed,cal_detector_noise_full,Gain calibration again",
                 ],
             )
 
@@ -531,11 +553,20 @@ class TestCombinerInputs:
             trimmed = get_obsid_spec(NomHkObsidSource.RAD, obsid).trimmed_product
             assert get_combiner_inputs(trimmed) == expected
 
-    def test_gain_and_noise_inputs_match_the_historical_combined_list(self):
-        """Gain and noise take the old `GAIN-COMBINED` comment's inputs."""
+    def test_gain_and_detector_noise_full_combiners_take_the_full_rate_products(self):
+        """The gain test phases, gain and the 1 kHz detector noise combiners take the full-rate radiometer and cal data."""
         expected = (DataProductIdentifier.l1a_icie_rad_full_decoded, DataProductIdentifier.l1a_icie_cal_full_decoded)
-        assert get_combiner_inputs(DataProductIdentifier.l1a_icie_nom_hk_gain_trimmed) == expected
-        assert get_combiner_inputs(DataProductIdentifier.l1a_icie_nom_hk_noise_trimmed) == expected
+        for obsid in (*range(506, 513), 515):
+            trimmed = get_obsid_spec(NomHkObsidSource.RAD, obsid).trimmed_product
+            assert get_combiner_inputs(trimmed) == expected, obsid
+
+    def test_detector_noise_sample_combiner_takes_the_sample_rate_products(self):
+        """The 200 Hz detector noise combiner takes the sample-rate radiometer and cal data."""
+        trimmed = get_obsid_spec(NomHkObsidSource.RAD, 516).trimmed_product
+        assert get_combiner_inputs(trimmed) == (
+            DataProductIdentifier.l1a_icie_rad_sample_decoded,
+            DataProductIdentifier.l1a_icie_cal_sample_decoded,
+        )
 
     def test_no_combiner_requires_the_daily_nom_hk(self):
         """A combiner's NOM-HK arrives as its TRIMMED product, so the daily granule is redundant."""
