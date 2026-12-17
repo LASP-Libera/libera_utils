@@ -607,6 +607,32 @@ class TestPreload:
         reader.preload()
         assert reader.loads == []
 
+    def test_pass_reader_loads_nothing_by_default(self, tmp_path):
+        """A pass reader without ``PRELOAD_GRANULES`` loads no granule on ``preload``.
+
+        A CLDPIX day does not fit in memory, so a pass reader must load granules only as the footprints reach them.
+
+        Preloads a pass reader over six hourly granules and asserts no granule was loaded.
+        """
+        reader = _GranuleReader(TestPassReaderWindow._granules(tmp_path))
+        reader.preload()
+        assert reader.loads == []
+
+    def test_pass_reader_with_preload_granules_loads_each_once(self, tmp_path, monkeypatch):
+        """A pass reader with ``PRELOAD_GRANULES`` loads every staged granule on ``preload``, and a query reloads none.
+
+        The daily-grid pass readers (VIIRS AOD, NISE) hold a few granules for the whole run; loading them before the
+        process pool forks lets the workers share one copy rather than each loading and indexing its own.
+
+        Preloads six hourly granules with the flag set, asserts each loaded once, then queries and asserts no reload.
+        """
+        reader = _GranuleReader(TestPassReaderWindow._granules(tmp_path))
+        monkeypatch.setattr(reader, "PRELOAD_GRANULES", True)
+        reader.preload()
+        assert sorted(p.name for p in reader.loads) == [f"granule_0{h}.nc" for h in range(6)]
+        reader.samples_in(BoundingBox(10.0, 11.0, 20.0, 21.0), _T0 + np.timedelta64(2, "h"))
+        assert len(reader.loads) == 6
+
 
 class TestNearestPass:
     @staticmethod
@@ -936,6 +962,22 @@ class TestRegistrationValidation:
             ),
             pytest.param(
                 StaticReader,
+                {"TIME_MATCH": TimeMatch.NEAREST_AT_LOCATION},
+                "MAX_TIME_OFFSET",
+                id="at-location-no-max-offset",
+            ),
+            pytest.param(
+                StaticReader,
+                {
+                    "TIME_MATCH": TimeMatch.NEAREST_AT_LOCATION,
+                    "MAX_TIME_OFFSET": np.timedelta64(1, "D"),
+                    "PASS_WINDOW": np.timedelta64(6, "h"),
+                },
+                "set PASS_WINDOW = None",
+                id="at-location-with-pass-window",
+            ),
+            pytest.param(
+                StaticReader,
                 {"TIME_MATCH": TimeMatch.DAILY, "MAX_TIME_OFFSET": np.timedelta64(1, "h")},
                 "daily",
                 id="daily-with-max-offset",
@@ -967,7 +1009,9 @@ class TestRegistrationValidation:
         before any footprint is processed: without ``INSTRUMENT`` output variables have no stated source; without
         ``TIME_MATCH`` the reader cannot select samples in time; a nearest-step or nearest-pass reader needs
         ``MAX_TIME_OFFSET`` to bound the pairing, and a nearest-pass one ``PASS_WINDOW`` to keep a pass together;
-        and a daily reader applies no time selection, so a declared window would be silently ignored. A reader with a
+        a nearest-at-location reader needs ``MAX_TIME_OFFSET`` and keeps no pass, so a ``PASS_WINDOW`` it declared
+        would be silently ignored; and a daily reader applies no time selection, so a declared window would be
+        silently ignored. A reader with a
         ``GRANULE_DATE_WINDOW`` (every reader by default) must implement ``granule_span``, or the runner could not
         check its granules' dates.
 
@@ -1244,24 +1288,17 @@ class TestProductVariableSpecs:
 
 
 class TestFilePaths:
-    def test_file_paths_and_single_file_path(self, tmp_path):
-        """``file_paths`` holds the staged granules; ``single_file_path`` returns the one granule or raises if several.
+    def test_file_paths_holds_the_staged_granules_in_order(self, tmp_path):
+        """``file_paths`` holds every staged granule, in the order given.
 
-        A reader that reads one granule per period must not silently pick one of several staged granules and
-        ignore the rest.
+        A reader that reads several days' granules must see each of them; one dropped would leave a day unread.
 
-        A reader built from one path exposes it in both properties; a reader built from two paths reports two
-        ``file_paths`` and raises ``ValueError`` from ``single_file_path``.
+        A reader built from two paths reports both, in order.
         """
         (tmp_path / "a.nc").touch()
         (tmp_path / "b.nc").touch()
-        one = _GridReader([tmp_path / "a.nc"])
-        assert one.file_paths == (tmp_path / "a.nc",)
-        assert one.single_file_path == tmp_path / "a.nc"
-        two = _GridReader([tmp_path / "a.nc", tmp_path / "b.nc"])
-        assert len(two.file_paths) == 2
-        with pytest.raises(ValueError, match="one granule per period"):
-            _ = two.single_file_path
+        reader = _GridReader([tmp_path / "a.nc", tmp_path / "b.nc"])
+        assert reader.file_paths == (tmp_path / "a.nc", tmp_path / "b.nc")
 
     def test_no_file_raises(self):
         """Constructing a reader with no staged granule raises ``ValueError``.

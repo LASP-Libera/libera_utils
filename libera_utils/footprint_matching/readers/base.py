@@ -9,7 +9,7 @@ value is transformed exactly once on its way into a FMATCH product.
 Three concrete contracts
 ------------------------
 * :class:`StaticReader` -- the source is one body of data for the staged period: a
-  daily composite, a yearly map, or swath data carrying a time per sample. The reader
+  yearly map, or swath data carrying a time per sample. The reader
   loads it once (:meth:`StaticReader._load_native`) as :class:`~libera_utils.footprint_matching.types.GridSamples`,
   :class:`~libera_utils.footprint_matching.types.PointSamples`, or a native that answers box queries itself (see
   ``_BoxNative``); the base class indexes a point cloud and answers every query
@@ -18,8 +18,9 @@ Three concrete contracts
   hourly steps). The reader lists the step times (:meth:`SteppedGridReader._step_times`)
   and loads one step on demand (:meth:`SteppedGridReader._load_step`); the base class
   keeps only the step nearest the footprint time in memory.
-* :class:`PassReader` -- the source is swath data in hourly granules, each with a time
-  per sample (CERES SSF, CLDPIX). The reader reads a granule's time span
+* :class:`PassReader` -- the source is time-stamped samples in granules that each span a
+  time range: hourly swath data with a time per sample (CERES SSF, CLDPIX), or daily grids
+  whose samples are given estimated observation times (VIIRS AOD, NISE). The reader reads a granule's time span
   (:meth:`AncillaryReader.granule_span`) and loads one granule as points
   (:meth:`PassReader._load_granule`); the base class holds only the granules whose span
   lies within ``MAX_TIME_OFFSET`` of the current footprint time.
@@ -41,11 +42,14 @@ Time selection
 --------------
 After the box query, the reader's :class:`~libera_utils.footprint_matching.types.TimeMatch`
 policy selects in time: nothing for a ``DAILY`` source, the nearest step for a
-``NEAREST_STEP`` source, and the nearest pass (every sample within ``PASS_WINDOW`` of
+``NEAREST_STEP`` source, the nearest pass (every sample within ``PASS_WINDOW`` of
 the observation time of the sample nearest the footprint time) for a ``NEAREST_PASS``
-source. Beyond
-``MAX_TIME_OFFSET`` the query returns no samples, which the orchestrator scores as zero
-coverage and flags.
+source, and at each location its sample nearest the footprint time for a
+``NEAREST_AT_LOCATION`` source. A daily source with no per-cell time (VIIRS AOD, NISE)
+gives each cell an observation time estimated from its satellite's overpass, and every
+staged day is read, so a footprint near midnight takes the neighbouring day's cell
+when it is the nearer. Beyond ``MAX_TIME_OFFSET`` the query returns no samples, which
+the orchestrator scores as zero coverage and flags.
 
 Granule date window
 -------------------
@@ -53,8 +57,9 @@ Every reader but IGBP (an annual map) reports the time span a granule covers, re
 metadata (:meth:`AncillaryReader.granule_span`), and declares how far outside a Libera
 input's footprint time range that span may lie (``GRANULE_DATE_WINDOW``). The FMATCH
 runner rejects a staged granule outside that window before aggregating, so a granule
-from the wrong day is reported rather than applied. The window does not choose which
-granule a reader reads.
+from the wrong day is reported rather than applied. A reader whose granules hold data from
+before their own dates moves the window later by ``GRANULE_DATE_SHIFT`` (NISE: one day). The
+window does not choose which granule a reader reads.
 
 Auto-registration via ``__init_subclass__``
 -------------------------------------------
@@ -299,11 +304,11 @@ class AncillaryReader(abc.ABC):
     PASS_WINDOW : np.timedelta64 or None
         ``NEAREST_PASS`` only: samples within this window of the observation time of the
         sample nearest the footprint time are the nearest pass. Required for that policy;
-        ``None`` otherwise.
+        ``None`` otherwise, ``NEAREST_AT_LOCATION`` included.
     MAX_TIME_OFFSET : np.timedelta64 or None
-        ``NEAREST_STEP`` and ``NEAREST_PASS``: the largest sample-to-footprint time
-        offset accepted; beyond it the query returns no samples. Required for those
-        policies; ``None`` for ``DAILY``.
+        ``NEAREST_STEP``, ``NEAREST_PASS`` and ``NEAREST_AT_LOCATION``: the largest
+        sample-to-footprint time offset accepted; beyond it the query returns no samples.
+        Required for those policies; ``None`` for ``DAILY``.
     TIMESTAMP_SOURCE : str or None
         For cloud-property products, ``'radiometer'`` or ``'camera'``; recorded on every
         :class:`~libera_utils.footprint_matching.types.SampleSet` served. ``None`` (the default) for surface and static products.
@@ -319,18 +324,19 @@ class AncillaryReader(abc.ABC):
     GRANULE_DATE_WINDOW : np.timedelta64 or None
         How far outside a Libera input's footprint time range a staged granule's span
         (:meth:`granule_span`) may lie before the FMATCH runner rejects the granule.
-        Defaults to ``DEFAULT_GRANULE_DATE_WINDOW`` (1 day); a reader that reads the one
-        granule of the input's day sets 0 days, so only that day's granule is accepted.
-        ``None`` exempts the reader from the check, for a source applied to dates outside its
-        own span (IGBP's annual land-cover map); a reader with a window must implement
-        :meth:`granule_span`.
+        Defaults to ``DEFAULT_GRANULE_DATE_WINDOW`` (1 day either side). ``None`` exempts the
+        reader from the check, for a source applied to dates outside its own span (IGBP's
+        annual land-cover map); a reader with a window must implement :meth:`granule_span`.
+    GRANULE_DATE_SHIFT : np.timedelta64
+        How far after the data it holds a granule's span lies; the FMATCH runner moves the
+        reader's ``GRANULE_DATE_WINDOW`` later by this much. 0 days by default; NISE, whose
+        file of a date holds data from before that date, sets 1 day.
 
     Parameters
     ----------
     file_paths : Sequence[Path]
         The staged granules of this source, on the local filesystem; each element is
-        converted with ``Path``. A reader that reads one granule per period uses
-        :attr:`single_file_path`; one that concatenates granules uses :attr:`file_paths`.
+        converted with ``Path``, and available as :attr:`file_paths`.
 
     Raises
     ------
@@ -355,6 +361,7 @@ class AncillaryReader(abc.ABC):
     ADDITIONAL_PRODUCT_VARIABLES: tuple[VariableSpec, ...] = ()
     PRODUCT_STACKS: tuple[ProductStack, ...] = ()
     GRANULE_DATE_WINDOW: np.timedelta64 | None = DEFAULT_GRANULE_DATE_WINDOW
+    GRANULE_DATE_SHIFT: np.timedelta64 = np.timedelta64(0, "D")
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         """Validate and register every concrete subclass in ReaderRegistry.
@@ -405,7 +412,7 @@ class AncillaryReader(abc.ABC):
                 f"Reader {cls.__name__!r} (READER_KEY={key!r}) must set TIME_MATCH to a TimeMatch member; "
                 f"got {policy!r}."
             )
-        needs_offset = policy in (TimeMatch.NEAREST_STEP, TimeMatch.NEAREST_PASS)
+        needs_offset = policy in (TimeMatch.NEAREST_STEP, TimeMatch.NEAREST_PASS, TimeMatch.NEAREST_AT_LOCATION)
         if needs_offset and cls.MAX_TIME_OFFSET is None:
             raise TypeError(
                 f"Reader {cls.__name__!r} uses TIME_MATCH={policy.value!r} and must set MAX_TIME_OFFSET "
@@ -415,6 +422,11 @@ class AncillaryReader(abc.ABC):
             raise TypeError(
                 f"Reader {cls.__name__!r} uses TIME_MATCH='nearest_pass' and must set PASS_WINDOW "
                 "(a numpy timedelta64), the span that keeps one pass together."
+            )
+        if policy is TimeMatch.NEAREST_AT_LOCATION and cls.PASS_WINDOW is not None:
+            raise TypeError(
+                f"Reader {cls.__name__!r} uses TIME_MATCH='nearest_at_location', which serves one sample per "
+                "location and keeps no pass together; set PASS_WINDOW = None."
             )
         if policy is TimeMatch.DAILY and (cls.MAX_TIME_OFFSET is not None or cls.PASS_WINDOW is not None):
             raise TypeError(
@@ -597,25 +609,10 @@ class AncillaryReader(abc.ABC):
         loaded data. This base implementation loads nothing: a reader that loads by time
         step or pass window loads on the query that needs it.
         :class:`~libera_utils.footprint_matching.readers.base.StaticReader` overrides it
-        to load its whole source.
+        to load its whole source, and
+        :class:`~libera_utils.footprint_matching.readers.base.PassReader` to load every
+        staged granule when it sets ``PRELOAD_GRANULES``.
         """
-
-    @property
-    def single_file_path(self) -> Path:
-        """The one granule of a reader that reads exactly one per period.
-
-        Raises
-        ------
-        ValueError
-            If more than one granule was staged for this reader.
-        """
-        if len(self._file_paths) != 1:
-            raise ValueError(
-                f"{type(self).__name__} ({self.READER_KEY!r}) reads one granule per period but "
-                f"{len(self._file_paths)} were staged: {[p.name for p in self._file_paths]}. "
-                "Stage exactly the granule that covers the processing period."
-            )
-        return self._file_paths[0]
 
     @property
     def n_variables(self) -> int:
@@ -649,11 +646,11 @@ class AncillaryReader(abc.ABC):
         Raises
         ------
         ValueError
-            If ``time`` is NaT and this reader selects in time; if more than one granule
-            is staged for a reader that reads one per period; if the loaded data carries
+            If ``time`` is NaT and this reader selects in time; if the loaded data carries
             a different number of variables than ``VARIABLES``; if a stepped reader's
             step times are empty, hold a NaT or are not strictly ascending; or if a
-            ``NEAREST_PASS`` reader serves samples without per-sample times.
+            ``NEAREST_PASS`` or ``NEAREST_AT_LOCATION`` reader serves samples without
+            per-sample times.
         TypeError
             If the reader's native data is none of ``GridSamples``, ``PointSamples`` or
             a box-queried native.
@@ -675,18 +672,21 @@ class AncillaryReader(abc.ABC):
         if parts[0][3] is not None:
             times = np.concatenate([p[3] for p in parts])
 
-        if self.TIME_MATCH is TimeMatch.NEAREST_PASS:
+        if self.TIME_MATCH in (TimeMatch.NEAREST_PASS, TimeMatch.NEAREST_AT_LOCATION):
             if times is None:
                 raise ValueError(
-                    f"Reader {self.READER_KEY!r} uses TIME_MATCH='nearest_pass' but its native data served no "
-                    "per-sample times, so no pass can be selected. A nearest-pass reader must load PointSamples "
+                    f"Reader {self.READER_KEY!r} uses TIME_MATCH={self.TIME_MATCH.value!r} but its native data served "
+                    "no per-sample times, so no sample can be selected in time. Such a reader must load PointSamples "
                     "with a times array, or a box-queried native whose query_box returns times."
                 )
             if times.size:
-                inside = np.zeros(times.shape, dtype=bool)
-                for part in split_dateline(bbox):
-                    inside |= in_box(lats, lons, part)
-                keep = self._nearest_pass_mask(times, time, inside)
+                if self.TIME_MATCH is TimeMatch.NEAREST_PASS:
+                    inside = np.zeros(times.shape, dtype=bool)
+                    for part in split_dateline(bbox):
+                        inside |= in_box(lats, lons, part)
+                    keep = self._nearest_pass_mask(times, time, inside)
+                else:
+                    keep = self._nearest_at_location_mask(lats, lons, times, time)
                 lats, lons, values, times = lats[keep], lons[keep], values[:, keep], times[keep]
 
         return SampleSet(
@@ -776,6 +776,27 @@ class AncillaryReader(abc.ABC):
             return np.zeros(times.shape, dtype=bool)
         return np.abs(times - nearest_time) <= self.PASS_WINDOW
 
+    def _nearest_at_location_mask(
+        self, lats: np.ndarray, lons: np.ndarray, times: np.ndarray, time: np.datetime64
+    ) -> np.ndarray:
+        """Boolean mask keeping, at each location, the one sample nearest ``time``.
+
+        Samples at the same ``(lat, lon)`` are the same location observed at different
+        times, from different granules or candidate passes; the one whose time is nearest
+        ``time`` is kept, the first in array order on a tie, so an observation repeated in
+        several granules is served once. A sample farther than ``MAX_TIME_OFFSET`` from
+        ``time`` is not kept.
+        """
+        offsets = np.abs(times - time)
+        # Sort by location, then by offset, so each location's nearest sample comes first in its run.
+        order = np.lexsort((offsets, lons, lats))
+        sorted_lats, sorted_lons = lats[order], lons[order]
+        first_of_location = np.ones(order.size, dtype=bool)
+        first_of_location[1:] = (sorted_lats[1:] != sorted_lats[:-1]) | (sorted_lons[1:] != sorted_lons[:-1])
+        keep = np.zeros(times.shape, dtype=bool)
+        keep[order[first_of_location]] = True
+        return keep & (offsets <= self.MAX_TIME_OFFSET)
+
     def _box_samples(
         self, native: _Native, bbox: BoundingBox
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
@@ -838,7 +859,7 @@ class AncillaryReader(abc.ABC):
 class StaticReader(AncillaryReader):
     """A reader whose source is one body of data for the staged period.
 
-    Covers the ``DAILY`` sources (one composite or map per period), and a
+    Covers the ``DAILY`` sources (one map per period), and a
     ``NEAREST_PASS`` source small enough to hold whole. The subclass loads the whole
     source once in :meth:`_load_native`; this class indexes it (a point cloud into 1
     degree bins) and serves every query from memory.
@@ -996,19 +1017,28 @@ class SteppedGridReader(AncillaryReader):
 
 
 class PassReader(AncillaryReader):
-    """A reader whose source is swath data in time-spanning granules, served by time window.
+    """A reader whose source is time-stamped samples in time-spanning granules, served by time window.
 
     CERES SSF and CLDPIX come as hourly granules, and a CLDPIX hour alone is several
-    million pixels, so a day cannot be held at once. The subclass reports each granule's
-    time span (:meth:`granule_span`) and loads one granule as time-stamped points
-    (:meth:`_load_granule`); this class keeps indexed only the granules whose span lies
-    within ``MAX_TIME_OFFSET`` of the current footprint time, loading a granule when the
-    footprints reach its window and releasing it when they leave. Footprints arrive in
+    million pixels, so a day cannot be held at once. VIIRS AOD and NISE come as daily
+    grids whose samples are given estimated observation times. The subclass reports each
+    granule's time span (:meth:`granule_span`) and loads one granule as time-stamped
+    points (:meth:`_load_granule`); this class keeps indexed only the granules whose span
+    lies within ``MAX_TIME_OFFSET`` of the current footprint time, loading a granule when
+    the footprints reach its window and releasing it when they leave. Footprints arrive in
     time order, so the window slides forward and each granule is loaded once.
 
     The nearest-pass selection then runs over every sample the loaded granules hold in
     the box, so a pass is found whichever granule it falls in. The pass is chosen from
     the samples inside the footprint's own box and then served across the padded box.
+
+    Attributes
+    ----------
+    PRELOAD_GRANULES : bool
+        ``True`` on a reader whose staged granules all fit in memory at once (a few daily
+        grids): :meth:`preload` then loads and indexes every one, so a process pool's
+        workers share them rather than each loading its own. ``False`` (the default)
+        loads granules only as the footprints reach them.
     """
 
     TIME_MATCH: TimeMatch = TimeMatch.NEAREST_PASS
@@ -1020,11 +1050,30 @@ class PassReader(AncillaryReader):
     # having no match. A reader for another orbit overrides both.
     PASS_WINDOW: np.timedelta64 | None = np.timedelta64(15, "m")
     MAX_TIME_OFFSET: np.timedelta64 | None = np.timedelta64(3, "h")
+    PRELOAD_GRANULES: bool = False
 
     def __init__(self, file_paths: Sequence[Path]) -> None:
         super().__init__(file_paths)
         # Granule path -> its indexed points, for the granules inside the current window.
         self._loaded: dict[Path, _PointIndex] = {}
+
+    def preload(self) -> None:
+        """Load and index every staged granule now, when the reader sets ``PRELOAD_GRANULES``.
+
+        Without ``PRELOAD_GRANULES`` this loads nothing, and each granule loads when the
+        footprints reach its window.
+
+        Raises
+        ------
+        ValueError
+            If a staged granule's time span is invalid, or its samples carry a different
+            number of variables than ``VARIABLES``.
+        """
+        if not self.PRELOAD_GRANULES:
+            return
+        for _start, _end, path in self._spans:
+            if path not in self._loaded:
+                self._loaded[path] = self._index_points(self._load_granule(path))
 
     @cached_property
     def _spans(self) -> list[tuple[np.datetime64, np.datetime64, Path]]:
