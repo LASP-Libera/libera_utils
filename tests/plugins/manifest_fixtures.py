@@ -196,21 +196,19 @@ FMATCH_DAG_EXTERNAL_INPUTS: dict[ProcessingStepIdentifier, tuple[DataProductIden
     ),
 }
 
-# The UTC hour of day the real CERES SSF and CLDPIX sample granules cover.
-_CERES_SSF_SAMPLE_HOUR = 0
-_CLDPIX_SAMPLE_HOUR = 15
 
-
-def _set_coverage_hour(dataset: netCDF4.Dataset, day: np.datetime64, hour: int) -> None:
+def _set_coverage_hour(dataset: netCDF4.Dataset, day: np.datetime64, hour: int) -> int:
     """Move a granule's ``time_coverage_start`` and ``time_coverage_end`` onto ``hour`` of ``day``, keeping the minutes
-    and seconds each has."""
+    and seconds each has, and return the UTC hour ``time_coverage_start`` had before the move."""
+    source_hour = int(dataset.getncattr("time_coverage_start").split("T", 1)[1].split(":", 1)[0])
     for name in ("time_coverage_start", "time_coverage_end"):
         _, minutes_on = dataset.getncattr(name).split("T", 1)[1].split(":", 1)
         dataset.setncattr(name, f"{day}T{hour:02d}:{minutes_on}")
+    return source_hour
 
 
 def _ceres_ssf_on_hour(source: Path, directory: Path, hour: int) -> Path:
-    """Copy the real CERES SSF granule (``L1B_DAY``, 00 h) as the granule of another hour of ``L1B_DAY``.
+    """Copy the real CERES SSF granule of ``L1B_DAY`` as the granule of an hour of ``L1B_DAY``.
 
     The ``time_coverage_*`` attributes, which date the granule, and every footprint's ``Time_and_Position/time``, in
     days since 1970-01-01, move by the same whole hours. The copy is named for the hour.
@@ -219,14 +217,14 @@ def _ceres_ssf_on_hour(source: Path, directory: Path, hour: int) -> Path:
     copy = directory / f"CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.{compact}{hour:02d}.nc"
     shutil.copyfile(source, copy)
     with netCDF4.Dataset(copy, "r+") as dataset:
-        _set_coverage_hour(dataset, L1B_DAY, hour)
+        source_hour = _set_coverage_hour(dataset, L1B_DAY, hour)
         time = dataset["Time_and_Position/time"]
-        time[:] = time[:] + (hour - _CERES_SSF_SAMPLE_HOUR) / 24
+        time[:] = time[:] + (hour - source_hour) / 24
     return copy
 
 
 def _cldpix_on_hour(source: Path, directory: Path, hour: int, cldpix_on_day_file_factory) -> Path:
-    """Copy the real CLDPIX granule (15 h of another day) as the granule of an hour of ``L1B_DAY``.
+    """Copy the real CLDPIX granule, of another day, as the granule of an hour of ``L1B_DAY``.
 
     ``cldpix_on_day_file_factory`` dates the copy onto ``L1B_DAY``. The ``time_coverage_*`` attributes and every
     ``Observation_Time``, a fractional hour of the day, then move by the same whole hours. A time that leaves the day
@@ -238,12 +236,12 @@ def _cldpix_on_hour(source: Path, directory: Path, hour: int, cldpix_on_day_file
         source, directory / f"CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.{compact}{hour:02d}.nc", L1B_DAY
     )
     with netCDF4.Dataset(copy, "r+") as dataset:
-        _set_coverage_hour(dataset, L1B_DAY, hour)
+        source_hour = _set_coverage_hour(dataset, L1B_DAY, hour)
         observation_time = dataset["Observation_Time"]
         observation_time.set_auto_mask(False)
         hours = observation_time[:]
         is_time = hours != observation_time.getncattr("_FillValue")
-        shifted = np.mod(hours[is_time] + (hour - _CLDPIX_SAMPLE_HOUR), 24)
+        shifted = np.mod(hours[is_time] + (hour - source_hour), 24)
         hours[is_time] = np.minimum(shifted, observation_time.getncattr("valid_range")[1])
         observation_time[:] = hours
     return copy
@@ -260,9 +258,10 @@ def fmatch_archived_day_manifest(
     lists them all:
 
     - the Libera inputs;
-    - each external product the step declares in ``FMATCH_DAG_EXTERNAL_INPUTS``: the one file of ``L1B_DAY`` for a
-      daily product (VIIRS AOD, NISE, ERA5), the test data's zip for MODIS-IGBP, and one file for each of the day's 24
-      hours for an hourly product (CERES SSF, CLDPIX), each a copy of the real granule moved onto its hour.
+    - each external product the step declares in ``FMATCH_DAG_EXTERNAL_INPUTS``: the one file of ``L1B_DAY`` for VIIRS
+      AOD and NISE, the one-hour 00:00 sample for each ERA5 product (the archive holds a day file of 24 steps), the
+      test data's zip for MODIS-IGBP, and one file for each of the day's 24 hours for an hourly product (CERES SSF,
+      CLDPIX), each a copy of the real granule moved onto its hour.
 
     A product in the keyword-only ``omit`` is left out, as for a manifest missing it. The manifest names the step in
     its configuration and has the desired time range of ``L1B_DAY``, and is written under the root. The function

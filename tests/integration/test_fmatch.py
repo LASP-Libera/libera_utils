@@ -11,9 +11,10 @@ dropbox are on local disk or in mocked S3; the runner copies S3 ancillary granul
 
 The archived-day tests instead give the run a manifest as the SDC's Manifest Creator, the service that writes a
 production run's input manifest, writes it for one day. It lists every external (non-Libera) product the SDC's
-processing graph declares for the step: the day's one file of each daily product, the MODIS-IGBP zip, and a file for
-each of the day's 24 hours of each hourly product. The files are at the archive's prefixed paths
-(``generate_prefixed_path``) on local disk or in mocked S3.
+processing graph declares for the step: the day's file of each daily product (for ERA5, its one-hour 00:00 sample),
+the MODIS-IGBP zip, and a file for each of the day's 24 hours of each hourly product. The files are at the archive's
+prefixed paths (``generate_prefixed_path``) on local disk or in mocked S3. The run selects every listed granule; the
+readers load only those near the synthetic footprints' 00:00.
 
 The shortened granules cover small regions away from the synthetic footprints, so most of a product's external
 columns are fill. These tests check that a run gets from manifest to product, not the aggregated values, which the
@@ -223,7 +224,9 @@ def test_archived_day_manifest_run_writes_product_and_output_manifest(
 
     A production run's manifest lists the day's file of each daily external product, the MODIS-IGBP zip, and one file
     for each of the day's 24 hours of each hourly product, all at archive paths in S3. If the runner mis-selected a
-    product's files, or could not read 24 hourly granules of one product, the run would fail or leave granules out.
+    product's files, the run would fail or leave granules out of ``InputGranules``. The run selects and date-checks
+    every hourly granule, but the synthetic footprints all fall at 00:00, so the hourly readers load only the granules
+    within their ``MAX_TIME_OFFSET`` (3 h) of it; the test does not show FMATCH reads every hour's data.
 
     For each step, writes the step's synthetic Libera inputs and has ``fmatch_archived_day_manifest`` archive them,
     with the real granules of 2026-06-11 and the hourly ones copied onto each hour, at their prefixed paths in a mocked
