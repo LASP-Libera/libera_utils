@@ -53,6 +53,11 @@ The zip holds its one file at the top level, deflated, dated 2026-10-20 12:00:00
 zip's revision time) with mode 0644, so rebuilding it from the loose file gives the same
 bytes. A test checks that the zip still holds its loose file unchanged.
 
+The NISE reader dates each pixel from its `Age` field, which the NISE subset dropped. The
+tests read a session copy of it with an `Age` of 1 added
+(`tests/plugins/data_path_fixtures.py`, `fmatch_real_ancillary_granules`), so every pixel is
+dated a day before the file's date, the newest data a distributed NISE file holds.
+
 ## Libera product inputs
 
 | File                                                                             | Read by                      | Source granule                                                                                                                                         | Kept                                                                                                                                                                                                                                                                                                                                                                                                                                             |

@@ -15,6 +15,10 @@ processing graph declares for the step: the day's one file of each daily product
 each of the day's 24 hours of each hourly product. The files are at the archive's prefixed paths
 (``generate_prefixed_path``) on local disk or in mocked S3.
 
+The day-window tests give the run the manifest libera_cdk's FMATCH Manifest Creator writes: each daily and hourly
+external product for the day before, the day of and the day after the L1B's day (NISE for the day and the two days
+after), with the real granules moved onto each day.
+
 The shortened granules cover small regions away from the synthetic footprints, so most of a product's external
 columns are fill. These tests check that a run gets from manifest to product, not the aggregated values, which the
 product tests check.
@@ -40,7 +44,12 @@ from libera_utils.io.filenaming import MANIFEST_FILE_REGEX, LiberaDataProductFil
 from libera_utils.io.manifest import Manifest, ManifestType
 from libera_utils.io.smart_open import smart_copy_file
 from libera_utils.version import version
-from tests.plugins.manifest_fixtures import FMATCH_DAG_EXTERNAL_INPUTS, FMATCH_STAGED_GRANULE_NAMES
+from tests.plugins.manifest_fixtures import (
+    FMATCH_DAG_EXTERNAL_INPUTS,
+    FMATCH_STAGED_GRANULE_NAMES,
+    aod_on_day,
+    nise_on_day,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -303,3 +312,113 @@ def test_archived_day_manifest_without_igbp_fails_naming_it(
 
     with pytest.raises(FmatchInputError, match="MODIS-IGBP"):
         cli.main(["fmatch", str(manifest_path)])
+
+
+def test_imager_run_accepts_the_neighbouring_days_of_every_daily_product(
+    tmp_path, processing_area, fmatch_environment, l1b_radiometer_file_factory, fmatch_real_ancillary_granules
+):
+    """An FMATCH-IMAGER manifest listing VIIRS AOD for D-1 to D+1 and NISE for D to D+2 runs and lists every granule.
+
+    A production manifest lists VIIRS AOD for the day before, the day and the day after the footprints' day, and NISE,
+    whose file of a date holds data from before that date, for the day and the two days after, so a footprint near
+    midnight can take the neighbouring day's observation; a date check that rejected those files would fail the run.
+    Which granule a reader selects is covered by ``TestVIIRSAODReaderNearestDay`` and ``TestNISEObservationTime``.
+
+    Lists day-shifted copies of the real AOD granule for 2026-06-10 and 2026-06-12 and of the real NISE granule for
+    2026-06-12 and 2026-06-13 beside the staged 2026-06-11 granules, runs the entrypoint, and asserts the run
+    completes, the product's ``InputGranules`` names all six granules, and every coverage fraction is finite.
+    """
+    _, dropbox = processing_area
+    generated = tmp_path / "generated"
+    generated.mkdir()
+    l1b_file = l1b_radiometer_file_factory(n_footprints=20, n_invalid=N_OFF_EARTH, directory=generated)
+    neighbours = [
+        aod_on_day(fmatch_real_ancillary_granules["VIIRS_AOD"], generated, np.datetime64("2026-06-10")),
+        aod_on_day(fmatch_real_ancillary_granules["VIIRS_AOD"], generated, np.datetime64("2026-06-12")),
+        nise_on_day(fmatch_real_ancillary_granules["NISE"], generated, np.datetime64("2026-06-12")),
+        nise_on_day(fmatch_real_ancillary_granules["NISE"], generated, np.datetime64("2026-06-13")),
+    ]
+    manifest_path = fmatch_environment(ProcessingStepIdentifier.aux_fmatch_imager, l1b_file, *neighbours)
+
+    cli.main(["fmatch", str(manifest_path)])
+
+    output_manifest_path = next(path for path in dropbox.iterdir() if MANIFEST_FILE_REGEX.match(path.name))
+    product_path = Manifest.from_file(output_manifest_path).files[0]
+    local_product = smart_copy_file(product_path, tmp_path / Path(product_path).name)
+    with xr.open_dataset(local_product) as product:
+        input_granules = set(product.attrs["InputGranules"].split(","))
+        coverage = product["PSF_Coverage_Fraction"].values
+    staged_d = {
+        FMATCH_STAGED_GRANULE_NAMES[DataProductIdentifier.anc_viirs_noaa20_aod],
+        FMATCH_STAGED_GRANULE_NAMES[DataProductIdentifier.anc_nsidc_ice_snow],
+    }
+    assert {path.name for path in neighbours} | staged_d <= input_granules
+    assert np.isfinite(coverage).all()
+
+
+@pytest.mark.parametrize("step", list(FMATCH_DAG_EXTERNAL_INPUTS))
+def test_day_window_manifest_run_writes_product_and_output_manifest(
+    step,
+    tmp_path,
+    monkeypatch,
+    create_mock_bucket,
+    fmatch_day_window_manifest,
+    l1b_radiometer_file_factory,
+    cf_cam_file_factory,
+    cf_cam_camtime_file_factory,
+):
+    """A manifest listing three days of each external product a step takes runs through the entrypoint to its product.
+
+    A production run's manifest lists each daily and hourly external product for the day before, the day of and the
+    day after the Libera input's day (NISE for the day and the two days after), whatever part of that day the input
+    covers. If the runner refused a granule of such a manifest, as a date check measured from the footprint times
+    would refuse the neighbouring days' hourly granules, the run would fail and write no product.
+
+    For each step, writes the step's synthetic Libera inputs (the L1B's footprints lie in the first fifth of a second
+    of 2026-06-11) and has ``fmatch_day_window_manifest`` archive them, with the real granules moved onto each listed
+    day, at their prefixed paths in a mocked S3 bucket and list them in a manifest. Runs the entrypoint on it and
+    asserts the dropbox holds one output manifest, which records the input manifest's files, and the one product it
+    names, of the step's product ID. For a radiometer-timescale step, ``InputGranules`` must name the Libera inputs
+    and then exactly the listed granules of every product the step's readers read, and every coverage fraction must
+    be finite. For the camera-timescale step it must name the CF-CAM-CAMTIME input alone, and ``Matching_Status``
+    must say the product is not matched.
+    """
+    config = RUNNER_CONFIGS[step]
+    bucket = create_mock_bucket()
+    archive_root, dropbox = S3Path(f"s3://{bucket.name}/archive"), S3Path(f"s3://{bucket.name}/dropbox")
+    monkeypatch.setenv("PROCESSING_PATH", str(dropbox))
+    generated = tmp_path / "generated"
+    generated.mkdir()
+    libera_inputs = _libera_inputs(
+        step, generated, l1b_radiometer_file_factory, cf_cam_file_factory, cf_cam_camtime_file_factory
+    )
+    manifest_path, listed = fmatch_day_window_manifest(step, *libera_inputs, archive_root=archive_root)
+
+    cli.main(["fmatch", str(manifest_path)])
+
+    written = list(dropbox.iterdir())
+    output_manifest_paths = [path for path in written if MANIFEST_FILE_REGEX.match(path.name)]
+    assert len(output_manifest_paths) == 1
+    output_manifest = Manifest.from_file(output_manifest_paths[0])
+    assert output_manifest.configuration["input_manifest_files"] == Manifest.from_file(manifest_path).files
+    assert len(output_manifest.files) == 1
+    product_path = output_manifest.files[0]
+    assert sorted(path.name for path in written) == sorted([output_manifest_paths[0].name, Path(product_path).name])
+    assert LiberaDataProductFilename.from_file_path(product_path).data_product_id.value == config.mode.value
+
+    local_product = smart_copy_file(product_path, tmp_path / Path(product_path).name)
+    with xr.open_dataset(local_product) as product:
+        input_granules = product.attrs["InputGranules"].split(",")
+        if config.is_camera_timescale:
+            # TODO[LIBSDC-943]: expect the ancillary granules here once CF-CAM-CAMTIME carries the camera ephemeris.
+            assert input_granules == [libera_inputs[0].name]
+            assert product.attrs["Matching_Status"].startswith("Not matched")
+            return
+        read_products = {
+            ReaderRegistry.get(reader_key).PRODUCT_ID for reader_key in ReaderRegistry.get_readers_for_mode(config.mode)
+        }
+        assert input_granules[: len(libera_inputs)] == [path.name for path in libera_inputs]
+        assert sorted(input_granules[len(libera_inputs) :]) == sorted(
+            name for product_id in read_products for name in listed[product_id]
+        )
+        assert np.isfinite(product["PSF_Coverage_Fraction"].values).all()

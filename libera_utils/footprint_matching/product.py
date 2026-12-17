@@ -953,8 +953,9 @@ def _aggregate_in_parallel(
         )
     context = multiprocessing.get_context(start_method)
     if start_method == "fork":
-        # Load every static source now, so the workers inherit the indexed data rather than
-        # each loading it; a stepped source loads its first step on its first query.
+        # Load every static source, and every pass source that preloads its granules, now, so the
+        # workers inherit the indexed data rather than each loading it; any other source loads on
+        # its first query.
         for reader in sources.values():
             reader.preload()
         _FORK_SOURCES = sources

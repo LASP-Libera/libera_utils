@@ -246,6 +246,46 @@ class TestAncillaryInputsByReader:
             local,
         ]
 
+    @pytest.mark.parametrize(
+        ("reader_key", "names"),
+        [
+            ("NISE", ["NISE_AMSR2_20260610.HDFEOS", "NISE_AMSR2_20260611.HDFEOS", "NISE_AMSR2_20260612.HDFEOS"]),
+            (
+                "VIIRS_AOD",
+                [
+                    "AERDB_D3_VIIRS_NOAA20.A2026161.021.2026165001045.nc",
+                    "AERDB_D3_VIIRS_NOAA20.A2026162.021.2026166001045.nc",
+                    "AERDB_D3_VIIRS_NOAA20.A2026163.021.2026167001045.nc",
+                ],
+            ),
+            (
+                "CERES_SSF",
+                [
+                    "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.2026061023.nc",
+                    "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.2026061100.nc",
+                    "CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.2026061200.nc",
+                ],
+            ),
+        ],
+    )
+    def test_each_reader_gets_the_granules_of_every_listed_day(self, files_by_product, reader_key, names):
+        """``ancillary_inputs_by_reader`` gives a reader every granule the manifest lists for its product, on every day.
+
+        An ancillary product is data from another provider that is matched to the Libera footprints, and a granule is
+        one file of it. A run's manifest lists three days of each daily and hourly product, so that a footprint near
+        midnight can take the neighbouring day's observation. If only one of those files reached the reader, such a
+        footprint would be matched to an observation up to a day farther from it, with no error.
+
+        Each case replaces one product's manifest entry with three S3 paths: NISE daily files and VIIRS AOD daily files
+        on three consecutive days, and CERES SSF hourly files (23:00 on one day and 00:00 on the next two). The reader
+        of that product must be given all three, as S3 paths, in the manifest's order.
+        """
+        files_by_product[ReaderRegistry.get(reader_key).PRODUCT_ID] = [f"s3://bucket/{name}" for name in names]
+
+        resolved = ancillary_inputs_by_reader(files_by_product, self.MODE)
+
+        assert resolved[reader_key] == [S3Path(f"s3://bucket/{name}") for name in names]
+
     def test_product_no_active_reader_reads_is_not_used(self, files_by_product):
         files_by_product[DataProductIdentifier.anc_era5_pressure_level] = ["s3://bucket/era5_pressure.nc"]
 
@@ -596,10 +636,13 @@ _WINDOWED_READERS = [
 
 
 class TestCheckAncillaryGranuleDates:
-    """A granule dated more than its reader's window from the input's footprint times is rejected before aggregation.
+    """A granule dated more than its reader's window from the footprints' UTC days is rejected before aggregation.
 
-    The real NISE granule covers 2026-06-11 (00:00 to 00:00 the next day), and the NISE reader, which reads one
-    granule per day, accepts only a granule overlapping the footprint times.
+    The real NISE granule covers 2026-06-11 (00:00 to 00:00 the next day). Every reader of a daily or hourly product
+    reads the day before and after the footprints' day too, so it accepts every granule of those days, whatever part
+    of its day the input covers, and rejects one farther away. The NISE reader's window is shifted a day later, since
+    a NISE file's newest data are a day before its date: it accepts the files dated from the footprints' day to two
+    days after it.
     """
 
     @pytest.fixture
@@ -618,62 +661,235 @@ class TestCheckAncillaryGranuleDates:
         check_ancillary_granule_dates({reader_key: [path]}, np.array([start + (end - start) // 2]))
 
     @pytest.mark.parametrize("reader_key", ["NISE", "VIIRS_AOD"])
-    def test_single_daily_granule_readers_accept_only_their_own_day(self, reader_key):
-        """The readers that read one daily granule have a zero window."""
-        assert ReaderRegistry.get(reader_key).GRANULE_DATE_WINDOW == np.timedelta64(0, "D")
+    def test_daily_grid_readers_accept_the_neighbouring_days(self, reader_key):
+        """The NISE and VIIRS AOD readers declare a granule date window of one day.
+
+        Both products are daily global grids, and a run stages three days of each so that a footprint near midnight can
+        be matched to the neighbouring day's observation. The window is how far from the footprint times a granule's
+        date may lie before the run is stopped with an input error. With a window of zero the date check would refuse
+        the neighbouring days' files, and every run that staged them would fail.
+
+        Reads ``GRANULE_DATE_WINDOW`` from each of the two reader classes in the registry and asserts it is one day.
+        """
+        assert ReaderRegistry.get(reader_key).GRANULE_DATE_WINDOW == np.timedelta64(1, "D")
+
+    @pytest.mark.parametrize("reader_key", _WINDOWED_READERS)
+    def test_only_nise_shifts_its_window(self, reader_key):
+        """Only the NISE reader moves its granule date window later, by one day; every other reader's shift is zero.
+
+        A NISE file holds observations from before the date in its name, the newest a day before, so the files useful
+        for footprints on day D are those dated D, D+1 and D+2. ``GRANULE_DATE_SHIFT`` moves the accepted dates later
+        to match. Without it on NISE the D+2 file would be refused; with it on any other reader, that reader would
+        accept a file from two days after the footprints and refuse the one from the day before.
+
+        Reads ``GRANULE_DATE_SHIFT`` from every reader that checks its granules' dates and asserts one day for NISE
+        and zero days for each of the others.
+        """
+        expected = np.timedelta64(1, "D") if reader_key == "NISE" else np.timedelta64(0, "D")
+        assert ReaderRegistry.get(reader_key).GRANULE_DATE_SHIFT == expected
 
     def test_same_day_granule_passes(self, nise):
         """The NISE granule of 2026-06-11 is accepted for footprints on 2026-06-11."""
         check_ancillary_granule_dates(nise, self._day("2026-06-11"))
 
-    @pytest.mark.parametrize("date", ["2026-06-09", "2026-06-10", "2026-06-12", "2026-06-13"])
+    @pytest.mark.parametrize("date", ["2026-06-09", "2026-06-10"])
+    def test_granule_dated_one_or_two_days_after_the_footprints_passes(self, nise, date):
+        """``check_ancillary_granule_dates`` accepts a NISE file dated one or two days after the footprints' UTC day.
+
+        A NISE file holds data from before its own date, so the file dated a day after the footprints holds the
+        footprints' own day, and the observation made the day after them reaches a run only through the file dated two
+        days after. If the check refused these files, a run that listed them would fail, and a run that left them out
+        would match footprints to snow and ice observed on an earlier day than the nearest one available.
+
+        Checks the real NISE granule of 2026-06-11 against footprints at 03:00, 12:00 and 21:00 UTC on 2026-06-10 and
+        on 2026-06-09, which make it the D+1 and the D+2 file; neither call may raise.
+        """
+        check_ancillary_granule_dates(nise, self._day(date))
+
+    @pytest.mark.parametrize("date", ["2026-06-08", "2026-06-12"])
     def test_granule_of_another_day_raises(self, nise, fmatch_real_ancillary_granules, date):
-        """The NISE granule of 2026-06-11 is rejected for footprints on an adjacent day or farther away."""
+        """``check_ancillary_granule_dates`` rejects a NISE file dated a day before the footprints' day or three after.
+
+        A file from the wrong day would otherwise be used without complaint, and the product would report snow and ice
+        observed at some other time. The person who staged the file needs the error to say which file is wrong, when
+        the footprints were, and why the dates NISE accepts run later than other products'.
+
+        Checks the real NISE granule of 2026-06-11 against footprints at 03:00, 12:00 and 21:00 UTC on 2026-06-12 (the
+        file is D-1) and on 2026-06-08 (the file is D+3). Each must raise ``FmatchInputError`` whose message names the
+        file and the start of the span it covers, gives the footprint time range, and says the window is shifted 24
+        hours later because NISE granules hold data from before their own dates.
+        """
         with pytest.raises(FmatchInputError, match="outside their reader's window") as excinfo:
             check_ancillary_granule_dates(nise, self._day(date))
         message = str(excinfo.value)
         assert f"NISE: {fmatch_real_ancillary_granules['NISE'].name} covers 2026-06-11T00:00:00Z" in message
         assert f"footprint times, {date}T03:00:00Z to {date}T21:00:00Z" in message
+        assert "shifted 24 hours later: NISE granules hold data from before their own dates" in message
 
-    @pytest.mark.parametrize("reader_key", _WINDOWED_READERS)
-    @pytest.mark.parametrize(("granule_is", "offset_hours"), [("older", 1), ("newer", -1)])
-    def test_every_reader_rejects_a_granule_beyond_its_window(
-        self, fmatch_real_ancillary_granules, reader_key, granule_is, offset_hours
-    ):
-        """A footprint an hour beyond the reader's window from its granule's span rejects the granule."""
-        path = fmatch_real_ancillary_granules[reader_key]
+    @staticmethod
+    def _first_rejecting_footprints(
+        reader_key: str, path: Path, granule_is: str
+    ) -> tuple[np.datetime64, np.datetime64]:
+        """The footprint day nearest the granule whose window excludes it, and the day just inside, each at 01:00.
+
+        A granule older than the footprints is rejected once the footprints' first day starts at or after its end
+        plus the window less the shift; a newer one once their last day ends at or before its start minus the window
+        and the shift.
+        """
         reader = ReaderRegistry.get(reader_key)
         start, end = reader.granule_span(path)
-        edge = end + reader.GRANULE_DATE_WINDOW if granule_is == "older" else start - reader.GRANULE_DATE_WINDOW
+        one_day = np.timedelta64(1, "D")
+        if granule_is == "older":
+            edge = end + reader.GRANULE_DATE_WINDOW - reader.GRANULE_DATE_SHIFT
+            rejecting_day = edge.astype("datetime64[D]").astype("datetime64[ns]")
+            if rejecting_day < edge:
+                rejecting_day += one_day
+            accepting_day = rejecting_day - one_day
+        else:
+            accepting_day = (
+                (start - reader.GRANULE_DATE_WINDOW - reader.GRANULE_DATE_SHIFT)
+                .astype("datetime64[D]")
+                .astype("datetime64[ns]")
+            )
+            rejecting_day = accepting_day - one_day
+        return rejecting_day + _hours(1), accepting_day + _hours(1)
+
+    @pytest.mark.parametrize("reader_key", _WINDOWED_READERS)
+    @pytest.mark.parametrize("granule_is", ["older", "newer"])
+    def test_every_reader_rejects_a_granule_beyond_its_window_of_the_footprint_days(
+        self, fmatch_real_ancillary_granules, reader_key, granule_is
+    ):
+        """Every reader's granule is rejected for a footprint on the nearest UTC day whose date window misses it.
+
+        The date window is what stops a run that was given a file from the wrong day. If an edge sat farther out than
+        the reader declares, such a file would be matched to the footprints and the product would hold values observed
+        at another time. Together with the acceptance test beside it, this pins the day on which each edge of each
+        reader's window lies, including both edges of NISE's window, which is moved a day later.
+
+        For each reader's real granule, on each side, ``_first_rejecting_footprints`` works out, from the granule's
+        span and the reader's ``GRANULE_DATE_WINDOW`` and ``GRANULE_DATE_SHIFT``, the UTC day nearest the granule
+        whose window does not reach it. Passes one footprint at 01:00 on that day and asserts ``FmatchInputError``
+        naming the reader and the file.
+        """
+        path = fmatch_real_ancillary_granules[reader_key]
+        rejecting, _ = self._first_rejecting_footprints(reader_key, path, granule_is)
 
         with pytest.raises(FmatchInputError, match=f"{reader_key}: {path.name} covers"):
-            check_ancillary_granule_dates({reader_key: [path]}, np.array([edge + _hours(offset_hours)]))
+            check_ancillary_granule_dates({reader_key: [path]}, np.array([rejecting]))
 
     @pytest.mark.parametrize("reader_key", _WINDOWED_READERS)
-    @pytest.mark.parametrize(("granule_is", "offset_hours"), [("older", -1), ("newer", 1)])
-    def test_every_reader_accepts_a_granule_just_inside_its_window(
-        self, fmatch_real_ancillary_granules, reader_key, granule_is, offset_hours
+    @pytest.mark.parametrize("granule_is", ["older", "newer"])
+    def test_every_reader_accepts_a_granule_on_the_last_day_its_window_reaches(
+        self, fmatch_real_ancillary_granules, reader_key, granule_is
     ):
-        """A footprint an hour inside the reader's window from its granule's span accepts the granule."""
+        """Every reader's granule is accepted for a footprint on the farthest UTC day whose date window reaches it.
+
+        A check that refused a granule within the declared window would stop runs whose inputs are right: the
+        neighbouring days' files are staged on purpose, so that a footprint near midnight can take the nearer
+        observation.
+
+        For each reader's real granule, on each side, takes from ``_first_rejecting_footprints`` the UTC day one
+        nearer the granule than the nearest day that rejects it, passes one footprint at 01:00 on that day, and
+        asserts the check does not raise.
+        """
         path = fmatch_real_ancillary_granules[reader_key]
-        reader = ReaderRegistry.get(reader_key)
-        start, end = reader.granule_span(path)
-        edge = end + reader.GRANULE_DATE_WINDOW if granule_is == "older" else start - reader.GRANULE_DATE_WINDOW
+        _, accepting = self._first_rejecting_footprints(reader_key, path, granule_is)
 
-        check_ancillary_granule_dates({reader_key: [path]}, np.array([edge + _hours(offset_hours)]))
+        check_ancillary_granule_dates({reader_key: [path]}, np.array([accepting]))
 
-    def test_message_names_every_granule_outside_its_window(self, fmatch_real_ancillary_granules):
-        granules = {key: [fmatch_real_ancillary_granules[key]] for key in ("NISE", "CERES_SSF", "VIIRS_AOD")}
+    @pytest.fixture
+    def cldpix_on(self, tmp_path, fmatch_real_ancillary_granules, cldpix_on_day_file_factory):
+        """Factory copying the real CLDPIX granule (its 15:00 UTC hour) onto a day, returning the reader's staging."""
 
-        # At 2026-06-12T00:30 the CERES_SSF granule (2026-06-11, 00 UTC hour) is within its one-day window; the NISE and
-        # VIIRS_AOD granules, each covering 2026-06-11, are not within their zero-day windows.
+        def _on(day: str) -> dict[str, list[Path]]:
+            destination = tmp_path / f"CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.{day.replace('-', '')}15.nc"
+            cldpix_on_day_file_factory(fmatch_real_ancillary_granules["CLDPIX"], destination, np.datetime64(day))
+            return {"CLDPIX": [destination]}
+
+        return _on
+
+    # Footprints in the first fifth of a second of 2026-06-11, as a partial-day L1B granule's.
+    _PARTIAL_DAY = np.array(["2026-06-11T00:00:00", "2026-06-11T00:00:00.2"], dtype="datetime64[ns]")
+
+    @pytest.mark.parametrize("day", ["2026-06-10", "2026-06-12"])
+    def test_partial_day_input_accepts_every_hour_of_the_neighbouring_days(self, cldpix_on, day):
+        """An input covering a fraction of a second of its day accepts an afternoon granule of either neighbouring day.
+
+        A manifest lists every granule of the day before and the day after the footprints' day, whatever part of that
+        day the Libera input covers. If the window were measured from the footprint times themselves, an input at the
+        start of its day would refuse the next day's granules that begin more than a day after its last footprint, and
+        the run would fail on inputs that are right.
+
+        Copies the real CLDPIX granule's 15:00 UTC hour onto 2026-06-10 and onto 2026-06-12 and checks each against
+        two footprints in the first fifth of a second of 2026-06-11; neither call may raise. The copy on 2026-06-12
+        begins 39 hours after the footprints, so it is the one that needs the window measured from the whole day.
+        """
+        check_ancillary_granule_dates(cldpix_on(day), self._PARTIAL_DAY)
+
+    @pytest.mark.parametrize("day", ["2026-06-09", "2026-06-13"])
+    def test_partial_day_input_rejects_the_days_beyond_the_neighbours(self, cldpix_on, day):
+        """An input covering a fraction of a second of its day rejects a granule two days before or after that day.
+
+        Measuring the window from whole days must not widen it past the neighbouring days. A granule two days from the
+        footprints' day is outside the one-day window of a reader with no shift, such as CLDPIX's, and if the check
+        accepted it, its values would be applied to footprints of the wrong day.
+
+        Copies the real CLDPIX granule's 15:00 UTC hour onto 2026-06-09 and onto 2026-06-13 and checks each against
+        two footprints in the first fifth of a second of 2026-06-11; each must raise ``FmatchInputError`` naming the
+        CLDPIX reader and its file.
+        """
+        with pytest.raises(FmatchInputError, match="CLDPIX: CER_CLDPIX"):
+            check_ancillary_granule_dates(cldpix_on(day), self._PARTIAL_DAY)
+
+    def test_input_crossing_midnight_widens_the_window_by_its_second_day(self, cldpix_on):
+        """An input whose footprints cross midnight is checked against both of its UTC days, with one day after them.
+
+        A footprint on the second day can take the nearest observation from the day after it, as a footprint of a
+        single-day input can, so that day's granules must be accepted, or the run would fail on a manifest that lists
+        them. The day after that is at least two days from every footprint's day and must be rejected, or its values
+        would be applied to the wrong day.
+
+        Checks copies of the real CLDPIX granule's 15:00 UTC hour against two footprints, one second before and one
+        second after the midnight between 2026-06-11 and 2026-06-12: the copy on 2026-06-13 must not raise, and the
+        copy on 2026-06-14 must raise ``FmatchInputError`` naming the CLDPIX reader and its file. Only the later edge
+        of the window is checked.
+        """
+        crossing = np.array(["2026-06-11T23:59:59", "2026-06-12T00:00:01"], dtype="datetime64[ns]")
+        check_ancillary_granule_dates(cldpix_on("2026-06-13"), crossing)
+        with pytest.raises(FmatchInputError, match="CLDPIX: CER_CLDPIX"):
+            check_ancillary_granule_dates(cldpix_on("2026-06-14"), crossing)
+
+    def test_message_names_every_granule_outside_its_window(self, fmatch_real_ancillary_granules, cldpix_on):
+        """The error from ``check_ancillary_granule_dates`` lists every granule outside its window, and only those.
+
+        A person fixing a manifest needs all the wrong files named at once, each with the range of days its reader
+        accepts, or they would fix one file, run again and meet the next. A file that is acceptable must not be listed,
+        or they would replace a good file.
+
+        Checks the real NISE and VIIRS AOD granules of 2026-06-11 and a copy of the real CLDPIX granule's 15:00 UTC
+        hour on 2026-06-14 against one footprint at 12:00 on 2026-06-12. The message must count two granules: the
+        CLDPIX file, with the start of its span, the range it had to overlap (2026-06-11 00:00 to 2026-06-14 00:00)
+        and its window of 24 hours either side; and the NISE file, with the note that its window is shifted 24 hours
+        later. It must give the footprint time, must not mention VIIRS AOD, whose granule is inside its window, and
+        must say what to list in the manifest instead.
+        """
+        granules = {key: [fmatch_real_ancillary_granules[key]] for key in ("NISE", "VIIRS_AOD")} | cldpix_on(
+            "2026-06-14"
+        )
+
+        # Footprints on 2026-06-12 accept CLDPIX and VIIRS_AOD granules overlapping 2026-06-11 to 2026-06-14, and NISE
+        # granules overlapping 2026-06-12 to 2026-06-15: the VIIRS_AOD granule of 2026-06-11 is inside, the CLDPIX
+        # granule of 2026-06-14 15:00 is beyond, and the NISE granule of 2026-06-11 is the file of the day before.
         with pytest.raises(FmatchInputError, match="^2 ancillary granule") as excinfo:
-            check_ancillary_granule_dates(granules, np.array(["2026-06-12T00:30:00"], dtype="datetime64[ns]"))
+            check_ancillary_granule_dates(granules, np.array(["2026-06-12T12:00:00"], dtype="datetime64[ns]"))
         message = str(excinfo.value)
+        assert "CLDPIX: CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.2026061415.nc covers 2026-06-14T15" in message
+        assert "must overlap 2026-06-11T00:00:00Z to 2026-06-14T00:00:00Z" in message
+        assert "(window 24 hours either side)" in message
+        assert "around the UTC days of the Libera input's footprint times, 2026-06-12T12:00:00Z" in message
         assert f"NISE: {fmatch_real_ancillary_granules['NISE'].name}" in message
-        assert f"VIIRS_AOD: {fmatch_real_ancillary_granules['VIIRS_AOD'].name}" in message
-        assert "(window 0 hours either side)" in message
-        assert "CERES_SSF:" not in message
+        assert "shifted 24 hours later: NISE granules hold data from before their own dates" in message
+        assert "VIIRS_AOD:" not in message
         assert "List in the input manifest's files, instead of these, granules that overlap" in message
 
     @pytest.mark.parametrize("date", ["2010-01-01", "2026-06-11", "2040-12-31"])

@@ -450,6 +450,23 @@ def modis_sinusoidal_file_factory(tmp_path: Path) -> Callable[..., Path]:
 NISE_HEMISPHERE_LABELS: tuple[str, str] = ("Northern Hemisphere", "Southern Hemisphere")
 
 
+NISE_FIXTURE_DAY = "2026-01-01"
+"""The UTC day the synthetic NISE granules cover by default."""
+
+
+def _nise_core_metadata(day: str) -> str:
+    """The ``RANGEDATETIME`` group of a NISE ``coremetadata.0`` for a granule covering UTC day ``day``."""
+    next_day = str(np.datetime64(day, "D") + np.timedelta64(1, "D"))
+    fields = {
+        "RANGEBEGINNINGDATE": day,
+        "RANGEBEGINNINGTIME": "00:00:00.000000",
+        "RANGEENDINGDATE": next_day,
+        "RANGEENDINGTIME": "00:00:00.000000",
+    }
+    objects = [f'OBJECT={name}\n  NUM_VAL=1\n  VALUE="{value}"\nEND_OBJECT={name}' for name, value in fields.items()]
+    return "GROUP=RANGEDATETIME\n" + "\n".join(objects) + "\nEND_GROUP=RANGEDATETIME\nEND\n"
+
+
 @pytest.fixture
 def nise_file_factory(tmp_path: Path) -> Callable[..., Path]:
     """Factory writing NISE HDF-EOS4 granules with pyhdf: an ``Extent`` and an ``Age`` SDS per hemisphere.
@@ -470,9 +487,16 @@ def nise_file_factory(tmp_path: Path) -> Callable[..., Path]:
         The ``Projection`` both grids name.
     struct_metadata : bool, optional
         Whether to write ``StructMetadata.0`` at all.
-
+    north_age, south_age : np.ndarray, optional
+        Keyword-only. uint8 Age days per hemisphere, the Extent arrays' shape; ``None`` writes ones, the smallest Age a
+        distributed granule gives any surface class.
+    day : str or None, optional
+        Keyword-only. The UTC day the granule covers, written as the ``RANGEDATETIME`` group of
+        ``coremetadata.0`` (00:00 to the next day's 00:00, as the real product writes it); ``None``
+        writes no ``coremetadata.0``. Defaults to ``NISE_FIXTURE_DAY``.
     filename : str, optional
         Keyword-only. Name of the file written under the test's ``tmp_path``. Defaults to ``"NISE.HDFEOS"``.
+
     and returns the path of the written file.
     """
 
@@ -485,6 +509,9 @@ def nise_file_factory(tmp_path: Path) -> Callable[..., Path]:
         lower_right_m: tuple[float, float] = (9_036_842.7625, -9_036_842.7625),
         projection: str = "GCTP_LAMAZ",
         struct_metadata: bool = True,
+        north_age: np.ndarray | None = None,
+        south_age: np.ndarray | None = None,
+        day: str | None = NISE_FIXTURE_DAY,
     ) -> Path:
         path = tmp_path / filename
         lines = ["GROUP=SwathStructure", "END_GROUP=SwathStructure", "GROUP=GridStructure"]
@@ -508,20 +535,31 @@ def nise_file_factory(tmp_path: Path) -> Callable[..., Path]:
 
         hdf = sd.SD(str(path), sd.SDC.WRITE | sd.SDC.CREATE)
         try:
-            for label, extent in zip(NISE_HEMISPHERE_LABELS, (north, south), strict=True):
-                for name, values in (("Extent", extent), ("Age", np.zeros_like(extent))):
-                    sds = hdf.create(name, sd.SDC.UINT8, extent.shape)
-                    sds.dim(0).setname(f"YDim:{label}")
-                    sds.dim(1).setname(f"XDim:{label}")
+            ages = (north_age, south_age)
+            for label, extent, age in zip(NISE_HEMISPHERE_LABELS, (north, south), ages, strict=True):
+                for name, values in (("Extent", extent), ("Age", np.ones_like(extent) if age is None else age)):
+                    values = np.asarray(values, dtype=np.uint8)
+                    sds = hdf.create(name, sd.SDC.UINT8, values.shape)
+                    # HDF4 shares a dimension name across SDS, so a field of another shape gets its own names; they
+                    # still carry the hemisphere label the reader selects by.
+                    prefix = "" if values.shape == extent.shape else name
+                    sds.dim(0).setname(f"YDim{prefix}:{label}")
+                    sds.dim(1).setname(f"XDim{prefix}:{label}")
                     sds[:] = np.asarray(values, dtype=np.uint8)
                     sds.endaccess()
             if struct_metadata:
                 hdf.attr("StructMetadata.0").set(sd.SDC.CHAR8, "\n".join(lines) + "\n")
+            if day is not None:
+                hdf.attr("coremetadata.0").set(sd.SDC.CHAR8, _nise_core_metadata(day))
         finally:
             hdf.end()
         return path
 
     return _write
+
+
+AOD_FIXTURE_DAY = "2026-01-01"
+"""The UTC day the synthetic AERDB_D3 granules cover by default."""
 
 
 @pytest.fixture
@@ -566,6 +604,13 @@ def aod_noaa20_file_factory(tmp_path: Path) -> Callable[..., Path]:
     aod_fill_value, aerosol_type_fill_value : float, int or None
         The ``_FillValue`` attribute written on each field; ``None`` writes none.
         Default −999, as in the real product.
+    day : str or None
+        The UTC day the granule covers, written as ``time_coverage_start`` (00:00:00) and
+        ``time_coverage_end`` (23:59:59) as the real product writes them; ``None`` writes
+        neither. Default ``AOD_FIXTURE_DAY``.
+    filename : str
+        The written file's name, so several days can be written side by side. Default
+        ``"aerdb_d3_viirs_noaa20_fixture.nc"``.
 
     and returns the path of the written file.
     """
@@ -585,13 +630,18 @@ def aod_noaa20_file_factory(tmp_path: Path) -> Callable[..., Path]:
         aerosol_type_valid_range: tuple[int, int] | None = (0, 7),
         aod_fill_value: float | None = -999.0,
         aerosol_type_fill_value: int | None = -999,
+        day: str | None = AOD_FIXTURE_DAY,
+        filename: str = "aerdb_d3_viirs_noaa20_fixture.nc",
     ) -> Path:
         n_types = 8
-        out_path = tmp_path / "aerdb_d3_viirs_noaa20_fixture.nc"
+        out_path = tmp_path / filename
         lats = np.linspace(lat_min, lat_max, n_lat)  # ascending
         lons = np.linspace(lon_min, lon_max, n_lon)
 
         with netCDF4.Dataset(str(out_path), "w") as ds:
+            if day is not None:
+                ds.time_coverage_start = f"{day}T00:00:00.000000"
+                ds.time_coverage_end = f"{day}T23:59:59.000000"
             # Note the ``_1D`` coordinate names — they differ from the merged product.
             ds.createDimension("Latitude_1D", n_lat)
             ds.createDimension("Longitude_1D", n_lon)
