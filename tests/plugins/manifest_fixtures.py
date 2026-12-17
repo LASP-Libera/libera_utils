@@ -1,10 +1,13 @@
 """Plugin module for mocking S3 buckets"""
 
 import os
+import shutil
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
+import netCDF4
+import numpy as np
 import pytest
 from cloudpathlib import S3Path
 
@@ -14,7 +17,7 @@ from libera_utils.footprint_matching.footprint_match_algorithm import (
 )
 from libera_utils.footprint_matching.readers.registry import ReaderRegistry
 from libera_utils.footprint_matching.types import OperationalMode
-from libera_utils.io.filenaming import LiberaDataProductFilename
+from libera_utils.io.filenaming import AbstractValidFilename, LiberaDataProductFilename
 from libera_utils.io.manifest import PROCESSING_STEP_ID_CONFIGURATION_KEY, Manifest
 from libera_utils.io.smart_open import smart_copy_file
 from tests.plugins.data_path_fixtures import FMATCH_REAL_ZIP_NAMES
@@ -172,5 +175,148 @@ def fmatch_input_manifest(stage_fmatch_ancillary_granules):
         manifest.add_files(*(smart_copy_file(path, input_dir / path.name) for path in input_products))
         manifest.add_files(*granules.values())
         return manifest.write(input_dir)
+
+    return _write
+
+
+# The external (non-Libera) input products each FMATCH processing step declares in libera_cdk's
+# processing_system_dag.json, the graph of processing steps and their input products that the SDC's Manifest Creator
+# selects a step's inputs from. A copy for the tests: libera_utils cannot read the original.
+FMATCH_DAG_EXTERNAL_INPUTS: dict[ProcessingStepIdentifier, tuple[DataProductIdentifier, ...]] = {
+    ProcessingStepIdentifier.aux_fmatch_cam: (DataProductIdentifier.anc_modis_igbp,),
+    ProcessingStepIdentifier.aux_fmatch_cam_camtime: (DataProductIdentifier.anc_modis_igbp,),
+    ProcessingStepIdentifier.aux_fmatch_imager: (
+        DataProductIdentifier.anc_nsidc_ice_snow,
+        DataProductIdentifier.anc_modis_igbp,
+        DataProductIdentifier.anc_era5_single_level,
+        DataProductIdentifier.anc_era5_pressure_level,
+        DataProductIdentifier.anc_viirs_noaa20_aod,
+        DataProductIdentifier.anc_ceres_noaa20_ssf,
+        DataProductIdentifier.anc_ceres_noaa20_cldpix,
+    ),
+}
+
+# The UTC hour of day the real CERES SSF and CLDPIX sample granules cover.
+_CERES_SSF_SAMPLE_HOUR = 0
+_CLDPIX_SAMPLE_HOUR = 15
+
+
+def _set_coverage_hour(dataset: netCDF4.Dataset, day: np.datetime64, hour: int) -> None:
+    """Move a granule's ``time_coverage_start`` and ``time_coverage_end`` onto ``hour`` of ``day``, keeping the minutes
+    and seconds each has."""
+    for name in ("time_coverage_start", "time_coverage_end"):
+        _, minutes_on = dataset.getncattr(name).split("T", 1)[1].split(":", 1)
+        dataset.setncattr(name, f"{day}T{hour:02d}:{minutes_on}")
+
+
+def _ceres_ssf_on_hour(source: Path, directory: Path, hour: int) -> Path:
+    """Copy the real CERES SSF granule (``L1B_DAY``, 00 h) as the granule of another hour of ``L1B_DAY``.
+
+    The ``time_coverage_*`` attributes, which date the granule, and every footprint's ``Time_and_Position/time``, in
+    days since 1970-01-01, move by the same whole hours. The copy is named for the hour.
+    """
+    compact = str(L1B_DAY).replace("-", "")
+    copy = directory / f"CER_SSF_NOAA20-FM6-VIIRS_Edition1C_103103.{compact}{hour:02d}.nc"
+    shutil.copyfile(source, copy)
+    with netCDF4.Dataset(copy, "r+") as dataset:
+        _set_coverage_hour(dataset, L1B_DAY, hour)
+        time = dataset["Time_and_Position/time"]
+        time[:] = time[:] + (hour - _CERES_SSF_SAMPLE_HOUR) / 24
+    return copy
+
+
+def _cldpix_on_hour(source: Path, directory: Path, hour: int, cldpix_on_day_file_factory) -> Path:
+    """Copy the real CLDPIX granule (15 h of another day) as the granule of an hour of ``L1B_DAY``.
+
+    ``cldpix_on_day_file_factory`` dates the copy onto ``L1B_DAY``. The ``time_coverage_*`` attributes and every
+    ``Observation_Time``, a fractional hour of the day, then move by the same whole hours. A time that leaves the day
+    wraps round to stay in the variable's valid range, and the reader dates it to the day nearest the granule's start.
+    The copy is named for the hour.
+    """
+    compact = str(L1B_DAY).replace("-", "")
+    copy = cldpix_on_day_file_factory(
+        source, directory / f"CER_CLDPIX_NOAA20-VIIRS_1P9test_000000.{compact}{hour:02d}.nc", L1B_DAY
+    )
+    with netCDF4.Dataset(copy, "r+") as dataset:
+        _set_coverage_hour(dataset, L1B_DAY, hour)
+        observation_time = dataset["Observation_Time"]
+        observation_time.set_auto_mask(False)
+        hours = observation_time[:]
+        is_time = hours != observation_time.getncattr("_FillValue")
+        shifted = np.mod(hours[is_time] + (hour - _CLDPIX_SAMPLE_HOUR), 24)
+        hours[is_time] = np.minimum(shifted, observation_time.getncattr("valid_range")[1])
+        observation_time[:] = hours
+    return copy
+
+
+@pytest.fixture
+def fmatch_archived_day_manifest(
+    tmp_path_factory, fmatch_real_ancillary_granules, fmatch_real_ancillary_zips, cldpix_on_day_file_factory
+):
+    """Factory writing an FMATCH input manifest as the SDC's Manifest Creator writes it for ``L1B_DAY``.
+
+    The returned function takes the processing step, the step's Libera input files and, keyword-only, the archive root
+    (local or S3). It archives each file at its ``generate_prefixed_path`` under the root, as the SDC archives it, and
+    lists them all:
+
+    - the Libera inputs;
+    - each external product the step declares in ``FMATCH_DAG_EXTERNAL_INPUTS``: the one file of ``L1B_DAY`` for a
+      daily product (VIIRS AOD, NISE, ERA5), the test data's zip for MODIS-IGBP, and one file for each of the day's 24
+      hours for an hourly product (CERES SSF, CLDPIX), each a copy of the real granule moved onto its hour.
+
+    A product in the keyword-only ``omit`` is left out, as for a manifest missing it. The manifest names the step in
+    its configuration and has the desired time range of ``L1B_DAY``, and is written under the root. The function
+    returns the manifest's path and the archived names listed for each external product.
+    """
+
+    def _write(
+        processing_step_id: ProcessingStepIdentifier,
+        *libera_inputs: Path,
+        archive_root: Path | S3Path,
+        omit: tuple[DataProductIdentifier, ...] = (),
+    ) -> tuple[Path | S3Path, dict[DataProductIdentifier, list[str]]]:
+        build_dir = tmp_path_factory.mktemp("archived_day_granules")
+        real = {
+            ReaderRegistry.get(reader_key).PRODUCT_ID: path
+            for reader_key, path in fmatch_real_ancillary_granules.items()
+        }
+        built: dict[DataProductIdentifier, list[Path]] = {}
+        for product_id in FMATCH_DAG_EXTERNAL_INPUTS[processing_step_id]:
+            if product_id in omit:
+                continue
+            if product_id is DataProductIdentifier.anc_ceres_noaa20_ssf:
+                built[product_id] = [_ceres_ssf_on_hour(real[product_id], build_dir, hour) for hour in range(24)]
+            elif product_id is DataProductIdentifier.anc_ceres_noaa20_cldpix:
+                built[product_id] = [
+                    _cldpix_on_hour(real[product_id], build_dir, hour, cldpix_on_day_file_factory) for hour in range(24)
+                ]
+            else:
+                source = (
+                    fmatch_real_ancillary_zips[product_id]
+                    if product_id is DataProductIdentifier.anc_modis_igbp
+                    else real[product_id]
+                )
+                built[product_id] = [shutil.copyfile(source, build_dir / FMATCH_STAGED_GRANULE_NAMES[product_id])]
+
+        def _archive(path: Path) -> Path | S3Path:
+            destination = AbstractValidFilename.from_file_path(path).generate_prefixed_path(archive_root)
+            if isinstance(destination, Path):
+                destination.parent.mkdir(parents=True, exist_ok=True)
+            return smart_copy_file(path, destination)
+
+        manifest = Manifest(
+            manifest_type=ManifestType.INPUT,
+            configuration={PROCESSING_STEP_ID_CONFIGURATION_KEY: str(processing_step_id)},
+        )
+        day = L1B_DAY.astype(datetime)
+        manifest.add_desired_time_range(
+            datetime(day.year, day.month, day.day, tzinfo=UTC),
+            datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=UTC),
+        )
+        manifest.add_files(*(_archive(path) for path in libera_inputs))
+        for files in built.values():
+            manifest.add_files(*(_archive(path) for path in files))
+        listed = {product_id: [path.name for path in files] for product_id, files in built.items()}
+        return manifest.write(archive_root), listed
 
     return _write
