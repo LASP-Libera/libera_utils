@@ -64,9 +64,12 @@ product Dataset is considered valid but the value is expected to be dynamic. To 
 writing a data product, pass the `dynamic_product_attributes` kwarg to `write_libera_data_product`.
 
 The precedence for attribute assignment is: `required_product_attributes.yml` (globally required) <
-`product_definition_file.yml` (defined in product definition) < `dynamic_product_attributes` kwarg. `ProductID` is
-required by the standard metadata file with a `null` value, but it is not dynamic: every product definition must set it
-to a `DataProductIdentifier` value, and a definition that does not fails to load with an error listing the valid values.
+`product_definition_file.yml` (defined in product definition) < `dynamic_product_attributes` kwarg.
+
+Every product definition file must set `ProductID` by hand, under `attributes`, to the `DataProductIdentifier` value of
+the product it defines, such as `ProductID: RAD-4CH`. It cannot be left `null` and supplied later through
+`dynamic_product_attributes`. If it is missing or is not a valid value, loading the file raises an error that lists the
+valid values.
 
 ### Chunking
 
