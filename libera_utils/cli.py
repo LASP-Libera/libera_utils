@@ -1,10 +1,12 @@
 """Module for the Libera SDC utilities CLI"""
 
 import argparse
+import sys
 
 from libera_utils import kernel_maker
 from libera_utils.aws import algorithm_registration, ecr_upload, l1a_join, s3_utilities
 from libera_utils.aws import manual_processing as mp
+from libera_utils.aws.utils import _access_denied_error, _refusal_message
 from libera_utils.constants import DataProductIdentifier, ProcessingStepIdentifier
 from libera_utils.footprint_matching import footprint_match_algorithm
 from libera_utils.l1a import l1a_algorithm
@@ -14,9 +16,31 @@ from libera_utils.version import version as libera_utils_version
 
 
 def main(cli_args: list = None):
-    """Main CLI entrypoint that runs the function inferred from the specified subcommand"""
+    """Main CLI entrypoint that runs the function inferred from the specified subcommand.
+
+    A call AWS refuses, from any command, ends the CLI with one message naming the role the user is signed in as and
+    the next step, and a non-zero exit status, rather than a traceback. Any other error is raised unchanged.
+
+    Parameters
+    ----------
+    cli_args : list, optional
+        The CLI arguments, without the program name. None reads them from ``sys.argv``.
+
+    Raises
+    ------
+    SystemExit
+        With the refusal message, when AWS refuses a call the command makes; and as ``argparse`` raises it for
+        ``--help`` or an invalid argument.
+    """
     args = parse_cli_args(cli_args)
-    args.func(args)
+    try:
+        args.func(args)
+    except Exception as err:
+        refusal = _access_denied_error(err)
+        if refusal is None:
+            raise
+        # Not every command takes --profile.
+        sys.exit(_refusal_message(refusal, getattr(args, "profile", None)))
 
 
 def print_version_info(*args):
@@ -197,8 +221,9 @@ def parse_cli_args(cli_args: list):
     ecr_upload_parser.add_argument(
         "--profile",
         type=str,
-        help="AWS profile name to use for the AWS session (ECR, EventBridge, Batch). If not set, the default "
-        "profile is used. The AWS region is taken from this profile's configuration.",
+        help="AWS profile to sign in with (ECR, EventBridge, Batch): an L2 developer's team-role profile, or an SDC "
+        "developer's own profile. No role is assumed. If not set, the default profile is used. The AWS region is "
+        "taken from this profile's configuration.",
     )
 
     # ============================
@@ -209,9 +234,9 @@ def parse_cli_args(cli_args: list):
         help="Request one processing step for one applicable date",
         description="manual-processing restricted to one processing step for one applicable date, without its "
         "downstream steps and with no --run-config or --campaign. It runs the same code and sends the same manual "
-        "processing request: as your team, for a step your team owns, from an L2 developer login; as admin, for any "
-        "step, from any other role login, such as an SDC developer's or CI's. Input products must already be ingested "
-        "into the SDC. With --status, looks up a request sent earlier instead.",
+        "processing request as the role you sign in with. A request from an L2 team role may run only that team's "
+        "steps; a request from any other sign-in may run any step. Input products must already be ingested into the "
+        "SDC. With --status, looks up a request sent earlier instead.",
     )
     sfn_trigger_parser.set_defaults(func=mp.step_function_trigger_cli_handler)
     # Optional for argparse so that --status can stand alone; the handler requires both to send a request.
@@ -221,8 +246,8 @@ def parse_cli_args(cli_args: list):
         nargs="?",
         choices=processing_steps,
         metavar="algorithm_name",
-        help="Processing step ID (a ProcessingStepIdentifier value); from an L2 developer login, a step your team "
-        "owns. Required to send a request.",
+        help="Processing step ID (a ProcessingStepIdentifier value); from an L2 team role, a step your team owns. "
+        "Required to send a request.",
     )
     sfn_trigger_parser.add_argument(
         "applicable_day",
@@ -261,7 +286,8 @@ def parse_cli_args(cli_args: list):
     sfn_trigger_parser.add_argument(
         "--profile",
         type=str,
-        help="AWS profile name of your own (SSO) login. If not set, the default profile is used.",
+        help="AWS profile to sign in with: an L2 developer's team-role profile, or an SDC developer's own profile. "
+        "No role is assumed. If not set, the default profile is used.",
     )
 
     # ===========================
@@ -271,11 +297,10 @@ def parse_cli_args(cli_args: list):
         "manual-processing",
         help="Request processing of one or more steps (and optionally their downstream steps) for one or more "
         "applicable dates",
-        description="Request processing by sending a manual processing request to the SDC event bus. An L2 "
-        "developer login sends it as the L2 team that owns every start step; any other role login, such as an SDC "
-        "developer's or CI's, sends it as admin, for any steps. The SDC runs the steps from its processing DAG, one "
-        "run per date. Input products must already be ingested into the SDC. With --status, looks up a request sent "
-        "earlier instead.",
+        description="Sends a manual processing request to the SDC event bus as the role you sign in with. The SDC "
+        "starts one run per date from its processing DAG. A request from an L2 team role may run only that team's "
+        "steps; a request from any other sign-in may run any step. Input products must already be ingested into the "
+        "SDC. With --status, looks up a request sent earlier instead.",
     )
     manual_processing_parser.set_defaults(func=mp.manual_processing_cli_handler)
     # One of these is required: the dates of a new request, or --status to look up an earlier one.
@@ -312,7 +337,7 @@ def parse_cli_args(cli_args: list):
         choices=processing_steps,
         metavar="STEP",
         help="Processing step IDs (ProcessingStepIdentifier values) to run; required to send a request. From an L2 "
-        "developer login, all owned by your team.",
+        "team role, all owned by your team.",
     )
     manual_processing_parser.add_argument(
         "--process-downstream",
@@ -356,7 +381,8 @@ def parse_cli_args(cli_args: list):
     manual_processing_parser.add_argument(
         "--profile",
         type=str,
-        help="AWS profile name of your own (SSO) login. If not set, the default profile is used.",
+        help="AWS profile to sign in with: an L2 developer's team-role profile, or an SDC developer's own profile. "
+        "No role is assumed. If not set, the default profile is used.",
     )
 
     # ===========================
@@ -448,8 +474,9 @@ def parse_cli_args(cli_args: list):
     register_algorithm_parser.add_argument(
         "--profile",
         type=str,
-        help="AWS profile name to use for the AWS session (EventBridge, ECR, Batch). If not set, the default "
-        "profile is used. The AWS region is taken from this profile's configuration.",
+        help="AWS profile to sign in with (EventBridge, ECR, Batch): an L2 developer's team-role profile, or an SDC "
+        "developer's own profile. No role is assumed. If not set, the default profile is used. The AWS region is "
+        "taken from this profile's configuration.",
     )
 
     # ============================
@@ -461,7 +488,8 @@ def parse_cli_args(cli_args: list):
     s3_utilities_parser.add_argument(
         "--profile",
         type=str,
-        help="AWS profile name to use when accessing S3. If not set, the default profile is used.",
+        help="AWS profile to sign in with: an L2 developer's team-role profile, or an SDC developer's own profile. "
+        "No role is assumed. If not set, the default profile is used.",
     )
     s3_utilities_subparser = s3_utilities_parser.add_subparsers(description="sub-commands for s3-utils sub-command")
 

@@ -22,7 +22,6 @@ from botocore.exceptions import ClientError
 
 from libera_utils.aws.utils import (
     SDC_EVENT_BUS_PARTIAL_NAME,
-    _resolve_algorithm_specific_session,
     _session_region,
     find_event_bus_in_account_by_partial_name,
 )
@@ -313,11 +312,10 @@ def register_algorithm_image_cli_handler(parsed_args: argparse.Namespace) -> Non
     processing_step_id = ProcessingStepIdentifier(parsed_args.algorithm_name)
     profile_name = parsed_args.profile
 
-    # The boto session originates here and is passed to the workflow function. It assumes the algorithm's per-team
-    # L2 Team Role for L2 algorithms, or uses the ambient/--profile session for non-L2 (SDC-owned) algorithms so
-    # SDC developers can register with their own credentials. Keeping session creation in a single place lets tests
-    # inject a custom session and call the workflow function directly.
-    boto_session = _resolve_algorithm_specific_session(processing_step_id, profile_name)
+    # The boto session originates here, the sign-in the CLI is given, and is passed to the workflow function; no role
+    # is assumed, so IAM decides whether the sign-in may register this step's image. Keeping session creation in a
+    # single place lets tests inject a custom session and call the workflow function directly.
+    boto_session = boto3.Session(profile_name=profile_name)
 
     put_new_algorithm_image_event(
         processing_step_id,

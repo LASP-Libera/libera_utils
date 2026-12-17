@@ -2,145 +2,19 @@
 
 import logging
 import re
-from typing import TYPE_CHECKING
 
 import boto3
-import botocore.session
-from botocore.credentials import RefreshableCredentials
-from botocore.exceptions import ClientError
-
-if TYPE_CHECKING:
-    from libera_utils.constants import ProcessingStepIdentifier
+from botocore.exceptions import BotoCoreError, ClientError
 
 logger = logging.getLogger(__name__)
-
-# IAM path prefix shared by every role the L2 developers assume (the generic LiberaUtils role and the per-team L2
-# roles). Roles are referenced as "<L2_DEVELOPER_ROLE_PATH>/<role>".
-L2_DEVELOPER_ROLE_PATH = "L2Developer"
-
-# Canonical generic IAM role that Libera Utils CLI handlers assume to obtain the permissions they need. Users
-# authenticate to a "base" role (e.g. via AWS SSO) that grants no permissions directly but is allowed to assume it.
-LIBERA_UTILS_ROLE_NAME = f"{L2_DEVELOPER_ROLE_PATH}/LiberaUtils"
 
 # Partial name used to uniquely identify the SDC central EventBridge bus by regex search (see find_*_by_partial_name).
 # Both the manual ingest (s3-utils put) and manual processing flows emit events to this single bus.
 SDC_EVENT_BUS_PARTIAL_NAME = "LiberaSDCEventBus"
 
-
-def get_l2_team_role_session(
-    profile_name: str | None = None, *, role_name: str = LIBERA_UTILS_ROLE_NAME
-) -> boto3.Session:
-    """Create a boto3 session that has assumed an L2 team IAM role.
-
-    Libera SDC users authenticate (via their AWS config/SSO or an explicit profile) to a "base" role that grants no
-    permissions directly but is permitted to assume one or more L2 team roles. This includes the generic
-    ``LiberaUtils`` role (used by ``s3-utils put``) as well as per-team L2 roles (used by ``ecr-upload`` to push to a
-    specific algorithm's ECR repo, and by ``manual-processing`` and ``step-function-trigger`` to send a team's
-    processing request). This function resolves the base credentials, assumes
-    the requested role, and returns a new session backed by the assumed-role credentials. Those credentials last at
-    most an hour (AWS's limit for a role assumed from another role), so the session assumes the role again shortly
-    before they expire, and a long wait, such as ``--verify`` with a long ``--wait-time``, keeps working.
-
-    Parameters
-    ----------
-    profile_name : str, optional
-        AWS profile name used to create the base session. If None, standard boto resolution is used (e.g. the
-        ``AWS_PROFILE`` environment variable, the default profile, or an instance role).
-    role_name : str, optional
-        Name (or path-qualified name) of the IAM role to assume. Defaults to ``"L2Developer/LiberaUtils"``.
-
-    Returns
-    -------
-    boto3.Session
-        A session whose credentials are those of the assumed role. The region is inherited from the base session.
-
-    Raises
-    ------
-    ValueError
-        If the base profile is not permitted to assume the role. The message names both the base role and the
-        target role.
-    """
-    # If profile_name is None, this uses standard resolution (env vars, AWS_PROFILE, default profile, instance role).
-    base_session = boto3.Session(profile_name=profile_name)
-    sts_client = base_session.client("sts")
-
-    # get_caller_identity requires no permissions, so it works even from a base role with no direct permissions.
-    # Its Arn identifies the base role the user is currently authenticated as.
-    base_identity = sts_client.get_caller_identity()
-    account_id = base_identity["Account"]
-    base_role_arn = base_identity["Arn"]
-    # The base role name is the resource-name segment of the ARN, e.g.
-    # arn:aws:sts::<acct>:assumed-role/<BaseRoleName>/<session> -> <BaseRoleName>.
-    base_role_name = base_role_arn.split("/")[1] if "/" in base_role_arn else base_role_arn
-    role_arn = f"arn:aws:iam::{account_id}:role/{role_name}"
-
-    def assume_role() -> dict:
-        # The base session's own credentials (e.g. SSO) refresh themselves, so this works again after an hour.
-        credentials = sts_client.assume_role(RoleArn=role_arn, RoleSessionName="libera-utils-cli")["Credentials"]
-        return {
-            "access_key": credentials["AccessKeyId"],
-            "secret_key": credentials["SecretAccessKey"],
-            "token": credentials["SessionToken"],
-            "expiry_time": credentials["Expiration"].isoformat(),
-        }
-
-    try:
-        metadata = assume_role()
-    except ClientError as err:
-        raise ValueError(
-            f"Could not assume role {role_name} ({role_arn}) from base role {base_role_name} ({base_role_arn}). "
-            f"Check that you are using the profile that logs in as the L2 Developer base role. If this error "
-            f"persists, contact the SDC team."
-        ) from err
-
-    logger.info(f"Assumed role {role_arn} for Libera Utils CLI session.")
-    session = botocore.session.get_session()
-    # botocore offers no public setter for a session's credentials; this is how a refreshing provider is attached.
-    session._credentials = RefreshableCredentials.create_from_metadata(
-        metadata=metadata, refresh_using=assume_role, method="sts-assume-role"
-    )
-    if base_session.region_name:
-        session.set_config_variable("region", base_session.region_name)
-    return boto3.Session(botocore_session=session)
-
-
-def _resolve_algorithm_specific_session(
-    algorithm: "ProcessingStepIdentifier", profile_name: str | None = None
-) -> boto3.Session:
-    """Resolve the boto3 session to use for operations scoped to a specific algorithm.
-
-    L2 algorithms (those with a ``ProcessingStepIdentifier.l2_team_iam_role``) are owned by an L2 team whose
-    per-team L2 Team Role holds the permissions for that algorithm's resources, so this assumes that role. All
-    other algorithms (SPICE, L1B, scene-id, and other SDC-owned steps) use the ambient/``--profile`` session
-    directly. This lets SDC developers, whose admin credentials cannot assume the LiberaUtils/L2 roles, operate
-    on SDC-owned algorithms with their own ambient credentials instead of failing on a role-assumption chain
-    they are not part of.
-
-    Parameters
-    ----------
-    algorithm : ProcessingStepIdentifier
-        The processing step whose algorithm is being operated on.
-    profile_name : str, optional
-        AWS profile name from the CLI (``--profile``), or None for default resolution.
-
-    Returns
-    -------
-    boto3.Session
-        The session to use: the per-team L2 Team Role for L2 algorithms, or the ambient session otherwise.
-
-    Raises
-    ------
-    ValueError
-        If the algorithm requires an L2 Team Role that the base profile cannot assume.
-    """
-    team_role = algorithm.l2_team_iam_role
-    if team_role is None:
-        logger.info(f"{algorithm} is not an L2 algorithm; using the ambient/--profile session.")
-        return boto3.Session(profile_name=profile_name)
-
-    role_name = f"{L2_DEVELOPER_ROLE_PATH}/{team_role}"
-    logger.info(f"{algorithm} is an L2 algorithm; assuming the {role_name} role.")
-    return get_l2_team_role_session(profile_name=profile_name, role_name=role_name)
+# The error codes AWS gives a call it refuses: AccessDenied from S3 and STS, AccessDeniedException from the JSON APIs
+# (EventBridge, CloudWatch Logs, ECR, DynamoDB).
+_ACCESS_DENIED_ERROR_CODES = ("AccessDenied", "AccessDeniedException")
 
 
 def _session_region(boto_session: boto3.Session) -> str:
@@ -229,3 +103,108 @@ def find_dynamodb_table_in_account_by_partial_name(boto_session: boto3.Session, 
     for page in paginator.paginate():
         table_names.extend(page["TableNames"])
     return _single_match_by_partial_name(partial_name, table_names, resource_description="DynamoDB table")
+
+
+def get_login_role(identity_arn: str) -> str:
+    """Return the role a user signed in with, from their caller identity ARN: the name a request is sent as.
+
+    Parameters
+    ----------
+    identity_arn : str
+        The caller identity ARN of the sign-in, e.g.
+        ``arn:aws:sts::<account>:assumed-role/AWSReservedSSO_AWSAdministratorAccess_b26f.../<email>``.
+
+    Returns
+    -------
+    str
+        The role's name as the ARN gives it, case and SSO suffix kept and without its IAM path, e.g.
+        ``AWSReservedSSO_AWSAdministratorAccess_b26f...`` or ``L2-Unfiltering``.
+
+    Raises
+    ------
+    ValueError
+        If the sign-in is not through a role (e.g. an IAM user).
+    """
+    resource = identity_arn.split(":", 5)[-1]
+    if not resource.startswith("assumed-role/"):
+        raise ValueError(
+            f"Tried to sign in as {identity_arn}, which is not a role sign-in (e.g. an IAM user). Sign in with your AWS "
+            "SSO login and pass its profile with --profile."
+        )
+    return resource.split("/")[1]
+
+
+def _access_denied_error(error: BaseException) -> ClientError | None:
+    """Return the AWS refusal behind an error, if there is one.
+
+    A refusal is a ``botocore.exceptions.ClientError`` whose code is in ``_ACCESS_DENIED_ERROR_CODES``. It may be the
+    error itself, or what an error was raised from or while handling, as boto3's S3 transfer raises
+    ``S3UploadFailedError`` while handling the refused ``PutObject``.
+
+    Parameters
+    ----------
+    error : BaseException
+        The error a command raised.
+
+    Returns
+    -------
+    botocore.exceptions.ClientError | None
+        The refusal, or None if AWS refused nothing.
+    """
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, ClientError) and error.response.get("Error", {}).get("Code") in _ACCESS_DENIED_ERROR_CODES:
+            return error
+        error = error.__cause__ or error.__context__
+    return None
+
+
+def _refusal_message(refusal: ClientError, profile_name: str | None) -> str:
+    """Return the message the CLI exits with when AWS refuses a call.
+
+    The message says what was refused, who is signed in, and what to do next. The signed-in role is read from the
+    sign-in's caller identity, which every sign-in may read. When the refusal is the profile's own role being assumed
+    (botocore's ``AssumeRole`` for a ``source_profile`` plus ``role_arn`` profile), or that read fails too, the message
+    names the profile instead. A sign-in that is not through a role, such as an IAM user, is told to sign in with a
+    role.
+
+    Parameters
+    ----------
+    refusal : botocore.exceptions.ClientError
+        The refused call.
+    profile_name : str | None
+        The ``--profile`` given, or None for the default profile.
+
+    Returns
+    -------
+    str
+        The message.
+    """
+    profile = f"profile {profile_name}" if profile_name else "the default profile"
+    reason = refusal.response.get("Error", {}).get("Message")
+    refused = f"AWS refused {refusal.operation_name}: {reason}" if reason else f"AWS refused {refusal.operation_name}"
+    arn = None
+    if refusal.operation_name != "AssumeRole":
+        try:
+            arn = boto3.Session(profile_name=profile_name).client("sts").get_caller_identity()["Arn"]
+        except (ClientError, BotoCoreError):
+            pass
+    if arn is None:
+        return (
+            f"{refused}. AWS could not sign you in with {profile}. Check that the profile's role_arn names your L2 "
+            "team's role; if it does, ask the SDC team to add you to that team's allow list. Otherwise pass the "
+            "profile you sign in with using --profile."
+        )
+    try:
+        role = get_login_role(arn)
+    except ValueError:
+        return (
+            f"{refused}. You are signed in as {arn} ({profile}), which is not a role. Sign in with your L2 team-role "
+            "profile or your SDC developer profile and pass it with --profile."
+        )
+    return (
+        f"{refused}. You are signed in as {role} ({profile}), which may not do this. An L2 developer signs in with "
+        "their team-role profile, passed with --profile, and works only on their team's processing steps; an SDC "
+        "developer signs in with their own profile. If it persists, contact the SDC team."
+    )

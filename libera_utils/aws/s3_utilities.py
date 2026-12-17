@@ -16,7 +16,6 @@ from libera_utils.aws.utils import (
     find_bucket_in_account_by_partial_name,
     find_dynamodb_table_in_account_by_partial_name,
     find_event_bus_in_account_by_partial_name,
-    get_l2_team_role_session,
 )
 from libera_utils.constants import DataProductIdentifier
 from libera_utils.io.filenaming import (
@@ -39,7 +38,7 @@ INGEST_DROPBOX_BUCKET_PARTIAL_NAME = "ingestdropbox"
 FILE_METADATA_TABLE_PARTIAL_NAME = "FileMetadataTable"
 
 # These values are part of the NewFilesAvailable event contract and must match exactly what the SDC expects.
-NEW_FILES_AVAILABLE_EVENT_SOURCE = "manual-processing"
+NEW_FILES_AVAILABLE_EVENT_SOURCE = "manual-ingest"
 NEW_FILES_AVAILABLE_EVENT_DETAIL_TYPE = "NewFilesAvailableEventDetail"
 
 # Ingestion verification (--verify) polling parameters.
@@ -129,10 +128,10 @@ def s3_put_cli_handler(parsed_args: argparse.Namespace) -> None:
     # The put workflow uploads from the local filesystem, so resolve inputs to plain local Paths.
     local_file_paths: list[Path] = [Path(file_path) for file_path in parsed_args.file_paths]
 
-    # The boto session originates here and is passed to every function that needs it. It assumes the LiberaUtils
-    # role so the CLI has the permissions it needs. Keeping session creation in a single place lets integration
-    # tests inject a custom session (e.g. with a specific test role) and call the workflow functions directly.
-    boto_session = get_l2_team_role_session(profile_name=profile_name)
+    # The boto session originates here, the sign-in the CLI is given, and is passed to every function that needs it;
+    # no role is assumed. Keeping session creation in a single place lets integration tests inject a custom session
+    # (e.g. with a specific test role) and call the workflow functions directly.
+    boto_session = boto3.Session(profile_name=profile_name)
 
     libera_filenames = manual_ingest_data_products(local_file_paths, boto_session=boto_session)
 
