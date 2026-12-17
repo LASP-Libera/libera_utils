@@ -126,7 +126,9 @@ def write_libera_data_product(
         If `dynamic_product_attributes` is passed alongside a Dataset, if the product's partition scheme is
         TWO_HOUR or HOURLY, whose files the SDC does not write, if the product is DAILY or EVENT and
         `time_variable` is None or does not have a datetime64 dtype, or, when `strict` is True, if
-        the Dataset does not conform to the product definition. With `worker_compressed_variables`, before any data is
+        the Dataset does not conform to the product definition. Whatever `strict` is, if the product's ``ProductID``
+        is missing or is not a ``DataProductIdentifier`` value, as when a definition's attributes were replaced after
+        it was loaded. With `worker_compressed_variables`, before any data is
         computed: if the engine is not ``h5netcdf``; if a name is not a Dask-backed data variable
         or is repeated; if no ``dask.distributed`` Client is active; if a named variable is not
         chunked on disk, has filters other than deflate with or without shuffle, has a dtype
@@ -136,7 +138,8 @@ def write_libera_data_product(
         from what its array declared.
     pydantic_core.ValidationError
         If `data_product_definition` is a path and a variable's ``encoding['chunksizes']`` is not
-        a list of positive integers with as many entries as its ``dimensions``.
+        a list of positive integers with as many entries as its ``dimensions``, or its ``ProductID`` is missing or is
+        not a ``DataProductIdentifier`` value.
 
     Warns
     -----

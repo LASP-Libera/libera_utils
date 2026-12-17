@@ -64,9 +64,12 @@ product Dataset is considered valid but the value is expected to be dynamic. To 
 writing a data product, pass the `dynamic_product_attributes` kwarg to `write_libera_data_product`.
 
 The precedence for attribute assignment is: `required_product_attributes.yml` (globally required) <
-`product_definition_file.yml` (defined in product definition) < `dynamic_product_attributes` kwarg. For example,
-`ProductID` is required by the standard metadata file but it is dynamic (`null` valued). It could be defined with a
-value in a particular product definition yml file or it could be passed via kwarg to `write_libera_data_product`.
+`product_definition_file.yml` (defined in product definition) < `dynamic_product_attributes` kwarg.
+
+Every product definition file must set `ProductID` by hand, under `attributes`, to the `DataProductIdentifier` value of
+the product it defines, such as `ProductID: RAD-4CH`. It cannot be left `null` and supplied later through
+`dynamic_product_attributes`. If it is missing or is not a valid value, loading the file raises an error that lists the
+valid values.
 
 ### Chunking
 
@@ -195,7 +198,9 @@ You can use the `LiberaDataProductDefinition` class to create, enforce (modify),
 The `LiberaDataProductDefinition.check_dataset_conformance()` method takes a dataset as an argument and checks that it
 conforms to the data product definition. The typical usage of this method is in strict mode, which raises an exception
 for any validation error. For debugging, you can run with `strict=False`, in which case it returns a (possibly empty)
-list of informational error messages.
+list of informational error messages. In strict mode the exception lists the violations. A `ProductID` that is
+not a `DataProductIdentifier` value makes `write_libera_data_product` raise a `ValueError` naming the value and the
+valid values in either mode.
 
 `date_created` is a required attribute. `create_product_dataset` sets it, and `write_libera_data_product` sets it on a
 Dataset passed in directly. A conformance check on a Dataset built some other way reports `date_created` as missing

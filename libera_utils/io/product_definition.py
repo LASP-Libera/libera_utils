@@ -787,6 +787,12 @@ class LiberaDataProductDefinition(BaseModel):
         -------
         LiberaDataProductDefinition
             Configured instance with loaded metadata and optional data
+
+        Raises
+        ------
+        pydantic_core.ValidationError
+            If the definition does not validate, including when its ``ProductID`` is missing or is not a
+            ``DataProductIdentifier`` value.
         """
         _path = cast(PathType, AnyPath(product_definition_filepath))
         with _path.open("r") as f:
@@ -843,13 +849,26 @@ class LiberaDataProductDefinition(BaseModel):
         Raises
         ------
         KeyError
-            If the dataset lacks the ``ProductID``, ``algorithm_version`` or ``date_created`` attribute.
+            If the dataset lacks the ``algorithm_version`` or ``date_created`` attribute.
         ValueError
-            If ``date_created`` is not an ISO 8601 datetime string, if the product's partition scheme has no filename
+            If the dataset's ``ProductID`` attribute is missing or is not a ``DataProductIdentifier`` value, if
+            ``date_created`` is not an ISO 8601 datetime string, if the product's partition scheme has no filename
             class the SDC writes (TWO_HOUR or HOURLY), if the product is DAILY or EVENT and `time_variable` is None,
             or if `time_variable` does not have a datetime64 dtype.
         """
-        product_id = DataProductIdentifier(dataset.attrs["ProductID"])
+        product_id_value = dataset.attrs.get("ProductID")
+        try:
+            product_id = DataProductIdentifier(product_id_value)
+        except ValueError:
+            problem = (
+                "ProductID is missing"
+                if product_id_value is None
+                else f"ProductID {product_id_value!r} is not a valid DataProductIdentifier"
+            )
+            raise ValueError(
+                f"{problem}. Set the Dataset's ProductID attribute to one of: "
+                f"{[e.value for e in DataProductIdentifier]}"
+            ) from None
         version = dataset.attrs[ALGORITHM_VERSION_ATTRIBUTE]
         revision = datetime.fromisoformat(dataset.attrs[DATE_CREATED_ATTRIBUTE])
 
@@ -978,6 +997,11 @@ class LiberaDataProductDefinition(BaseModel):
         -------
         list[str]
             List of error messages describing problems found. Empty list if no problems.
+
+        Raises
+        ------
+        ValueError
+            If `strict` is True and the Dataset has any violation. The message lists the violations.
         """
         error_messages = []
 
@@ -1012,8 +1036,10 @@ class LiberaDataProductDefinition(BaseModel):
                 logger.error(msg)
             if strict:
                 raise ValueError(
-                    "Errors detected during dataset conformance check. See previous logs and warnings for violations. "
-                    "For testing you can run with strict=False to prevent this exception from raising and instead return a list of error messages."
+                    "Errors detected during dataset conformance check:\n"
+                    + "\n".join(error_messages)
+                    + "\nFor testing you can run with strict=False to prevent this exception from raising and instead "
+                    "return a list of error messages."
                 )
 
         return error_messages

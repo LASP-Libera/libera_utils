@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.34.1] - 2026-12-16
+
+### Changed
+
+- `write_libera_data_product` raises a `ValueError` naming `ProductID`, its value and the valid `DataProductIdentifier` values when the `ProductID` is unknown, under both `strict=True` and `strict=False`. `check_dataset_conformance(strict=True)` lists the violations in its `ValueError` message instead of pointing to the logs. `generate_data_product_filename` raises that `ValueError` instead of the bare `DataProductIdentifier` error or, for an absent `ProductID`, `KeyError`. (#128)
+
 ## [5.34.0] - 2026-12-11
 
 ### Changed
@@ -1334,7 +1340,8 @@ _Note:_ NOM-HK L1A changes the shape and dtype of five variables (replacing per-
 - Stub out project structure
 - Switch to Poetry for project dependency configuration and build management
 
-[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.34.0...HEAD
+[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.34.1...HEAD
+[5.34.1]: https://github.com/LASP-Libera/libera_utils/compare/5.34.0...5.34.1
 [5.34.0]: https://github.com/LASP-Libera/libera_utils/compare/5.33.0...5.34.0
 [5.33.0]: https://github.com/LASP-Libera/libera_utils/compare/5.32.0...5.33.0
 [5.32.0]: https://github.com/LASP-Libera/libera_utils/compare/5.31.1...5.32.0

@@ -1,6 +1,7 @@
 """Unit tests for netcdf.py module"""
 
 import logging
+import re
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -287,6 +288,27 @@ class TestWriteLiberaDataProduct:
                     time_variable="radiometer_time",
                     strict=True,
                 )
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_write_libera_data_product_invalid_product_id(
+        self, test_product_definition, test_data_dict, tmp_path, strict
+    ):
+        """Test that a definition given a bad ProductID after loading fails naming ProductID and the valid values"""
+        loaded = LiberaDataProductDefinition.from_yaml(test_product_definition)
+        definition = loaded.model_copy(update={"attributes": {**loaded.attributes, "ProductID": "NOT-A-PRODUCT"}})
+
+        with pytest.raises(ValueError, match=re.escape("'NOT-A-PRODUCT' is not a valid DataProductIdentifier")) as e:
+            with pytest.warns(UserWarning, match="ProductID"):
+                write_libera_data_product(
+                    data_product_definition=definition,
+                    data=test_data_dict,
+                    output_path=tmp_path,
+                    time_variable="radiometer_time",
+                    strict=strict,
+                )
+        assert "ProductID" in str(e.value)
+        assert "RAD-4CH" in str(e.value)
+        assert not any(tmp_path.iterdir())
 
     def test_write_libera_data_product_non_strict_mode(self, test_product_definition, test_data_dict, tmp_path, caplog):
         """Test non-strict mode allows writing with warnings
