@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `RadiometerFootprint` stores a NaN or L1B fill (-999) `cone_angle_rate` as `None` when constructed, so every footprint carries a usable rate or `None`. `L1B_FILL_VALUE` is defined in `footprint_matching.types`; `footprint_matching.geometry` still exports it.
+
 ### Fixed
 
 - FMATCH-CAM and FMATCH-IMAGER no longer stop with `ValueError` when an Earth-viewing L1B footprint has a NaN or fill `Cone_Angle_Rate`. The footprint is written unmatched: its external variables and `PSF_Coverage_Fraction` are fill, its `Quality_Flag` has the `not_matched` bit (32, `FmatchCoverageFlag.NOT_MATCHED`), which both products' definitions now declare, and the run logs a warning giving how many footprints were written this way. `aggregate_external_variables` returns `NaN` coverage for such a footprint, and `PixelWeigher.uses_cone_angle_rate` says whether a weigher needs the rate.

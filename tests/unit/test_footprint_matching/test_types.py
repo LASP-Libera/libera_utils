@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from libera_utils.footprint_matching.types import (
+    L1B_FILL_VALUE,
     BoundingBox,
     OperationalMode,
     ProductStack,
@@ -49,6 +50,20 @@ class TestRadiometerFootprintBox:
     def test_box_on_off_limb_footprint_raises(self):
         with pytest.raises(ValueError, match="off_limb but was given a bbox"):
             _footprint(off_limb=True)
+
+
+class TestRadiometerFootprintConeAngleRate:
+    """The constructor stores an unknown cone-angle rate (NaN or the L1B fill) as ``None``."""
+
+    @pytest.mark.parametrize("rate", [None, float("nan"), np.float64("nan"), L1B_FILL_VALUE])
+    def test_unknown_rate_is_stored_as_none(self, rate):
+        assert _footprint(cone_angle_rate=rate).cone_angle_rate is None
+
+    @pytest.mark.parametrize("rate", [-1.5, 0.0, 12.0, np.float32(-1.5)])
+    def test_finite_rate_is_kept_as_a_float(self, rate):
+        stored = _footprint(cone_angle_rate=rate).cone_angle_rate
+        assert type(stored) is float
+        assert stored == pytest.approx(float(rate))
 
 
 class TestVariableSpec:

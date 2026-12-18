@@ -81,7 +81,6 @@ from libera_utils.footprint_matching.aggregation import (
     stack_product_values,
 )
 from libera_utils.footprint_matching.geometry import (
-    L1B_FILL_VALUE,
     compute_footprint_bounding_boxes,
     compute_viewing_frames,
 )
@@ -291,25 +290,6 @@ class _FootprintGeometry:
     cone_angle_rate: float | None
 
 
-def _usable_cone_angle_rate(cone_angle_rate: float | None) -> float | None:
-    """Return a cone-angle rate a weigher can use, or ``None`` when it is unknown.
-
-    Parameters
-    ----------
-    cone_angle_rate : float or None
-        A footprint's L1B ``Cone_Angle_Rate``, degrees per second, or ``None``.
-
-    Returns
-    -------
-    float or None
-        The rate as a float, or ``None`` when it is ``None``, not finite or the L1B fill
-        value (``-999``), so a fill never masquerades as a real rate.
-    """
-    if cone_angle_rate is None or not np.isfinite(cone_angle_rate) or cone_angle_rate == L1B_FILL_VALUE:
-        return None
-    return float(cone_angle_rate)
-
-
 def _lacks_cone_angle_rate(footprint: RadiometerFootprint | PseudoFootprint) -> bool:
     """Whether ``footprint`` is an on-Earth radiometer footprint with no usable cone-angle rate.
 
@@ -322,14 +302,10 @@ def _lacks_cone_angle_rate(footprint: RadiometerFootprint | PseudoFootprint) -> 
     -------
     bool
         ``True`` for an on-Earth :class:`RadiometerFootprint` whose ``cone_angle_rate`` is
-        ``None``, not finite or the L1B fill value; ``False`` otherwise, including for an
-        off-limb footprint and a :class:`PseudoFootprint`.
+        ``None``, as the constructor stores a NaN or L1B fill rate; ``False`` otherwise,
+        including for an off-limb footprint and a :class:`PseudoFootprint`.
     """
-    return (
-        isinstance(footprint, RadiometerFootprint)
-        and not footprint.off_limb
-        and _usable_cone_angle_rate(footprint.cone_angle_rate) is None
-    )
+    return isinstance(footprint, RadiometerFootprint) and not footprint.off_limb and footprint.cone_angle_rate is None
 
 
 def _footprint_geometry(footprint: RadiometerFootprint | PseudoFootprint) -> _FootprintGeometry:
@@ -340,11 +316,6 @@ def _footprint_geometry(footprint: RadiometerFootprint | PseudoFootprint) -> _Fo
     radius. A :class:`RadiometerFootprint` carries it, read from L1B by
     :func:`build_radiometer_footprints`. A camera :class:`PseudoFootprint` does not yet,
     so it raises rather than being weighted from an assumed orbit.
-
-    The cone-angle rate goes through :func:`_usable_cone_angle_rate`, so a NaN or L1B
-    fill (``-999``) rate becomes ``None`` and never masquerades as a real (near-zero)
-    stationary-scanner rate. :func:`build_radiometer_footprints` already does this; the
-    check here covers a :class:`RadiometerFootprint` constructed directly.
 
     Parameters
     ----------
@@ -391,7 +362,7 @@ def _footprint_geometry(footprint: RadiometerFootprint | PseudoFootprint) -> _Fo
         subsatellite_lat_deg=float(footprint.subsatellite_latitude),
         subsatellite_lon_deg=float(footprint.subsatellite_longitude),
         satellite_radius_km=float(footprint.satellite_radius_km),
-        cone_angle_rate=_usable_cone_angle_rate(footprint.cone_angle_rate),
+        cone_angle_rate=footprint.cone_angle_rate,
     )
 
 
@@ -1174,8 +1145,8 @@ def build_radiometer_footprints(l1b_inputs: dict[str, np.ndarray]) -> list[Radio
                 subsatellite_latitude=float(subsatellite_lats[i]),
                 subsatellite_longitude=float(subsatellite_lons[i]),
                 satellite_radius_km=float(satellite_radii[i]),
-                # A fill (-999) or NaN cone-angle rate means an unknown scan rate, so it becomes None.
-                cone_angle_rate=_usable_cone_angle_rate(float(cone_rates[i])),
+                # RadiometerFootprint stores a fill (-999) or NaN rate, an unknown scan rate, as None.
+                cone_angle_rate=float(cone_rates[i]),
                 off_limb=off_limb,
             )
         )

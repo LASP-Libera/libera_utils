@@ -12,6 +12,11 @@ from typing import NamedTuple
 
 import numpy as np
 
+# L1B fill value. Footprints (or camera pixels) that did not intersect the Earth
+# (space/cal views) are stored as this sentinel; we treat such inputs as "no
+# footprint" / "off-Earth pixel". L1B also writes it for an undefined Cone_Angle_Rate.
+L1B_FILL_VALUE: float = -999.0
+
 
 class OperationalMode(enum.Enum):
     """Four operational modes for the FMATCH algorithm.
@@ -464,8 +469,9 @@ class RadiometerFootprint:
         (``calculate_scan_rates``) forms it as the elevation encoder
         rate over one 10 ms L1B sample, reports an interval that crosses nadir as positive. Its sign matches the time
         derivative of curryer's ``cone_angle``, which grows away from nadir. ``None`` when
-        unavailable (NaN or the L1B fill, -999), and the default weigher then leaves the
-        footprint unmatched (``FmatchCoverageFlag.NOT_MATCHED``).
+        unavailable: a NaN or ``L1B_FILL_VALUE`` (-999) rate given to the constructor is stored
+        as ``None``, so a fill never masquerades as a real rate. The default weigher leaves
+        a footprint without a rate unmatched (``FmatchCoverageFlag.NOT_MATCHED``).
     off_limb : bool
         ``True`` for a space / calibration view whose centroid is off the Earth's limb,
         i.e. one with no Earth footprint (:class:`~libera_utils.footprint_matching.geometry.OffLimbError`). ``bbox`` is then
@@ -502,6 +508,10 @@ class RadiometerFootprint:
                 "RadiometerFootprint is off_limb but was given a bbox: an off-limb view has no Earth "
                 "footprint, so pass bbox=None."
             )
+        rate = self.cone_angle_rate
+        usable = rate is not None and bool(np.isfinite(rate)) and rate != L1B_FILL_VALUE
+        # Frozen dataclass: set the normalized rate through object.__setattr__.
+        object.__setattr__(self, "cone_angle_rate", float(rate) if usable else None)
 
 
 @dataclass(frozen=True)
