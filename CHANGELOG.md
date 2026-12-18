@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- FMATCH-CAM and FMATCH-IMAGER no longer stop with `ValueError` when an Earth-viewing L1B footprint has a NaN or fill `Cone_Angle_Rate`. The footprint is written unmatched: its external variables and `PSF_Coverage_Fraction` are fill, its `Quality_Flag` has the `not_matched` bit, and the run logs a warning giving how many footprints were written this way. `aggregate_external_variables` returns `NaN` coverage for such a footprint.
+- FMATCH-CAM and FMATCH-IMAGER no longer stop with `ValueError` when an Earth-viewing L1B footprint has a NaN or fill `Cone_Angle_Rate`. The footprint is written unmatched: its external variables and `PSF_Coverage_Fraction` are fill, its `Quality_Flag` has the `not_matched` bit, and the run logs a warning giving how many footprints were written this way. `aggregate_external_variables` returns `NaN` coverage for such a footprint. If no Earth-viewing footprint in the granule has a usable rate, as in L1B produced in jpss_only mode or with `use_geo: false`, the run still stops with `ValueError`, whose message says to reprocess the L1B from encoder angles, rather than writing a product whose external variables are all fill.
 
 ## [5.35.0] - 2026-12-12
 

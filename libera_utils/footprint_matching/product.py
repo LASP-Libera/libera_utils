@@ -27,7 +27,8 @@ variable is filled by one of four routes:
   ``NOT_MATCHED`` ``Quality_Flag`` bit, and the ``Matching_Status`` global attribute
   says why (see ``_merge_unmatched_variables``). In the radiometer-timescale modes a
   single footprint with no usable ``Cone_Angle_Rate`` is unmatched the same way, without
-  ``Matching_Status`` (see :func:`aggregate_external_variables`).
+  ``Matching_Status``; a granule in which no on-Earth footprint has one raises (see
+  :func:`aggregate_external_variables`).
 * **Placeholders** - a declared variable no input produced, when the caller opts in
   with ``allow_placeholders=True``: the external variables when no ancillary data is
   staged, a reader's variables when its source is not supplied, and
@@ -428,7 +429,9 @@ def aggregate_external_variables(
     the L1B fill, as L1B RAD writes where it has no rate. Such a footprint is not matched: it is
     not weighted, its values stay ``NaN`` and its coverage is ``NaN``, and one warning
     logs how many footprints were left unmatched this way. The caller writes it with
-    the ``NOT_MATCHED`` ``Quality_Flag`` bit (see ``_merge_coverage_qa``).
+    the ``NOT_MATCHED`` ``Quality_Flag`` bit (see ``_merge_coverage_qa``). If no on-Earth
+    radiometer footprint has a usable rate, nothing can be matched, so it raises
+    ``ValueError`` instead.
 
     Coverage-based *acceptance* (the CERES 75%/95% discard/flag rule) is not applied
     here -- this function computes each footprint's coverage and, when
@@ -460,7 +463,7 @@ def aggregate_external_variables(
         The per-sample PSF weight provider. Defaults to a fresh
         :class:`~libera_utils.footprint_matching.weighting.AngularPSFWeigher`, which needs
         each on-Earth footprint's cone-angle rate and leaves a footprint without one
-        unmatched.
+        unmatched, unless no on-Earth footprint has one, which raises.
     return_coverage : bool, optional
         When ``True``, also return a per-footprint coverage array. Defaults to
         ``False`` (return only the values dict).
@@ -491,7 +494,8 @@ def aggregate_external_variables(
     ValueError
         If neither or both of ``sources`` and ``source_file_paths`` are supplied; if an on-Earth
         footprint is a :class:`~libera_utils.footprint_matching.types.PseudoFootprint`, which carries no L1B ephemeris; if a footprint
-        has no finite viewing zenith angle; if a footprint's time is NaT and a
+        has no finite viewing zenith angle; if the weigher needs the cone-angle rate
+        (``uses_cone_angle_rate``) and no on-Earth radiometer footprint has a usable one; if a footprint's time is NaT and a
         source selects by time; if ``n_workers``, or the ``FMATCH_WORKERS`` configuration
         key it defaults to, is below one or neither an integer nor ``"auto"``; if
         ``FMATCH_WORKERS`` is ``"auto"`` and ``FMATCH_WORKER_MEMORY_BYTES`` gives no positive
@@ -526,18 +530,28 @@ def aggregate_external_variables(
     # radiometer footprint without a cone-angle rate (RadiometerFootprint stores a NaN or
     # fill rate as None), so that footprint is not matched. Off-limb footprints are left
     # out (they have no box and are flagged OFF_LIMB), as are pseudo-footprints, which
-    # _footprint_geometry rejects for their missing ephemeris.
+    # _footprint_geometry rejects for their missing ephemeris. When no on-Earth footprint
+    # has a rate, the granule cannot be matched at all, so that raises instead.
+    on_earth = np.array(
+        [isinstance(footprint, RadiometerFootprint) and not footprint.off_limb for footprint in footprints],
+        dtype=bool,
+    )
     unmatched = np.array(
         [
-            weigher.uses_cone_angle_rate
-            and isinstance(footprint, RadiometerFootprint)
-            and not footprint.off_limb
-            and footprint.cone_angle_rate is None
-            for footprint in footprints
+            weigher.uses_cone_angle_rate and is_on_earth and footprint.cone_angle_rate is None
+            for footprint, is_on_earth in zip(footprints, on_earth, strict=True)
         ],
         dtype=bool,
     )
     n_unmatched = int(unmatched.sum())
+    n_on_earth = int(on_earth.sum())
+    if n_unmatched and n_unmatched == n_on_earth:
+        raise ValueError(
+            f"None of the {n_on_earth} Earth-viewing footprints has a usable L1B Cone_Angle_Rate: the rate is NaN "
+            "or fill (-999) for the whole granule, so no footprint's PSF can be oriented and every external "
+            "variable would be fill. Check that the L1B RAD-4CH input was produced from encoder angles (not in "
+            "jpss_only mode or with use_geo: false), and reprocess it if not."
+        )
     if n_unmatched:
         logger.warning(
             "%d of %d footprints have no usable L1B Cone_Angle_Rate, so their PSF cannot be oriented: they are "
@@ -1490,8 +1504,8 @@ def assemble_fmatch_dataset(
         mode without ``allow_placeholders``, given for an IMAGER mode, not one value per
         footprint, or has a finite value outside ``[0, 100]``; if any other declared
         variable no input produced is left without ``allow_placeholders``; if a footprint
-        has no finite viewing zenith angle, or no usable cone-angle rate under the default
-        weigher; if ``sources``, ``source_file_paths`` or ``weigher`` is given for a
+        has no finite viewing zenith angle; if no Earth-viewing footprint has a usable
+        cone-angle rate under the default weigher; if ``sources``, ``source_file_paths`` or ``weigher`` is given for a
         camera-timescale mode, whose pseudo-footprints are written unmatched; if a footprint's
         time is NaT and a source selects by time; or if assembly produces a variable the
         definition does not declare.
@@ -2412,7 +2426,8 @@ def write_fmatch_product(
         ancillary inputs without ``allow_placeholders`` or both kinds given, a missing,
         unexpected, wrong-length or out-of-range ``cloud_fraction_camera``, any other
         declared variable no input produced without ``allow_placeholders``, a footprint with
-        no viewing zenith angle or no usable cone-angle rate under the default weigher,
+        no viewing zenith angle, no Earth-viewing footprint with a usable cone-angle rate
+        under the default weigher,
         ancillary inputs or a weigher given for a camera-timescale mode, a footprint whose time is NaT
         when a source selects by time, an assembled variable the definition does not
         declare), or if the assembled Dataset does not conform to the product definition.

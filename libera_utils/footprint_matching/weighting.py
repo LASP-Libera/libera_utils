@@ -238,7 +238,7 @@ class PixelWeigher(abc.ABC):
     #: Whether this weigher needs each footprint's L1B ``Cone_Angle_Rate`` (the
     #: ``cone_angle_rate`` argument of :meth:`weight_field`). The orchestrator leaves a
     #: footprint without a usable rate unmatched, rather than weighting it, only when
-    #: this is ``True``.
+    #: this is ``True``; when no on-Earth footprint has a usable rate it raises instead.
     uses_cone_angle_rate: bool = False
 
     @abc.abstractmethod

@@ -200,6 +200,22 @@ class TestAggregateExternalVariables:
         # One call per source, all for the footprint with a rate.
         assert rates == [-1.0] * len(fake_sources)
 
+    @pytest.mark.parametrize("cone_angle_rate", [None, float("nan"), -999.0])
+    def test_no_footprint_with_a_cone_angle_rate_raises(self, fake_sources, cone_angle_rate):
+        # The off-limb footprint does not count: only on-Earth footprints need a rate.
+        footprints = [
+            fake_radiometer_footprint(BoundingBox(0.2, 0.8, 0.2, 0.8), 0.5, 0.5, cone_angle_rate=cone_angle_rate),
+            fake_radiometer_footprint(BoundingBox(0.2, 0.8, 0.3, 0.9), 0.5, 0.6, cone_angle_rate=cone_angle_rate),
+            fake_radiometer_footprint(None, 40.5, 40.5, cone_angle_rate=cone_angle_rate, off_limb=True),
+        ]
+        with pytest.raises(ValueError, match="encoder angles"):
+            aggregate_external_variables(OperationalMode.CAM, footprints, fake_sources, n_workers=1)
+
+    def test_only_off_limb_footprints_do_not_raise(self, fake_sources):
+        footprints = [fake_radiometer_footprint(None, 40.5, 40.5, cone_angle_rate=None, off_limb=True)]
+        result = aggregate_external_variables(OperationalMode.CAM, footprints, fake_sources, n_workers=1)
+        assert np.isnan(result["_fake_agg_mean_field_a"][0])
+
     def test_every_footprint_has_a_cone_angle_rate_logs_no_warning(self, fake_sources, caplog):
         with caplog.at_level(logging.WARNING, logger="libera_utils.footprint_matching.product"):
             aggregate_external_variables(OperationalMode.CAM, _footprints(), fake_sources, n_workers=1)

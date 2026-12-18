@@ -185,7 +185,9 @@ L1B also writes NaN or fill for the cone-angle rate of some Earth-viewing footpr
 PSF cannot be oriented, so FMATCH writes such a footprint unmatched: its pass-through variables and `Sunglint_Angle`
 are real, its external variables and `PSF_Coverage_Fraction` are fill, and its `Quality_Flag` has the `not_matched`
 bit (32, `FmatchCoverageFlag.NOT_MATCHED`) and no coverage bit. The run logs a warning giving how many footprints
-were written this way.
+were written this way. If no Earth-viewing footprint in the file has a usable cone-angle rate, as in L1B produced in
+jpss_only mode or with `use_geo: false`, FMATCH raises `ValueError` rather than writing a product whose external
+variables are all fill.
 
 FMATCH-CAM also needs CF-CAM, whose `cam_cloud_fraction` it writes as `Cloud_Fraction_Camera` in percent. The
 variable must state `units` `1`, a fraction, as the Camera Cloud Fraction algorithm writes it. FMATCH writes L1B's
