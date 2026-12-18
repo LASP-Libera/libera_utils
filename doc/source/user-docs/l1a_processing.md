@@ -325,8 +325,8 @@ The check also follows these rules:
   loses a few seconds per file seam. Pass `seam_tolerance=timedelta(0)` to require exact
   abutment.
 - The check counts time covered, not files.
-- An incomplete day is skipped without error. `libera-utils l1a-processing` (see
-  [Basic Usage](usage.md)) re-runs the check for a day, or assembles it anyway with `--force`.
+- In the SDC, an incomplete day fails the `l1a-*` step's Manifest Creator. A `manual-processing` request
+  that sets `"force": true` for the step (see [Basic Usage](usage.md)) assembles it anyway.
 
 ## Day-window trim and data-time check
 
@@ -922,7 +922,7 @@ trimmed_paths = write_trimmed_nom_hk_products(
     output_dir,
     source_product_filename=daily_nom_hk_filename,  # the NOM-HK-DECODED granule; its applicable date picks the day
     time_variable="PACKET_ICIE_TIME",
-    add_archive_path_prefix=True,  # L1A preprocessor / ingest dropbox
+    add_archive_path_prefix=True,  # ingest dropbox
 )
 ```
 
