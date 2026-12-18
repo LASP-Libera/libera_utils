@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.36.0] - 2026-12-18
+
+### Added
+
+- `PixelWeigher.uses_cone_angle_rate` says whether a weigher needs each footprint's L1B `Cone_Angle_Rate`; it is `True` for `AngularPSFWeigher`.
+- The FMATCH-CAM and FMATCH-IMAGER definitions declare the `not_matched` `Quality_Flag` bit (32, `FmatchCoverageFlag.NOT_MATCHED`).
+
+### Changed
+
+- `RadiometerFootprint` stores a NaN or L1B fill (-999) `cone_angle_rate` as `None` when constructed, so every footprint carries a usable rate or `None`. `L1B_FILL_VALUE` is defined in `footprint_matching.types`; `footprint_matching.geometry` still exports it.
+
+### Fixed
+
+- FMATCH-CAM and FMATCH-IMAGER no longer stop with `ValueError` when an Earth-viewing L1B footprint has a NaN or fill `Cone_Angle_Rate`. The footprint is written unmatched: its external variables and `PSF_Coverage_Fraction` are fill, its `Quality_Flag` has the `not_matched` bit, and the run logs a warning giving how many footprints were written this way. `aggregate_external_variables` returns `NaN` coverage for such a footprint. If no Earth-viewing footprint in the granule has a usable rate, as in L1B produced in jpss_only mode or with `use_geo: false`, the run still stops with `ValueError`, whose message says to reprocess the L1B from encoder angles, rather than writing a product whose external variables are all fill.
+
 ## [5.35.0] - 2026-12-12
 
 _Note:_ The breaking changes below ship in a minor release.
@@ -1361,7 +1376,8 @@ _Note:_ NOM-HK L1A changes the shape and dtype of five variables (replacing per-
 - Stub out project structure
 - Switch to Poetry for project dependency configuration and build management
 
-[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.35.0...HEAD
+[Unreleased]: https://github.com/LASP-Libera/libera_utils/compare/5.36.0...HEAD
+[5.36.0]: https://github.com/LASP-Libera/libera_utils/compare/5.35.0...5.36.0
 [5.35.0]: https://github.com/LASP-Libera/libera_utils/compare/5.34.0...5.35.0
 [5.34.0]: https://github.com/LASP-Libera/libera_utils/compare/5.33.0...5.34.0
 [5.33.0]: https://github.com/LASP-Libera/libera_utils/compare/5.32.0...5.33.0

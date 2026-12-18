@@ -15,6 +15,8 @@ dtypes, the standard-deviation companions, the ranked-scene extras, and the NaN
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 import pytest
 
@@ -27,6 +29,7 @@ from libera_utils.footprint_matching.types import (
     PseudoFootprint,
     RadiometerFootprint,
 )
+from libera_utils.footprint_matching.weighting import RadialWeigher
 from tests.plugins.footprint_matching_fixtures import FakeMeanReader, fake_radiometer_footprint
 
 
@@ -157,10 +160,81 @@ class TestAggregateExternalVariables:
         assert calls
         assert set(calls) == {AngularPSFWeigher}
 
-    def test_footprint_without_a_cone_angle_rate_raises_under_the_default(self, fake_sources):
+    @pytest.mark.parametrize("cone_angle_rate", [None, float("nan"), -999.0])
+    def test_footprint_without_a_cone_angle_rate_is_unmatched_under_the_default(
+        self, fake_sources, caplog, cone_angle_rate
+    ):
+        footprints = [
+            fake_radiometer_footprint(BoundingBox(0.2, 0.8, 0.2, 0.8), 0.5, 0.5),
+            fake_radiometer_footprint(BoundingBox(0.2, 0.8, 0.2, 0.8), 0.5, 0.5, cone_angle_rate=cone_angle_rate),
+        ]
+        with caplog.at_level(logging.WARNING, logger="libera_utils.footprint_matching.product"):
+            result, coverage = aggregate_external_variables(
+                OperationalMode.CAM, footprints, fake_sources, return_coverage=True, n_workers=1
+            )
+        # The footprint with a rate is matched as usual; the one without is not weighted, so
+        # every value and its coverage stay NaN.
+        assert result["_fake_agg_mean_field_a"][0] == pytest.approx(5.0)
+        assert coverage[0] == pytest.approx(1.0)
+        for name, values in result.items():
+            assert np.isnan(values[1]), name
+        assert np.isnan(coverage[1])
+        assert "1 of 2 footprints have no usable L1B Cone_Angle_Rate" in caplog.text
+
+    def test_footprint_without_a_cone_angle_rate_is_not_weighted(self, fake_sources, monkeypatch):
+        from libera_utils.footprint_matching.weighting import AngularPSFWeigher
+
+        rates = []
+        original = AngularPSFWeigher.weight_field
+
+        def spy(self, *args, **kwargs):
+            rates.append(kwargs["cone_angle_rate"])
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(AngularPSFWeigher, "weight_field", spy)
+        footprints = [
+            fake_radiometer_footprint(BoundingBox(0.2, 0.8, 0.2, 0.8), 0.5, 0.5, cone_angle_rate=None),
+            fake_radiometer_footprint(BoundingBox(0.2, 0.8, 0.2, 0.8), 0.5, 0.5, cone_angle_rate=-1.0),
+        ]
+        aggregate_external_variables(OperationalMode.CAM, footprints, fake_sources, n_workers=1)
+        # One call per source, all for the footprint with a rate.
+        assert rates == [-1.0] * len(fake_sources)
+
+    @pytest.mark.parametrize("cone_angle_rate", [None, float("nan"), -999.0])
+    def test_no_footprint_with_a_cone_angle_rate_raises(self, fake_sources, cone_angle_rate):
+        # The off-limb footprint does not count: only on-Earth footprints need a rate.
+        footprints = [
+            fake_radiometer_footprint(BoundingBox(0.2, 0.8, 0.2, 0.8), 0.5, 0.5, cone_angle_rate=cone_angle_rate),
+            fake_radiometer_footprint(BoundingBox(0.2, 0.8, 0.3, 0.9), 0.5, 0.6, cone_angle_rate=cone_angle_rate),
+            fake_radiometer_footprint(None, 40.5, 40.5, cone_angle_rate=cone_angle_rate, off_limb=True),
+        ]
+        with pytest.raises(ValueError, match="encoder angles"):
+            aggregate_external_variables(OperationalMode.CAM, footprints, fake_sources, n_workers=1)
+
+    def test_only_off_limb_footprints_do_not_raise(self, fake_sources):
+        footprints = [fake_radiometer_footprint(None, 40.5, 40.5, cone_angle_rate=None, off_limb=True)]
+        result = aggregate_external_variables(OperationalMode.CAM, footprints, fake_sources, n_workers=1)
+        assert np.isnan(result["_fake_agg_mean_field_a"][0])
+
+    def test_every_footprint_has_a_cone_angle_rate_logs_no_warning(self, fake_sources, caplog):
+        with caplog.at_level(logging.WARNING, logger="libera_utils.footprint_matching.product"):
+            aggregate_external_variables(OperationalMode.CAM, _footprints(), fake_sources, n_workers=1)
+        assert "Cone_Angle_Rate" not in caplog.text
+
+    def test_weigher_that_needs_no_cone_angle_rate_matches_a_footprint_without_one(self, fake_sources, caplog):
         footprints = [fake_radiometer_footprint(BoundingBox(0.2, 0.8, 0.2, 0.8), 0.5, 0.5, cone_angle_rate=None)]
-        with pytest.raises(ValueError, match="Cone_Angle_Rate"):
-            aggregate_external_variables(OperationalMode.CAM, footprints, fake_sources)
+        with caplog.at_level(logging.WARNING, logger="libera_utils.footprint_matching.product"):
+            result, coverage = aggregate_external_variables(
+                OperationalMode.CAM,
+                footprints,
+                fake_sources,
+                weigher=RadialWeigher(),
+                return_coverage=True,
+                n_workers=1,
+            )
+        assert result["_fake_agg_mean_field_a"][0] == pytest.approx(5.0)
+        assert coverage[0] > 0.0
+        assert "Cone_Angle_Rate" not in caplog.text
 
     def test_pseudo_footprints_raise(self, fake_sources):
         # A camera pseudo-footprint carries no subsatellite point or satellite radius, so no

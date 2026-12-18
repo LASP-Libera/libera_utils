@@ -71,7 +71,7 @@ from libera_utils.footprint_matching.psf import (
     conservative_along_scan_extent,
     psf_95_energy_extent,
 )
-from libera_utils.footprint_matching.types import BoundingBox
+from libera_utils.footprint_matching.types import L1B_FILL_VALUE, BoundingBox
 
 # The WGS84 ellipsoid axes (km) are imported from curryer, the single source of truth for
 # the ellipsoid across the pipeline, and re-exported for this module's callers.
@@ -90,11 +90,6 @@ POLAR_LATITUDE_THRESHOLD_DEG: float = 85.0
 # Latitude/Longitude is that intersection to float32 precision (~meters), so a larger
 # miss means the footprint lies beyond the satellite's horizon: inconsistent geolocation.
 _VISIBILITY_TOLERANCE_KM: float = 1.0
-
-# L1B fill value. Footprints (or camera pixels) that did not intersect the Earth
-# (space/cal views) are stored as this sentinel; we treat such inputs as "no
-# footprint" / "off-Earth pixel".
-L1B_FILL_VALUE: float = -999.0
 
 # A box that does not cross 0 or 180 deg has the same longitude span in [-180, 180) and
 # [0, 360); the wrapped representation must be smaller by more than this before it is
@@ -442,8 +437,9 @@ def _cross_scan_axis(boresight_direction: np.ndarray, satellite_km: np.ndarray) 
 
     The scan plane contains the boresight and the satellite's geocentric nadir
     (``-satellite / |satellite|``), the direction curryer measures the cone angle from, so
-    the along-scan axis matches the plane L1B ``Cone_Angle``/``Cone_Angle_Rate`` are
-    defined in. (The geodetic nadir differs from it by up to ~0.2 deg.) Rotating
+    the along-scan axis matches the plane L1B ``Cone_Angle`` is defined in, and ``+delta``
+    points away from nadir: the direction a positive L1B ``Cone_Angle_Rate`` scans.
+    (The geodetic nadir differs from it by up to ~0.2 deg.) Rotating
     the boresight about this axis slides the look-point along the scan (a cone-angle
     perturbation); rotating about an axis in the plane tilts it cross-scan. A boresight
     at nadir leaves the plane undefined; any tangent then serves, since the footprint is

@@ -181,6 +181,14 @@ cone-angle rate) that orients each footprint's PSF. FMATCH writes no row for a f
 any of those, other than the cone-angle rate; L1B writes them as fill where the boresight misses the Earth. A file
 with no usable footprint raises `ValueError`.
 
+L1B also writes NaN or fill for the cone-angle rate of some Earth-viewing footprints. Without the scan direction the
+PSF cannot be oriented, so FMATCH writes such a footprint unmatched: its pass-through variables and `Sunglint_Angle`
+are real, its external variables and `PSF_Coverage_Fraction` are fill, and its `Quality_Flag` has the `not_matched`
+bit (32, `FmatchCoverageFlag.NOT_MATCHED`) and no coverage bit. The run logs a warning giving how many footprints
+were written this way. If no Earth-viewing footprint in the file has a usable cone-angle rate, as in L1B produced in
+jpss_only mode or with `use_geo: false`, FMATCH raises `ValueError` rather than writing a product whose external
+variables are all fill.
+
 FMATCH-CAM also needs CF-CAM, whose `cam_cloud_fraction` it writes as `Cloud_Fraction_Camera` in percent. The
 variable must state `units` `1`, a fraction, as the Camera Cloud Fraction algorithm writes it. FMATCH writes L1B's
 `radiometer_time`; it uses CF-CAM's `radiometer_time` only to find each footprint's row, which must equal the
@@ -223,7 +231,8 @@ Following the CERES coverage rule (Footprint Matching design doc, sections 2.4.2
 `aggregation.ACCEPT_COVERAGE_THRESHOLD` and `aggregation.PARTIAL_COVERAGE_THRESHOLD`), a footprint is kept and
 flagged rather than discarded: coverage from 75% to below 95% sets
 `PARTIAL_COVERAGE` in `Quality_Flag`, below 75% sets `INSUFFICIENT_COVERAGE`, a bounding box clipped at the limb sets
-`LIMB_TRUNCATED`, and a view off the Earth's limb sets `OFF_LIMB` (`types.FmatchCoverageFlag`).
+`LIMB_TRUNCATED`, a view off the Earth's limb sets `OFF_LIMB`, and a footprint that was not matched sets
+`NOT_MATCHED` (`types.FmatchCoverageFlag`).
 
 The product's `InputGranules` attribute names the L1B `RAD-4CH` or `CF-CAM-CAMTIME` input, FMATCH-CAM's CF-CAM input,
 and, for a radiometer-timescale product, every ancillary granule under the name the input manifest lists it by, so

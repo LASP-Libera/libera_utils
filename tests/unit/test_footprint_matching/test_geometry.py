@@ -413,6 +413,37 @@ class TestProjectToAngular:
         assert float(rec_delta[0]) == pytest.approx(delta, abs=1e-3)
         assert float(rec_beta[0]) == pytest.approx(beta, abs=1e-3)
 
+    @pytest.mark.parametrize(
+        ("blat", "blon", "slat", "slon"),
+        [(10.0, 20.0, 12.0, 20.0), (-5.0, 100.0, -4.0, 101.0), (40.0, -120.0, 38.0, -125.0)],
+    )
+    def test_positive_delta_points_away_from_nadir(self, blat, blon, slat, slon):
+        """``+delta`` is the side with the larger cone angle, the side a positive L1B ``Cone_Angle_Rate`` scans to.
+
+        ``AngularPSFWeigher`` reverses ``delta`` for a positive rate, so the PSF's tail is on the right side only if
+        ``+delta`` points away from nadir. The cone angle is measured here from the satellite-to-geocenter direction,
+        as curryer's ``cone_angle`` is, without going through ``project_to_angular``.
+        """
+        satellite, boresight, cross_axis = _geometry(blat, blon, slat, slon)
+        nadir = -satellite / np.linalg.norm(satellite, axis=-1, keepdims=True)
+
+        def cone_angle_deg(delta):
+            direction = geo._offset_ray_direction(boresight, cross_axis, delta, 0.0)
+            return float(np.degrees(np.arccos(np.clip(np.sum(direction * nadir, axis=-1), -1.0, 1.0)))[0])
+
+        assert cone_angle_deg(0.5) > cone_angle_deg(0.0) > cone_angle_deg(-0.5)
+
+        # The same holds for ground points projected back into the angular frame.
+        points = [
+            geo._ray_ellipsoid_intersection(satellite, geo._offset_ray_direction(boresight, cross_axis, d, 0.0))
+            for d in (-0.5, 0.5)
+        ]
+        lats, lons = zip(*((geo._ecef_to_geodetic(p)[0], geo._ecef_to_geodetic(p)[1]) for p, _ in points))
+        rec_delta, _ = geo.project_to_angular(
+            np.concatenate(lats), np.concatenate(lons), **self._geolocation(blat, blon, slat, slon)
+        )
+        assert rec_delta[0] < 0.0 < rec_delta[1]
+
     def test_boresight_projects_to_origin(self):
         blat, blon, slat, slon = -5.0, 100.0, -4.0, 101.0
         rec_delta, rec_beta = geo.project_to_angular(

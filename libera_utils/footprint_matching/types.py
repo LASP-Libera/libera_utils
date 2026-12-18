@@ -12,6 +12,11 @@ from typing import NamedTuple
 
 import numpy as np
 
+# L1B fill value. Footprints (or camera pixels) that did not intersect the Earth
+# (space/cal views) are stored as this sentinel; we treat such inputs as "no
+# footprint" / "off-Earth pixel". L1B also writes it for an undefined Cone_Angle_Rate.
+L1B_FILL_VALUE: float = -999.0
+
 
 class OperationalMode(enum.Enum):
     """Four operational modes for the FMATCH algorithm.
@@ -74,9 +79,10 @@ class FmatchCoverageFlag(enum.IntFlag):
         scored as a real observation. Bit 4.
     NOT_MATCHED
         The footprint was not matched to any external source because an input the PSF
-        is sized from is missing: camera pseudo-footprints carry no spacecraft ephemeris
-        yet. Its external variables and ``PSF_Coverage_Fraction`` are fill, and no
-        coverage bit is set, since no coverage was measured. Bit 5.
+        is sized or oriented from is missing: camera pseudo-footprints carry no
+        spacecraft ephemeris yet, and a radiometer footprint may have no usable L1B
+        ``Cone_Angle_Rate``. Its external variables and ``PSF_Coverage_Fraction`` are
+        fill, and no coverage bit is set, since no coverage was measured. Bit 5.
     """
 
     PARTIAL_COVERAGE = 0b0001
@@ -459,11 +465,16 @@ class RadiometerFootprint:
         the height of the boresight's ellipsoid intersection.
     cone_angle_rate : float or None
         Instrument cone-angle rate (L1B ``Cone_Angle_Rate``), degrees per second:
-        negative toward nadir, positive away, 0 when the scanner is stationary. ``None``
-        when unavailable.
-        TODO[LIBSDC-884]: adopt libera_rad PR #34's (LIBSDC-739) definition and fill
-        convention once it merges, and handle a footprint with no usable rate in one
-        stated way: kept, weighted direction-independently, and QA-flagged.
+        negative toward nadir, positive away, 0 when the scanner is stationary. libera_rad
+        (``calculate_scan_rates``) forms it as the elevation encoder
+        rate over one 10 ms L1B sample, reports an interval that crosses nadir as positive. Its sign matches the time
+        derivative of curryer's ``cone_angle``, which grows away from nadir. ``None`` when
+        unavailable: a NaN or ``L1B_FILL_VALUE`` (-999) rate given to the constructor is stored
+        as ``None``, so a fill never masquerades as a real rate. The default weigher leaves
+        a footprint without a rate unmatched (``FmatchCoverageFlag.NOT_MATCHED``).
+        TODO[LIBSDC-884]: confirm with libera_rad the nadir elevation
+        (``GIMBAL_NADIR_ELEVATION_DEG = 0``, inferred from the CERES sign rules) that sets this
+        rate's sign and so the PSF's tail side.
     off_limb : bool
         ``True`` for a space / calibration view whose centroid is off the Earth's limb,
         i.e. one with no Earth footprint (:class:`~libera_utils.footprint_matching.geometry.OffLimbError`). ``bbox`` is then
@@ -500,6 +511,10 @@ class RadiometerFootprint:
                 "RadiometerFootprint is off_limb but was given a bbox: an off-limb view has no Earth "
                 "footprint, so pass bbox=None."
             )
+        rate = self.cone_angle_rate
+        usable = rate is not None and bool(np.isfinite(rate)) and rate != L1B_FILL_VALUE
+        # Frozen dataclass: set the normalized rate through object.__setattr__.
+        object.__setattr__(self, "cone_angle_rate", float(rate) if usable else None)
 
 
 @dataclass(frozen=True)
