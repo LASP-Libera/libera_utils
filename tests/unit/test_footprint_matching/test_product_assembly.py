@@ -557,6 +557,14 @@ class TestMergeCoverageQa:
         _merge_coverage_qa(data, definition, np.array([0.8]), [self._footprint()])
         assert data["Quality_Flag"][0] == _TRUNCATED | _PARTIAL
 
+    def test_nan_coverage_is_not_matched_with_no_coverage_bit(self):
+        """A footprint with no measured coverage is flagged NOT_MATCHED only, and its coverage stays NaN."""
+        definition = load_fmatch_definition(OperationalMode.CAM)
+        data: dict[str, np.ndarray] = {}
+        _merge_coverage_qa(data, definition, np.array([1.0, np.nan]), [self._footprint(), self._footprint()])
+        np.testing.assert_array_equal(data["Quality_Flag"], [0, _NOT_MATCHED])
+        assert np.isnan(data["PSF_Coverage_Fraction"][1])
+
 
 class _WestHalfReader(StaticReader):
     """Serves the fake grid's western columns only, so it covers well under 75% of a footprint box."""
@@ -688,6 +696,33 @@ class TestWriteFmatchProduct:
             # The fake readers feed no IGBP data, so the column is the -1 integer fill on disk, declared as such.
             np.testing.assert_array_equal(written["IGBP_Surface_Type"].values, [-1, -1, -1])
             assert written["IGBP_Surface_Type"].attrs["_FillValue"] == -1
+
+    def test_footprint_without_a_cone_angle_rate_is_written_unmatched(self, tmp_path, fake_sources):
+        """A footprint whose L1B Cone_Angle_Rate is NaN is kept in the product, with fill external values."""
+        l1b = _l1b_inputs()
+        l1b["Cone_Angle_Rate"][1] = np.nan
+        filename = write_fmatch_product(
+            OperationalMode.CAM,
+            l1b,
+            tmp_path,
+            algorithm_version="1.0.0",
+            input_files="x",
+            sources=fake_sources,
+            cloud_fraction_camera=_CLOUD_FRACTION,
+            allow_placeholders=True,
+        )
+
+        with xr.open_dataset(filename.path) as written:
+            assert written.sizes["RADIOMETER_TIME"] == 3
+            flags = written["Quality_Flag"].values
+            assert flags[1] == _NOT_MATCHED
+            assert not (flags[[0, 2]] & _NOT_MATCHED).any()
+            coverage = written["PSF_Coverage_Fraction"].values
+            assert np.isnan(coverage[1])
+            assert np.isfinite(coverage[[0, 2]]).all()
+            # Everything that needs no PSF is still real for the unmatched footprint.
+            assert written["Latitude"].values[1] == pytest.approx(0.5)
+            assert np.isfinite(written["Sunglint_Angle"].values[1])
 
     @pytest.mark.parametrize(
         "mode",

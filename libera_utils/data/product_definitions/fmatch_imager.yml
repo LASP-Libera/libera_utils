@@ -470,5 +470,8 @@ variables:
       #   8 = limb_truncated         (bounding box clipped at the Earth's limb)
       #  16 = off_limb               (view centroid off the limb; no Earth footprint,
       #                                external variables left at fill)
-      flag_masks: [1, 4, 8, 16]
-      flag_meanings: "partial_coverage insufficient_coverage limb_truncated off_limb"
+      #  32 = not_matched            (not matched to any external source: the L1B
+      #                                Cone_Angle_Rate the PSF is oriented from is missing;
+      #                                external variables and PSF_Coverage_Fraction left at fill)
+      flag_masks: [1, 4, 8, 16, 32]
+      flag_meanings: "partial_coverage insufficient_coverage limb_truncated off_limb not_matched"

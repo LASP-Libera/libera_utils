@@ -22,15 +22,19 @@ _FORK_AVAILABLE = "fork" in multiprocessing.get_all_start_methods()
 
 
 def _footprints(n: int) -> list[RadiometerFootprint]:
-    # Along-track footprints over the fake grid; every third one sits off the grid so the
-    # NaN fill and zero coverage also have to line up across chunk boundaries.
+    # Along-track footprints over the fake grid; every third one sits off the grid, and
+    # every fifth one on the grid has no cone-angle rate, so the NaN fill, zero coverage
+    # and unmatched NaN coverage also have to line up across chunk boundaries.
     out = []
     for i in range(n):
         if i % 3 == 2:
             out.append(fake_radiometer_footprint(BoundingBox(40.2, 40.8, 40.2, 40.8), 40.5, 40.5))
         else:
             lon = 0.3 + 0.001 * i
-            out.append(fake_radiometer_footprint(BoundingBox(0.2, 0.8, lon - 0.3, lon + 0.3), 0.5, lon))
+            rate = None if i % 5 == 4 else -1.0
+            out.append(
+                fake_radiometer_footprint(BoundingBox(0.2, 0.8, lon - 0.3, lon + 0.3), 0.5, lon, cone_angle_rate=rate)
+            )
     return out
 
 
@@ -53,6 +57,8 @@ class TestForkedPool:
         assert np.isnan(single["_fake_agg_mean_field_a"][2])
         assert single_cov[2] == 0.0
         assert single_cov[0] == pytest.approx(1.0)
+        assert np.isnan(single["_fake_agg_mean_field_a"][4])
+        assert np.isnan(single_cov[4])
 
     def test_values_only_return_shape(self, fake_sources):
         footprints = _footprints(200)

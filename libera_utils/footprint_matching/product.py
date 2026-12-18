@@ -25,7 +25,9 @@ variable is filled by one of four routes:
   pseudo-footprints carry no spacecraft ephemeris to size the PSF from: every external
   variable and ``PSF_Coverage_Fraction`` is fill, every footprint carries the
   ``NOT_MATCHED`` ``Quality_Flag`` bit, and the ``Matching_Status`` global attribute
-  says why (see ``_merge_unmatched_variables``).
+  says why (see ``_merge_unmatched_variables``). In the radiometer-timescale modes a
+  single footprint with no usable ``Cone_Angle_Rate`` is unmatched the same way, without
+  ``Matching_Status`` (see :func:`aggregate_external_variables`).
 * **Placeholders** - a declared variable no input produced, when the caller opts in
   with ``allow_placeholders=True``: the external variables when no ancillary data is
   staged, a reader's variables when its source is not supplied, and
@@ -146,10 +148,10 @@ L1B_SCAN_REFERENCE_VARIABLES: tuple[str, ...] = (
 )
 
 # The instrument cone-angle rate (degrees/second) sets the along-scan PSF orientation
-# and flags the stationary-scanner case. Unlike the subsatellite point it is optional:
-# a fill/NaN value simply means "unknown scan rate" and is normalized to None per
-# footprint downstream, so it is read but deliberately kept out of the finite mask (it
-# must not drop an otherwise-good Earth-viewing footprint).
+# and flags the stationary-scanner case. Unlike the subsatellite point it is kept out of
+# the finite mask: a fill/NaN value means "unknown scan rate" and is normalized to None
+# per footprint, and that footprint is still written, unmatched (fill external variables
+# and the NOT_MATCHED Quality_Flag bit), rather than dropped from the product.
 L1B_CONE_ANGLE_RATE_VARIABLE: str = "Cone_Angle_Rate"
 # Key of the radiometer observation time in the L1B input map (and the product's time
 # coordinate for the radiometer-timescale modes). Each footprint carries it so the readers
@@ -289,6 +291,47 @@ class _FootprintGeometry:
     cone_angle_rate: float | None
 
 
+def _usable_cone_angle_rate(cone_angle_rate: float | None) -> float | None:
+    """Return a cone-angle rate a weigher can use, or ``None`` when it is unknown.
+
+    Parameters
+    ----------
+    cone_angle_rate : float or None
+        A footprint's L1B ``Cone_Angle_Rate``, degrees per second, or ``None``.
+
+    Returns
+    -------
+    float or None
+        The rate as a float, or ``None`` when it is ``None``, not finite or the L1B fill
+        value (``-999``), so a fill never masquerades as a real rate.
+    """
+    if cone_angle_rate is None or not np.isfinite(cone_angle_rate) or cone_angle_rate == L1B_FILL_VALUE:
+        return None
+    return float(cone_angle_rate)
+
+
+def _lacks_cone_angle_rate(footprint: RadiometerFootprint | PseudoFootprint) -> bool:
+    """Whether ``footprint`` is an on-Earth radiometer footprint with no usable cone-angle rate.
+
+    Parameters
+    ----------
+    footprint : RadiometerFootprint or PseudoFootprint
+        The footprint to check.
+
+    Returns
+    -------
+    bool
+        ``True`` for an on-Earth :class:`RadiometerFootprint` whose ``cone_angle_rate`` is
+        ``None``, not finite or the L1B fill value; ``False`` otherwise, including for an
+        off-limb footprint and a :class:`PseudoFootprint`.
+    """
+    return (
+        isinstance(footprint, RadiometerFootprint)
+        and not footprint.off_limb
+        and _usable_cone_angle_rate(footprint.cone_angle_rate) is None
+    )
+
+
 def _footprint_geometry(footprint: RadiometerFootprint | PseudoFootprint) -> _FootprintGeometry:
     """Extract the viewing geometry a PSF weigher needs from a footprint.
 
@@ -298,10 +341,10 @@ def _footprint_geometry(footprint: RadiometerFootprint | PseudoFootprint) -> _Fo
     :func:`build_radiometer_footprints`. A camera :class:`PseudoFootprint` does not yet,
     so it raises rather than being weighted from an assumed orbit.
 
-    The L1B ``Cone_Angle_Rate`` fill value (``-999``) is normalized to ``None`` so a
-    fill never masquerades as a real (near-zero) stationary-scanner rate.
-    :func:`build_radiometer_footprints` already does this; the check here covers a
-    :class:`RadiometerFootprint` constructed directly.
+    The cone-angle rate goes through :func:`_usable_cone_angle_rate`, so a NaN or L1B
+    fill (``-999``) rate becomes ``None`` and never masquerades as a real (near-zero)
+    stationary-scanner rate. :func:`build_radiometer_footprints` already does this; the
+    check here covers a :class:`RadiometerFootprint` constructed directly.
 
     Parameters
     ----------
@@ -341,10 +384,6 @@ def _footprint_geometry(footprint: RadiometerFootprint | PseudoFootprint) -> _Fo
             "weigher sizes the footprint from it, so drop the record or supply its L1B Viewing_Zenith_Surface value."
         )
 
-    cone_rate = footprint.cone_angle_rate
-    if cone_rate is not None and (cone_rate == L1B_FILL_VALUE or not np.isfinite(cone_rate)):
-        cone_rate = None
-
     return _FootprintGeometry(
         boresight_lat_deg=float(footprint.latitude),
         boresight_lon_deg=float(footprint.longitude),
@@ -352,7 +391,7 @@ def _footprint_geometry(footprint: RadiometerFootprint | PseudoFootprint) -> _Fo
         subsatellite_lat_deg=float(footprint.subsatellite_latitude),
         subsatellite_lon_deg=float(footprint.subsatellite_longitude),
         satellite_radius_km=float(footprint.satellite_radius_km),
-        cone_angle_rate=None if cone_rate is None else float(cone_rate),
+        cone_angle_rate=_usable_cone_angle_rate(footprint.cone_angle_rate),
     )
 
 
@@ -428,10 +467,15 @@ def aggregate_external_variables(
     The PSF weigher is swappable via ``weigher``. It defaults to the angular-frame PSF
     (:class:`~libera_utils.footprint_matching.weighting.AngularPSFWeigher`), oriented by
     the L1B ephemeris (subsatellite point + satellite radius) and each footprint's
-    cone-angle rate, for both timescales. A caller whose footprints carry no cone-angle
-    rate passes :class:`~libera_utils.footprint_matching.weighting.RadialWeigher`
-    explicitly. Both weighers size the PSF from the ephemeris, so camera
-    pseudo-footprints, which carry none yet, raise ``ValueError``.
+    cone-angle rate, for both timescales. Both weighers size the PSF from the ephemeris,
+    so camera pseudo-footprints, which carry none yet, raise ``ValueError``.
+
+    A weigher that needs the cone-angle rate (``uses_cone_angle_rate``, as the default
+    does) cannot orient the PSF of an on-Earth footprint whose rate is ``None``, NaN or
+    the L1B fill, as L1B RAD writes where it has no rate. Such a footprint is not matched: it is
+    not weighted, its values stay ``NaN`` and its coverage is ``NaN``, and one warning
+    logs how many footprints were left unmatched this way. The caller writes it with
+    the ``NOT_MATCHED`` ``Quality_Flag`` bit (see ``_merge_coverage_qa``).
 
     Coverage-based *acceptance* (the CERES 75%/95% discard/flag rule) is not applied
     here -- this function computes each footprint's coverage and, when
@@ -462,7 +506,8 @@ def aggregate_external_variables(
     weigher : PixelWeigher, optional
         The per-sample PSF weight provider. Defaults to a fresh
         :class:`~libera_utils.footprint_matching.weighting.AngularPSFWeigher`, which needs
-        each on-Earth footprint's cone-angle rate.
+        each on-Earth footprint's cone-angle rate and leaves a footprint without one
+        unmatched.
     return_coverage : bool, optional
         When ``True``, also return a per-footprint coverage array. Defaults to
         ``False`` (return only the values dict).
@@ -485,15 +530,15 @@ def aggregate_external_variables(
         written. With
         ``return_coverage=True``: a ``(values, coverage)`` tuple, where
         ``coverage`` is a 1-D float array in ``[0, 1]`` indexed by footprint (the
-        minimum source coverage; ``0`` where the footprint had no covered energy).
+        minimum source coverage; ``0`` where the footprint had no covered energy, and
+        ``NaN`` where it was not matched because it has no usable cone-angle rate).
 
     Raises
     ------
     ValueError
         If neither or both of ``sources`` and ``source_file_paths`` are supplied; if an on-Earth
         footprint is a :class:`~libera_utils.footprint_matching.types.PseudoFootprint`, which carries no L1B ephemeris; if a footprint
-        has no finite viewing zenith angle; if an on-Earth footprint has no usable cone-angle
-        rate and ``weigher`` is the default ``AngularPSFWeigher``; if a footprint's time is NaT and a
+        has no finite viewing zenith angle; if a footprint's time is NaT and a
         source selects by time; if ``n_workers``, or the ``FMATCH_WORKERS`` configuration
         key it defaults to, is below one or neither an integer nor ``"auto"``; if
         ``FMATCH_WORKERS`` is ``"auto"`` and ``FMATCH_WORKER_MEMORY_BYTES`` gives no positive
@@ -523,6 +568,16 @@ def aggregate_external_variables(
 
     footprints = list(footprints)
     n_footprints = len(footprints)
+
+    if weigher.uses_cone_angle_rate:
+        n_unmatched = sum(_lacks_cone_angle_rate(footprint) for footprint in footprints)
+        if n_unmatched:
+            logger.warning(
+                "%d of %d footprints have no usable L1B Cone_Angle_Rate, so their PSF cannot be oriented: they are "
+                "written with fill external variables and PSF_Coverage_Fraction and the NOT_MATCHED Quality_Flag bit.",
+                n_unmatched,
+                n_footprints,
+            )
 
     if n_workers is None:
         n_workers = _configured_worker_count(mode)
@@ -793,18 +848,28 @@ def _aggregate_footprints(
     """Run the per-footprint loop of :func:`aggregate_external_variables` in this process."""
     n_footprints = len(footprints)
 
-    # Extract each on-Earth footprint's viewing geometry once (attribute reads, cheap)
-    # rather than inside the per-source loop. Off-limb views are skipped below and carry
-    # no box and, in L1B, no finite viewing zenith, so they get no geometry. Build every
-    # on-Earth footprint's viewing frame in one batched call; the frame is the dominant
-    # weighting cost.
-    on_earth = [i for i, footprint in enumerate(footprints) if not getattr(footprint, "off_limb", False)]
-    geoms = {i: _footprint_geometry(footprints[i]) for i in on_earth}
+    # Footprints the weigher cannot orient (no usable cone-angle rate) are not matched:
+    # they keep NaN values and take NaN coverage below.
+    unmatched = (
+        {i for i, footprint in enumerate(footprints) if _lacks_cone_angle_rate(footprint)}
+        if weigher.uses_cone_angle_rate
+        else set()
+    )
+
+    # Extract each matched on-Earth footprint's viewing geometry once (attribute reads,
+    # cheap) rather than inside the per-source loop. Off-limb views are skipped below and
+    # carry no box and, in L1B, no finite viewing zenith, so they get no geometry. Build
+    # every matched footprint's viewing frame in one batched call; the frame is the
+    # dominant weighting cost.
+    matched = [
+        i for i, footprint in enumerate(footprints) if not getattr(footprint, "off_limb", False) and i not in unmatched
+    ]
+    geoms = {i: _footprint_geometry(footprints[i]) for i in matched}
     frames: ViewingFrame | None = None
     frame_rows: dict[int, int] = {}
-    if weigher.uses_viewing_frame and on_earth:
-        frames = _batch_viewing_frames([geoms[i] for i in on_earth])
-        frame_rows = {i: row for row, i in enumerate(on_earth)}
+    if weigher.uses_viewing_frame and matched:
+        frames = _batch_viewing_frames([geoms[i] for i in matched])
+        frame_rows = {i: row for row, i in enumerate(matched)}
 
     # The readers passed in are exactly the mode's set (aggregate_external_variables checks
     # them). Each reader's *class* (needed for product_variable_specs() and the INSTRUMENT
@@ -834,12 +899,11 @@ def _aggregate_footprints(
     coverage_min = np.full(n_footprints, np.inf, dtype=float)
 
     for i, footprint in enumerate(footprints):
-        if getattr(footprint, "off_limb", False):
-            # Space/calibration view with no Earth footprint: leave every external
-            # variable at its fill sentinel and force zero coverage (coverage_min[i]
-            # stays +inf, mapped to 0.0 below). An off-limb record has no box to query,
-            # and aggregating anything for it would hand a space record valid-looking
-            # external values and nonzero coverage.
+        if i not in geoms:
+            # An off-limb (space/calibration) view has no box to query: it keeps fill
+            # values and zero coverage (coverage_min[i] stays +inf, mapped to 0.0 below),
+            # so a space record never carries valid-looking external values. An unmatched
+            # footprint keeps fill values and takes NaN coverage below.
             continue
 
         geom = geoms[i]
@@ -872,8 +936,10 @@ def _aggregate_footprints(
     if not return_coverage:
         return outputs
     # +inf survives only for footprints that saw no source at all (empty sources) or
-    # were off-limb; score those as zero coverage.
+    # were off-limb or unmatched; score those as zero coverage, then unmatched ones as
+    # NaN, since no coverage was measured for them.
     coverage = np.where(np.isinf(coverage_min), 0.0, coverage_min)
+    coverage[list(unmatched)] = np.nan
     return outputs, coverage
 
 
@@ -1098,7 +1164,6 @@ def build_radiometer_footprints(l1b_inputs: dict[str, np.ndarray]) -> list[Radio
         lat = float(latitudes[i])
         lon = float(longitudes[i])
         off_limb = bbox is None
-        cone_rate = float(cone_rates[i])
         footprints.append(
             RadiometerFootprint(
                 bbox=bbox,
@@ -1110,7 +1175,7 @@ def build_radiometer_footprints(l1b_inputs: dict[str, np.ndarray]) -> list[Radio
                 subsatellite_longitude=float(subsatellite_lons[i]),
                 satellite_radius_km=float(satellite_radii[i]),
                 # A fill (-999) or NaN cone-angle rate means an unknown scan rate, so it becomes None.
-                cone_angle_rate=None if (not np.isfinite(cone_rate) or cone_rate == L1B_FILL_VALUE) else cone_rate,
+                cone_angle_rate=_usable_cone_angle_rate(float(cone_rates[i])),
                 off_limb=off_limb,
             )
         )
@@ -1293,10 +1358,11 @@ def _merge_coverage_qa(
     75%/95% rule: coverage in ``[0.75, 0.95)`` sets ``PARTIAL_COVERAGE``; coverage
     below ``0.75`` sets ``INSUFFICIENT_COVERAGE``; a limb-truncated bounding box sets
     ``LIMB_TRUNCATED``; an off-limb (space/calibration) view with no Earth footprint sets
-    ``OFF_LIMB`` (and, via its forced zero coverage, ``INSUFFICIENT_COVERAGE``). These
-    bits are OR-ed into any ``Quality_Flag`` already present (the
-    camera path sets its segmentation flags first), so a footprint carries both its
-    segmentation and its coverage provenance.
+    ``OFF_LIMB`` (and, via its forced zero coverage, ``INSUFFICIENT_COVERAGE``); and a
+    ``NaN`` coverage, where no coverage was measured because the footprint was not
+    matched, sets ``NOT_MATCHED`` and no coverage bit. These bits are OR-ed into any
+    ``Quality_Flag`` already present (the camera path sets its segmentation flags first),
+    so a footprint carries both its segmentation and its coverage provenance.
 
     Parameters
     ----------
@@ -1306,7 +1372,8 @@ def _merge_coverage_qa(
         Gates which of the two variables are written (both are declared by every FMATCH
         definition, but the guard keeps this robust).
     coverage : np.ndarray
-        Per-footprint coverage fraction in ``[0, 1]``.
+        Per-footprint coverage fraction in ``[0, 1]``, or ``NaN`` for a footprint that was
+        not matched.
     footprints : Sequence[Any]
         Footprints, read only for each ``off_limb`` flag and, where ``bbox`` is not
         ``None``, its ``truncated`` flag.
@@ -1329,6 +1396,7 @@ def _merge_coverage_qa(
     qbits[insufficient] |= int(FmatchCoverageFlag.INSUFFICIENT_COVERAGE)
     qbits[truncated] |= int(FmatchCoverageFlag.LIMB_TRUNCATED)
     qbits[off_limb] |= int(FmatchCoverageFlag.OFF_LIMB)
+    qbits[np.isnan(coverage)] |= int(FmatchCoverageFlag.NOT_MATCHED)
     # Scatter the per-footprint coverage bits onto the record grid (padded cells carry no flags) before OR-ing them
     # into any Quality_Flag already assembled (e.g. the camera segmentation flags, which the camera path sets first).
     if to_grid is not None:
@@ -2075,12 +2143,9 @@ def _merge_unmatched_variables(
     to_grid : collections.abc.Callable
         The scatter ``(values, dtype, fill_value) -> ndarray`` onto the grid.
     """
+    # NaN coverage marks every footprint unmeasured, which _merge_coverage_qa flags NOT_MATCHED.
     unmeasured = np.full(len(footprints), np.nan)
     _merge_coverage_qa(data, definition, unmeasured, footprints, to_grid=to_grid)
-    if "Quality_Flag" in definition.variables:
-        not_matched = to_grid(np.full(len(footprints), int(FmatchCoverageFlag.NOT_MATCHED)), np.dtype(np.int64), 0)
-        flags = np.asarray(data["Quality_Flag"], dtype=np.int64) | not_matched
-        data["Quality_Flag"] = flags.astype(np.dtype(definition.variables["Quality_Flag"].dtype))
     external = [name for name in _external_variable_names(mode) if name in definition.variables]
     _fill_variables(data, definition, external, grid_shape)
 

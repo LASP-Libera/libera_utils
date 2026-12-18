@@ -1097,8 +1097,8 @@ def load_l1b_radiometer_inputs(l1b_file: str | Path | S3Path) -> dict[str, np.nd
 
     # Keep only footprints where every pass-through variable AND the subsatellite point
     # are finite. Start from an all-True mask and AND in each variable's finite mask, so
-    # a NaN in ANY of them drops that footprint. The cone-angle rate is intentionally
-    # excluded: an unknown scan rate must not discard an otherwise-good footprint.
+    # a NaN in ANY of them drops that footprint. The cone-angle rate is excluded: a
+    # footprint with an unknown scan rate is kept and written unmatched.
     finite = np.ones(radiometer_time.shape, dtype=bool)
     for values in (*passthrough.values(), *scan_reference.values()):
         finite &= np.isfinite(values)

@@ -74,9 +74,10 @@ class FmatchCoverageFlag(enum.IntFlag):
         scored as a real observation. Bit 4.
     NOT_MATCHED
         The footprint was not matched to any external source because an input the PSF
-        is sized from is missing: camera pseudo-footprints carry no spacecraft ephemeris
-        yet. Its external variables and ``PSF_Coverage_Fraction`` are fill, and no
-        coverage bit is set, since no coverage was measured. Bit 5.
+        is sized or oriented from is missing: camera pseudo-footprints carry no
+        spacecraft ephemeris yet, and a radiometer footprint may have no usable L1B
+        ``Cone_Angle_Rate``. Its external variables and ``PSF_Coverage_Fraction`` are
+        fill, and no coverage bit is set, since no coverage was measured. Bit 5.
     """
 
     PARTIAL_COVERAGE = 0b0001
@@ -460,10 +461,10 @@ class RadiometerFootprint:
     cone_angle_rate : float or None
         Instrument cone-angle rate (L1B ``Cone_Angle_Rate``), degrees per second:
         negative toward nadir, positive away, 0 when the scanner is stationary. ``None``
-        when unavailable.
+        when unavailable, and the default weigher then leaves the footprint unmatched
+        (``FmatchCoverageFlag.NOT_MATCHED``).
         TODO[LIBSDC-884]: adopt libera_rad PR #34's (LIBSDC-739) definition and fill
-        convention once it merges, and handle a footprint with no usable rate in one
-        stated way: kept, weighted direction-independently, and QA-flagged.
+        convention once it merges.
     off_limb : bool
         ``True`` for a space / calibration view whose centroid is off the Earth's limb,
         i.e. one with no Earth footprint (:class:`~libera_utils.footprint_matching.geometry.OffLimbError`). ``bbox`` is then

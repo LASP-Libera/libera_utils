@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- FMATCH-CAM and FMATCH-IMAGER no longer stop with `ValueError` when an Earth-viewing L1B footprint has a NaN or fill `Cone_Angle_Rate`. The footprint is written unmatched: its external variables and `PSF_Coverage_Fraction` are fill, its `Quality_Flag` has the `not_matched` bit (32, `FmatchCoverageFlag.NOT_MATCHED`), which both products' definitions now declare, and the run logs a warning giving how many footprints were written this way. `aggregate_external_variables` returns `NaN` coverage for such a footprint, and `PixelWeigher.uses_cone_angle_rate` says whether a weigher needs the rate.
+
 ## [5.35.0] - 2026-12-12
 
 _Note:_ The breaking changes below ship in a minor release.

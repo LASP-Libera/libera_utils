@@ -235,6 +235,12 @@ class PixelWeigher(abc.ABC):
     #: radial stand-in) pays nothing for the machinery.
     uses_viewing_frame: bool = False
 
+    #: Whether this weigher needs each footprint's L1B ``Cone_Angle_Rate`` (the
+    #: ``cone_angle_rate`` argument of :meth:`weight_field`). The orchestrator leaves a
+    #: footprint without a usable rate unmatched, rather than weighting it, only when
+    #: this is ``True``.
+    uses_cone_angle_rate: bool = False
+
     @abc.abstractmethod
     def weight_field(
         self,
@@ -469,6 +475,9 @@ class AngularPSFWeigher(PixelWeigher):
     turnaround, so the uniform static FOV is used instead of the dynamic PSF. The rate
     is therefore required, and :meth:`weight_field` raises ``ValueError`` without a
     finite one or with a non-finite viewing zenith.
+    :func:`~libera_utils.footprint_matching.product.aggregate_external_variables` does
+    not call it for a footprint without a usable rate: it leaves that footprint
+    unmatched.
 
     Centroid offset
     ---------------
@@ -506,6 +515,8 @@ class AngularPSFWeigher(PixelWeigher):
 
     # Consumes the precomputed per-footprint viewing frame (see project_to_angular).
     uses_viewing_frame: bool = True
+    # Orients the asymmetric PSF from the scan direction, the sign of the cone-angle rate.
+    uses_cone_angle_rate: bool = True
 
     def __init__(
         self,
