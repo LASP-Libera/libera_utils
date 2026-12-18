@@ -472,6 +472,9 @@ class RadiometerFootprint:
         unavailable: a NaN or ``L1B_FILL_VALUE`` (-999) rate given to the constructor is stored
         as ``None``, so a fill never masquerades as a real rate. The default weigher leaves
         a footprint without a rate unmatched (``FmatchCoverageFlag.NOT_MATCHED``).
+        TODO[LIBSDC-884]: confirm with libera_rad the nadir elevation
+        (``GIMBAL_NADIR_ELEVATION_DEG = 0``, inferred from the CERES sign rules) that sets this
+        rate's sign and so the PSF's tail side.
     off_limb : bool
         ``True`` for a space / calibration view whose centroid is off the Earth's limb,
         i.e. one with no Earth footprint (:class:`~libera_utils.footprint_matching.geometry.OffLimbError`). ``bbox`` is then
