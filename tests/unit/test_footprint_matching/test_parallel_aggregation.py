@@ -76,7 +76,7 @@ class TestWorkerCount:
         monkeypatch.setenv(product.FMATCH_WORKERS_CONFIG_KEY, "2")
         seen = []
 
-        def spy(mode, footprints, sources, source_file_paths, weigher, return_coverage, n_workers):
+        def spy(mode, footprints, unmatched, sources, source_file_paths, weigher, return_coverage, n_workers):
             seen.append(n_workers)
             return {}
 

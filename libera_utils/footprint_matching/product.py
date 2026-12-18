@@ -290,24 +290,6 @@ class _FootprintGeometry:
     cone_angle_rate: float | None
 
 
-def _lacks_cone_angle_rate(footprint: RadiometerFootprint | PseudoFootprint) -> bool:
-    """Whether ``footprint`` is an on-Earth radiometer footprint with no usable cone-angle rate.
-
-    Parameters
-    ----------
-    footprint : RadiometerFootprint or PseudoFootprint
-        The footprint to check.
-
-    Returns
-    -------
-    bool
-        ``True`` for an on-Earth :class:`RadiometerFootprint` whose ``cone_angle_rate`` is
-        ``None``, as the constructor stores a NaN or L1B fill rate; ``False`` otherwise,
-        including for an off-limb footprint and a :class:`PseudoFootprint`.
-    """
-    return isinstance(footprint, RadiometerFootprint) and not footprint.off_limb and footprint.cone_angle_rate is None
-
-
 def _footprint_geometry(footprint: RadiometerFootprint | PseudoFootprint) -> _FootprintGeometry:
     """Extract the viewing geometry a PSF weigher needs from a footprint.
 
@@ -540,23 +522,39 @@ def aggregate_external_variables(
     footprints = list(footprints)
     n_footprints = len(footprints)
 
-    if weigher.uses_cone_angle_rate:
-        n_unmatched = sum(_lacks_cone_angle_rate(footprint) for footprint in footprints)
-        if n_unmatched:
-            logger.warning(
-                "%d of %d footprints have no usable L1B Cone_Angle_Rate, so their PSF cannot be oriented: they are "
-                "written with fill external variables and PSF_Coverage_Fraction and the NOT_MATCHED Quality_Flag bit.",
-                n_unmatched,
-                n_footprints,
-            )
+    # A weigher that orients the PSF from the scan direction cannot weight an on-Earth
+    # radiometer footprint without a cone-angle rate (RadiometerFootprint stores a NaN or
+    # fill rate as None), so that footprint is not matched. Off-limb footprints are left
+    # out (they have no box and are flagged OFF_LIMB), as are pseudo-footprints, which
+    # _footprint_geometry rejects for their missing ephemeris.
+    unmatched = np.array(
+        [
+            weigher.uses_cone_angle_rate
+            and isinstance(footprint, RadiometerFootprint)
+            and not footprint.off_limb
+            and footprint.cone_angle_rate is None
+            for footprint in footprints
+        ],
+        dtype=bool,
+    )
+    n_unmatched = int(unmatched.sum())
+    if n_unmatched:
+        logger.warning(
+            "%d of %d footprints have no usable L1B Cone_Angle_Rate, so their PSF cannot be oriented: they are "
+            "written with fill external variables and PSF_Coverage_Fraction and the NOT_MATCHED Quality_Flag bit.",
+            n_unmatched,
+            n_footprints,
+        )
 
     if n_workers is None:
         n_workers = _configured_worker_count(mode)
     if n_workers < 1:
         raise ValueError(f"n_workers must be at least 1, got {n_workers}.")
     if n_workers > 1 and n_footprints >= _MIN_FOOTPRINTS_PER_WORKER * n_workers:
-        return _aggregate_in_parallel(mode, footprints, sources, source_file_paths, weigher, return_coverage, n_workers)
-    return _aggregate_footprints(mode, footprints, sources, weigher, return_coverage)
+        return _aggregate_in_parallel(
+            mode, footprints, unmatched, sources, source_file_paths, weigher, return_coverage, n_workers
+        )
+    return _aggregate_footprints(mode, footprints, unmatched, sources, weigher, return_coverage)
 
 
 def _configured_worker_count(mode: OperationalMode) -> int:
@@ -812,20 +810,17 @@ def _external_variable_names(mode: OperationalMode) -> list[str]:
 def _aggregate_footprints(
     mode: OperationalMode,
     footprints: list[RadiometerFootprint | PseudoFootprint],
+    unmatched: np.ndarray,
     sources: dict[str, AncillaryReader],
     weigher: PixelWeigher,
     return_coverage: bool,
 ) -> dict[str, np.ndarray] | tuple[dict[str, np.ndarray], np.ndarray]:
-    """Run the per-footprint loop of :func:`aggregate_external_variables` in this process."""
-    n_footprints = len(footprints)
+    """Run the per-footprint loop of :func:`aggregate_external_variables` in this process.
 
-    # Footprints the weigher cannot orient (no usable cone-angle rate) are not matched:
-    # they keep NaN values and take NaN coverage below.
-    unmatched = (
-        {i for i, footprint in enumerate(footprints) if _lacks_cone_angle_rate(footprint)}
-        if weigher.uses_cone_angle_rate
-        else set()
-    )
+    ``unmatched`` is a boolean mask aligned with ``footprints``: a footprint it marks is
+    not weighted, so it keeps NaN values and takes NaN coverage.
+    """
+    n_footprints = len(footprints)
 
     # Extract each matched on-Earth footprint's viewing geometry once (attribute reads,
     # cheap) rather than inside the per-source loop. Off-limb views are skipped below and
@@ -833,7 +828,7 @@ def _aggregate_footprints(
     # every matched footprint's viewing frame in one batched call; the frame is the
     # dominant weighting cost.
     matched = [
-        i for i, footprint in enumerate(footprints) if not getattr(footprint, "off_limb", False) and i not in unmatched
+        i for i, footprint in enumerate(footprints) if not getattr(footprint, "off_limb", False) and not unmatched[i]
     ]
     geoms = {i: _footprint_geometry(footprints[i]) for i in matched}
     frames: ViewingFrame | None = None
@@ -910,7 +905,7 @@ def _aggregate_footprints(
     # were off-limb or unmatched; score those as zero coverage, then unmatched ones as
     # NaN, since no coverage was measured for them.
     coverage = np.where(np.isinf(coverage_min), 0.0, coverage_min)
-    coverage[list(unmatched)] = np.nan
+    coverage[unmatched] = np.nan
     return outputs, coverage
 
 
@@ -949,18 +944,20 @@ def _worker_sources(
 def _aggregate_chunk(
     mode: OperationalMode,
     footprints: list[RadiometerFootprint | PseudoFootprint],
+    unmatched: np.ndarray,
     source_file_paths: dict[str, Sequence[Path]] | None,
     weigher: PixelWeigher,
     return_coverage: bool,
 ) -> dict[str, np.ndarray] | tuple[dict[str, np.ndarray], np.ndarray]:
     """Worker entry point: aggregate one contiguous chunk of footprints."""
     sources = _worker_sources(mode, source_file_paths)
-    return _aggregate_footprints(mode, footprints, sources, weigher, return_coverage)
+    return _aggregate_footprints(mode, footprints, unmatched, sources, weigher, return_coverage)
 
 
 def _aggregate_in_parallel(
     mode: OperationalMode,
     footprints: list[RadiometerFootprint | PseudoFootprint],
+    unmatched: np.ndarray,
     sources: dict[str, AncillaryReader],
     source_file_paths: dict[str, Sequence[Path]] | None,
     weigher: PixelWeigher,
@@ -980,7 +977,9 @@ def _aggregate_in_parallel(
 
     n_chunks = min(len(footprints), _CHUNKS_PER_WORKER * n_workers)
     bounds = np.linspace(0, len(footprints), n_chunks + 1).astype(int)
-    chunks = [footprints[start:stop] for start, stop in zip(bounds[:-1], bounds[1:], strict=True) if stop > start]
+    spans = [(start, stop) for start, stop in zip(bounds[:-1], bounds[1:], strict=True) if stop > start]
+    chunks = [footprints[start:stop] for start, stop in spans]
+    chunk_unmatched = [unmatched[start:stop] for start, stop in spans]
 
     start_method = "fork" if "fork" in multiprocessing.get_all_start_methods() else "spawn"
     if start_method == "spawn" and source_file_paths is None:
@@ -1001,7 +1000,11 @@ def _aggregate_in_parallel(
                 pool.map(
                     _aggregate_chunk,
                     *zip(
-                        *[(mode, chunk, source_file_paths, weigher, return_coverage) for chunk in chunks], strict=True
+                        *[
+                            (mode, chunk, mask, source_file_paths, weigher, return_coverage)
+                            for chunk, mask in zip(chunks, chunk_unmatched, strict=True)
+                        ],
+                        strict=True,
                     ),
                 )
             )
