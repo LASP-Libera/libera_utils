@@ -52,7 +52,7 @@ def get_packet_config(apid: LiberaApid | int) -> "PacketConfiguration":
 def configured_apids() -> tuple[LiberaApid, ...]:
     """Return every APID that has a packet configuration, in ascending order.
 
-    These are the APIDs the L1A Preprocessor can parse. Configurations are loaded from YAML on
+    These are the APIDs the L1A algorithm can parse. Configurations are loaded from YAML on
     first access.
 
     Returns

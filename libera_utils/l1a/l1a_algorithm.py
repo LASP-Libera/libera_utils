@@ -264,7 +264,7 @@ def _classify_l0_files(paths: list[str], apid: LiberaApid) -> bool:
 
 
 def _product_time_variable(apid: LiberaApid) -> str:
-    """Return the time variable that names the APID's L1A product, the one the L1A Preprocessor names it from.
+    """Return the time variable that names the APID's L1A product.
 
     ``CAMERA_TIME`` for WFOV SCI; else the first sample group's time dimension for an APID with sample groups; else
     the packet time coordinate.

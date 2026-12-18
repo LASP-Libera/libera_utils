@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **BREAKING:** The `l1a-processing` command and `libera_utils.aws.l1a_join` are removed, with the
+  `L1AProcessingRequestEventDetail` event they sent. The SDC no longer has an L1A Preprocessor to read it: an `l1a-*`
+  processing step runs a day of L1A, and a `manual-processing` request with `"force": true` for the step assembles a
+  day whose L0 is incomplete. (LIBSDC-913)
+
 ## [5.35.0] - 2026-12-12
 
 _Note:_ The breaking changes below ship in a minor release.
