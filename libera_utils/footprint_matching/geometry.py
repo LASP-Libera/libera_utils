@@ -442,8 +442,9 @@ def _cross_scan_axis(boresight_direction: np.ndarray, satellite_km: np.ndarray) 
 
     The scan plane contains the boresight and the satellite's geocentric nadir
     (``-satellite / |satellite|``), the direction curryer measures the cone angle from, so
-    the along-scan axis matches the plane L1B ``Cone_Angle``/``Cone_Angle_Rate`` are
-    defined in. (The geodetic nadir differs from it by up to ~0.2 deg.) Rotating
+    the along-scan axis matches the plane L1B ``Cone_Angle`` is defined in, and ``+delta``
+    points away from nadir: the direction a positive L1B ``Cone_Angle_Rate`` scans.
+    (The geodetic nadir differs from it by up to ~0.2 deg.) Rotating
     the boresight about this axis slides the look-point along the scan (a cone-angle
     perturbation); rotating about an axis in the plane tilts it cross-scan. A boresight
     at nadir leaves the plane undefined; any tangent then serves, since the footprint is

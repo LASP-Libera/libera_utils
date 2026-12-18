@@ -337,11 +337,6 @@ def conservative_along_scan_extent(extent: PSFAngularExtent) -> float:
     true (asymmetric) front/back extents for the scan direction and the static FOV for a
     stationary scanner instead of this conservative maximum.
 
-    TODO[LIBSDC-884]: ``Cone_Angle_Rate`` is populated on libera_rad main as the time
-    derivative of curryer's orbital cone angle; libera_rad PR #34 (LIBSDC-739, open)
-    redefines it from the motor encoders, with -999 where the rate is undefined. Adopt
-    that definition once it merges.
-
     Parameters
     ----------
     extent : PSFAngularExtent

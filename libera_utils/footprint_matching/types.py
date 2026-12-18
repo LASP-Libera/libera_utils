@@ -460,11 +460,12 @@ class RadiometerFootprint:
         the height of the boresight's ellipsoid intersection.
     cone_angle_rate : float or None
         Instrument cone-angle rate (L1B ``Cone_Angle_Rate``), degrees per second:
-        negative toward nadir, positive away, 0 when the scanner is stationary. ``None``
-        when unavailable, and the default weigher then leaves the footprint unmatched
-        (``FmatchCoverageFlag.NOT_MATCHED``).
-        TODO[LIBSDC-884]: adopt libera_rad PR #34's (LIBSDC-739) definition and fill
-        convention once it merges.
+        negative toward nadir, positive away, 0 when the scanner is stationary. libera_rad
+        (``calculate_scan_rates``) forms it as the elevation encoder
+        rate over one 10 ms L1B sample, reports an interval that crosses nadir as positive. Its sign matches the time
+        derivative of curryer's ``cone_angle``, which grows away from nadir. ``None`` when
+        unavailable (NaN or the L1B fill, -999), and the default weigher then leaves the
+        footprint unmatched (``FmatchCoverageFlag.NOT_MATCHED``).
     off_limb : bool
         ``True`` for a space / calibration view whose centroid is off the Earth's limb,
         i.e. one with no Earth footprint (:class:`~libera_utils.footprint_matching.geometry.OffLimbError`). ``bbox`` is then
